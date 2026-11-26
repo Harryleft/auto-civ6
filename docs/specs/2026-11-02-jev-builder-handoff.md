@@ -33,7 +33,7 @@ task 中的“去某地建矿”只批准目的地移动，不批准未来建矿
 
 ## 显式调用
 
-在仓库根目录运行；实际包结构可参照 [本轮证据与结果](../../games/benchmark-sumeria-719665280/runs/2026-11-02-jev-chain/reports/results.md)。证据中的每份资格回执必须来自当次真实查询，不能把历史包直接用于当前游戏。
+在仓库根目录运行。证据中的每份资格回执必须来自当次真实查询，不能把历史包直接用于当前游戏。
 
 ```sh
 # 仅校验文件；无网络、无游戏操作。
@@ -54,6 +54,6 @@ arrival 使用同样的三个命令，输入另行准备的新包。游戏动作
 
 [离线测试](../../tests/test_jev_builder_advice.py) 覆盖阶段权限、错包／错回复、错误单位／目标／回合、非肯定或冲突资格、未知／不完整 pending、非法概率、单次发送、失败后不覆盖重发及实际本地 HTTP 重定向拒绝。只连接隔离本地 HTTP 夹具，不连接游戏或真实 Jev。
 
-[T73 实机记录](../../games/benchmark-sumeria-719665280/runs/2026-11-02-jev-chain/reports/results.md) 证明链路经过真实移动、原生资格和改良回读。两次建议均被主模型覆盖，不能据此宣称 Jev 提高质量或速度。多建造者任务冲突、跨回合计划失效、其他动作证据和完整对照性能仍未验证。
+T73 实机验证覆盖移动、原生资格和改良回读。两次建议均被主模型覆盖，不能据此宣称 Jev 提高质量或速度。多建造者任务冲突、跨回合计划失效、其他动作证据和完整对照性能仍未验证。
 
 接口形状依据 [TypeSafe System One API](https://docs.typesafe.ai/api/system-one)、[Choice](https://docs.typesafe.ai/primitives/choice) 和 [State](https://docs.typesafe.ai/concepts/state)，于 2026-11-02 核对；项目的阶段、复核和执行边界由本实验定义。

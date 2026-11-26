@@ -8,4 +8,4 @@
 | `agent-vs-agent.md`、`feature-ideas.md` | 未落地或已经变化的设计探索 |
 | `paper/`、`research/` | 历史场景与技术研究 |
 
-历史逐局报告、跨局分析和单局反思已归入 [games/legacy/](../../games/legacy/README.md)。当前指南见[文档导航](../README.md)。
+现存对局见[对局资料](../../games/README.md)。当前指南见[文档导航](../README.md)。

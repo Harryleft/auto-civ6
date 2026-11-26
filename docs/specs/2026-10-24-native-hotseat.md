@@ -1,6 +1,6 @@
 # 原生热座双 AI 实验
 
-2026-10-24 实机通过四叶草神级存档的首轮双人操作、原生交接、保存和重载。Codex 控制苏美尔，实际 Claude Code 进程控制瑞典。双方在 InGame 与 GameCore 中均保持人类身份，工具未调用 `SetLocalPlayerAndObserver`。详细证据见[本轮记录](../../games/2026-10-24-dual-ai-four-leaf/runs/20261024-084444-hotseat/README.md)。
+2026-10-24 实机通过四叶草神级存档的首轮双人操作、原生交接、保存和重载。Codex 控制苏美尔，实际 Claude Code 进程控制瑞典。双方在 InGame 与 GameCore 中均保持人类身份，工具未调用 `SetLocalPlayerAndObserver`。
 
 这是独立实验入口。默认单人 `civ6 debug` 生命周期不变，普通 `turn end` 不用于热座交接。
 

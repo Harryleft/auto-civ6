@@ -6,7 +6,7 @@
 
 GitHub 新增 4 个提交已快进同步，当前基线为 `25262d2`，与本次获取的 `origin/main` 一致。原有本地知识查询修复、测试及实机报告均保留，未提交或推送 Git。
 
-本次保留已有 macOS 启动、默认存档路径和游戏操作方式，补齐 Windows 所需差异。已在当前 Windows 机器实际完成神级第 1→11 回合、保存和恢复，详见[本轮实机报告](../../games/2026-10-19-gold/runs/2026-10-20-windows-compatibility-t001-t011/reports/windows-compatibility.md)。按用户要求没有新增 Mac 模拟检查，也没有声称本轮在 Mac 真机重新验收。
+本次保留已有 macOS 启动、默认存档路径和游戏操作方式，补齐 Windows 所需差异。已在当前 Windows 机器实际完成神级第 1→11 回合、保存和恢复。按用户要求没有新增 Mac 模拟检查，也没有声称本轮在 Mac 真机重新验收。
 
 安装和配置入口：[Windows 运行说明](../windows.md)。
 
