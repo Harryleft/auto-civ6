@@ -13,4 +13,4 @@ Read implement-spec/tdd. You are not alone in the codebase; preserve others edit
 
 3bfbc4c／4b87cc7；259相关检查。规范审查可见性问题已修复，双轴复核通过；T139#30–32实际进入有建造者的埃利都，三单位同格且保存确认。
 
-集成生产代码ec9824a；最终10相关套件710通过。父代理原生验收与所有新请求／检查点见[实机验收](../../../../games/2026-10-19-gold/runs/2026-10-19-first/religion-native-validation-2026-10-20/acceptance.md)。
+集成生产代码ec9824a；最终10相关套件710通过。

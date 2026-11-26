@@ -26,4 +26,4 @@
 
 ## 独立审查收尾
 
-后续独立审查修复了批量待命残留的展示文案依赖，以及通知收集器吞掉局部读取失败导致严格 Observation 错报已知空结果的问题。修复与 517 项定向回归见[独立审查验收](../acceptance/2026-11-01-module-interfaces-review.md)。用户追加指定历史 T50、T100、T200 各推进少量回合；实际各推进两回合，原始成果与本次检查点分开保留，记录见[分阶段实机报告](../../games/benchmark-sumeria-719665280/runs/2026-11-01-independent-review/reports/validation.md)。
+后续独立审查修复了批量待命残留的展示文案依赖，以及通知收集器吞掉局部读取失败导致严格 Observation 错报已知空结果的问题。修复与 517 项定向回归见[独立审查验收](../acceptance/2026-11-01-module-interfaces-review.md)。用户追加指定历史 T50、T100、T200 各推进少量回合；实际各推进两回合，原始成果与本次检查点分开保留。

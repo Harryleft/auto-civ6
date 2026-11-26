@@ -56,4 +56,4 @@
 
 691 项定向测试通过；四次顺序的前台 CLI 只读会话共 47 次工具调用，无错误、无 pending，退出均正常。另一个离线会话执行 2 次搜索、8 次操作预演，全程未连接游戏。当前局面保持苏美尔 T16、种子 −1896272000，原始基准指纹未变；本轮未在实机消费资源或更换政策／政体。非空伟人招募史、气候事件、小道消息及遇到其他主要文明后的结果仍待对应实机局面验收。
 
-命令与参数见 [CLI 手册](../../cli.md#科技市政和新增领域命令)，过程及 JSON 明细见 [只读验收记录](../../../games/2026-10-25-cli-capabilities/runs/20261025-090147/README.md)。原生字段依据本机 `ClimateScreen.lua`、`GreatPeoplePopup.lua`、`HistoricMoments.lua`、`ReportScreen.lua`、`GlobalResourcePopup.lua` 和政体面板的 getter，具体来源及限制随验收记录保留。
+命令与参数见 [CLI 手册](../../cli.md#科技市政和新增领域命令)。原生字段依据本机 `ClimateScreen.lua`、`GreatPeoplePopup.lua`、`HistoricMoments.lua`、`ReportScreen.lua`、`GlobalResourcePopup.lua` 和政体面板的 getter。

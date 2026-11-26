@@ -35,4 +35,4 @@
 - 最终 `civ6 test debug`：286 项通过，证据在 `.scratch/cli-frequency-validated-regression/`。新增命令逐项与正式 MCP schema 核对，隔离 stdio 验证全部预演零提交、旧式错误和未知结果不重放；原 pending、身份、信号及退出测试保持通过。
 - compileall、差异空白和本地引用检查通过；wheel 构建成功，包内相关源码与最终源码逐字节一致。
 
-最终实机重放见[本轮报告](../../games/2026-10-24-dual-ai-four-leaf/runs/20261024-084444-hotseat/continuations/20261024-151635-t101-end/reports/2026-10-24-cli-frequency.md)：36 条命令、17 次查询、16 次预演，已验证的原生 NO_TILES 拒绝正确显示，状态及原存档不变。实际游戏变更没有在该暂停现场执行，不列为实机通过。
+最终实机重放包含36 条命令、17 次查询、16 次预演，已验证的原生 NO_TILES 拒绝正确显示，状态及原存档不变。实际游戏变更没有在该暂停现场执行，不列为实机通过。
