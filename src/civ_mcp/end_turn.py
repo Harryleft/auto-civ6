@@ -350,9 +350,13 @@ async def _check_blockers(gs: TurnContext, turn: int) -> ResultText | None:
 
     lines = await gs.conn.execute_write(lq.build_end_turn_blocking_query())
     blockers = observe_end_turn_blocking(lines)
+    entries = [
+        {"type": kind, "message": message, "next_command": lq.BLOCKING_TOOL_MAP.get(kind, "notifications show")}
+        for kind, message in blockers.value
+    ]
     if not blockers.complete:
         return _turn_blocked("Cannot confirm end-turn blockers: the native notification rows are incomplete or conflicting.",
-                             "TURN_BLOCKERS_UNVERIFIED", "turn status", problems=list(blockers.problems))
+                             "TURN_BLOCKERS_UNVERIFIED", "turn status", problems=list(blockers.problems), blockers=entries)
     if not blockers.value:
         local = await read_local_readiness(gs, turn)
         if local.reason == "NONE":
@@ -361,10 +365,6 @@ async def _check_blockers(gs: TurnContext, turn: int) -> ResultText | None:
         command = lq.BLOCKING_TOOL_MAP.get(local.reason, "turn status")
         return _turn_blocked(f"Cannot end turn: NOT_SUBMITTED ({local.reason}).\n{details}",
                              local.reason, command)
-    entries = [
-        {"type": kind, "message": message, "next_command": lq.BLOCKING_TOOL_MAP.get(kind, "notifications show")}
-        for kind, message in blockers.value
-    ]
     lines = ["Cannot end turn — resolve these blockers:"]
     for entry in entries:
         display = entry["type"].removeprefix("ENDTURN_BLOCKING_").replace("_", " ").title()

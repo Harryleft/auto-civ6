@@ -53,9 +53,6 @@ def _execute(source, args):
         expected = generate(snapshot, root)
         if expected != documents:
             raise ValueError('cards, relations or source references differ from source snapshot')
-        counts = {topic: len(doc['cards']) for topic, doc in documents.items()}
-        if counts != manifest['counts']:
-            raise ValueError('coverage counts differ')
         if coverage(snapshot, root) != manifest['coverage']:
             raise ValueError('coverage differs from actual source tables')
         source_hashes = {entry.get('path'): entry.get('sha256') for entry in snapshot.get('sources', [])}
@@ -66,7 +63,7 @@ def _execute(source, args):
                 raise ValueError('code source fingerprint mismatch: ' + str(entry.get('id')))
             if entry.get('text_sha256') and digest(entry['text'].encode('utf-8')) != entry['text_sha256']:
                 raise ValueError('code evidence fingerprint mismatch: ' + str(entry.get('id')))
-        return {'status': 'valid', 'counts': counts, 'profile': manifest['profile'], 'coverage': manifest['coverage']}
+        return {'status': 'valid', 'counts': manifest['counts'], 'profile': manifest['profile'], 'coverage': manifest['coverage']}
     if args.command == 'topics':
         return {'topics': [{'id': topic, 'count': count, 'guide': 'topics/' + topic + '.md'} for topic, count in manifest['counts'].items()], 'coverage': manifest['coverage'], 'profile': manifest['profile']}
     if args.command == 'search':

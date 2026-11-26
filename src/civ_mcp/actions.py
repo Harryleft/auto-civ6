@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from uuid import uuid4
 from dataclasses import dataclass, field
 from typing import Callable
 from collections.abc import Awaitable, Mapping
@@ -94,6 +95,7 @@ class PendingActionView:
     owner: int | None
     intent: tuple | None
     acknowledged: bool
+    request_id: str
 
 
 @dataclass
@@ -119,6 +121,7 @@ class _PendingAction:
     # command/removal receipt lives in InGame. None keeps the ordinary path.
     gamecore_query: str | None = None
     continuation: ActionContinuation | None = None
+    request_id: str = field(default_factory=lambda: uuid4().hex)
 
 
 @dataclass(frozen=True)
@@ -215,12 +218,13 @@ class ActionLifecycle:
     def __init__(self, connection: GameConnection):
         self.conn = connection
         self.pending: _PendingAction | None = None
+        self.last_confirmation: ResultText | None = None
 
     @property
     def view(self) -> PendingActionView | None:
         pending = self.pending
         return (PendingActionView(pending.kind, pending.entity, pending.owner, pending.intent,
-                                  pending.acknowledged) if pending is not None else None)
+                                  pending.acknowledged, pending.request_id) if pending is not None else None)
 
     @property
     def tool(self) -> str | None:
@@ -316,12 +320,13 @@ class ActionLifecycle:
         if self.pending is not None:
             same_intent = self.matches(intent.kind, intent.entity, intent=intent.intent, **intent.details)
             if not same_intent and self.explicit_confirmation_entry is not None:
-                return self.unknown("a different action cannot confirm this request; no new action submitted")
+                return self.unknown("a different action cannot confirm this request; no new action submitted",
+                                    new_operation_blocked=True)
             confirmed = await self.confirm(timeout=timeout, interval=interval)
             if same_intent:
                 return confirmed
             if self.pending is not None:
-                return self.unknown("dependent action was not submitted")
+                return self.unknown("dependent action was not submitted", new_operation_blocked=True)
         evidence = pending.evidence
         if evidence is None:
             raise RuntimeError("Action submission requires receipt evidence")
@@ -435,18 +440,21 @@ class ActionLifecycle:
                     pending.details["scope_invalid"] = True
         return known
 
-    def unknown(self, reason: str = "confirmation deadline reached") -> str:
+    def unknown(self, reason: str = "confirmation deadline reached", *, new_operation_blocked: bool = False) -> str:
         pending = self.pending
         if pending is None:
             return ResultText("CONFIRMED|No pending action", kind="action", status="confirmed")
         observed = "; ".join(pending.observed) or "no confirmed observation"
         guidance = (pending.evidence.guidance if pending.evidence is not None
                     else "Run pending for the original confirmation route. Do not resubmit. ")
+        submitted = True if pending.acknowledged else None
         return ResultText(f"ERR:OUTCOME_UNKNOWN|{self.summary}|{reason}|observed:{observed}. "
                           f"{guidance}Explicit recovery is available if confirmation remains impossible.",
-                          kind="action", status="unknown", code="OUTCOME_UNKNOWN",
+                          kind="action", status="not_submitted" if new_operation_blocked else "unknown", code="OUTCOME_UNKNOWN",
                           data={"action": pending.kind, "entity": list(pending.entity),
-                                "acknowledged": pending.acknowledged})
+                                "request_id": pending.request_id, "acknowledged": pending.acknowledged,
+                                "submitted": False if new_operation_blocked else submitted,
+                                "original_submitted": submitted})
 
     async def confirm(self, *, wait: bool = True, timeout: float = 5.0, interval: float = 0.15) -> str:
         """Only observe a previously submitted action; never replay its mutation.
@@ -486,9 +494,11 @@ class ActionLifecycle:
                     confirmed = self._confirmed_action(pending)
                     if confirmed is not None:
                         confirmed = ResultText(confirmed, kind="action", status="confirmed",
-                                               data={"action": pending.kind, "entity": list(pending.entity)})
+                                               data={"action": pending.kind, "entity": list(pending.entity),
+                                                     "request_id": pending.request_id, "submitted": True})
                         pending.confirmed = confirmed
                         if self.pending is pending:
+                            self.last_confirmation = confirmed
                             self.pending = None
                         return confirmed
                     if not wait or time.monotonic() >= deadline:

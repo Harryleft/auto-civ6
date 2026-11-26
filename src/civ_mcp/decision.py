@@ -121,8 +121,14 @@ async def read_context(game, include=(), city_ids=(), view="brief"):
             error = next((r for r in data if r.startswith(("DECISION_ERROR|", "ERR:", "Error:"))), None)
             if error:
                 raise ValueError(error)
-            value = parse(data).require_complete()
-            parsed[name] = value
+            observation = parse(data)
+            if name == "blockers" and not observation.complete:
+                section = {"status": "unknown", "error": "; ".join(observation.problems), "next_command": "turn status"}
+                if observation.value:
+                    section["data"] = json_data(observation.value)
+                result["sections"][name] = section
+                continue
+            parsed[name] = observation.require_complete()
             result["sections"][name] = {"status": "ready"}
         except (ValueError, TypeError, IndexError, KeyError, LuaError) as exc:
             result["sections"][name] = {"status": "unknown", "error": str(exc)}

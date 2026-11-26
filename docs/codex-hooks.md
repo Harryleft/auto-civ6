@@ -1,13 +1,13 @@
 # Codex Hook 工作流与质量检查
 
-仓库级配置是 [`.codex/hooks.json`](../.codex/hooks.json)，实现为 [`scripts/codex_hooks.py`](../scripts/codex_hooks.py)。它只执行离线 Git 查询和 Python 编译检查，运行时状态保存在忽略目录 `.scratch/codex-hooks/<session-hash>/`。不启动 Runtime、不连接游戏、不运行测试代码，不修改全局 Hook。
+仓库级配置是 [`.codex/hooks.json`](../.codex/hooks.json)，实现为 [`scripts/codex_hooks.py`](../scripts/codex_hooks.py)。它执行离线 Git 查询、Python 编译和运行边界检查。状态保存在忽略目录 `.scratch/codex-hooks/<session-hash>/`。
 
 ## 已配置的工作流
 
 | 事件 | 执行内容 | 返回与影响 |
 | --- | --- | --- |
 | `SessionStart` | 记录当前项目文件的内容指纹和 Git 基准；提示按任务读取开发／游戏指南 | 注入简短上下文；恢复、压缩后沿用原基线 |
-| `Stop` | 比较会话基线，对变化的 Python 文件执行 `compile`，检查变化文件的 diff 空白问题，生成定向测试建议 | 新失败返回一次 `decision=block`，让 Codex 继续修复；继续回合不再阻止结束 |
+| `Stop` | 比较会话基线，对变化文件检查 Python 语法、运行边界和 diff 空白，并生成定向测试建议 | 新失败返回一次 `decision=block`，让 Codex 继续修复；继续回合报告结果 |
 
 内容指纹覆盖 `src/`、`tests/`、`scripts/`、`docs/`、`civ6_knowledge/` 下的 `.py`、`.md`、`.toml`、`.json`、`.yml`、`.yaml`、`.lock` 文件，以及同类根目录文件和 `.codex/hooks.json`。不扫描对局证据、存档、个人配置或历史会话。
 
@@ -28,7 +28,9 @@
 
 ## 质量门槛
 
-`report.json` 的 `PASS` 仅代表本次变化文件的 Python 语法和 diff 空白检查通过。无变化为 `NOT_RUN`；文件系统等前提错误不会获得通过。报告始终标记 `behavior_tests=NOT_RUN`、`game_verification=not_run`，不能代替领域测试、静态类型检查、格式化器、完整文档校验或实机验收。
+`report.json` 的 `PASS` 表示变化文件的语法、运行边界和 diff 空白检查通过。无变化为 `NOT_RUN`，报告标记 `behavior_tests=NOT_RUN` 和 `game_verification=not_run`。
+
+[`runtime_lint.py`](../scripts/runtime_lint.py) 与 CI、Git pre-commit 共用四条规则。它们拦截另起连接、绕过 FireTuner 串行入口、绕过 MCP 回执适配器及导入时启动异步入口。失败报告文件、行号、规则编号和修正方法。在新检出启用 Git 提交检查时使用 `git config --local core.hooksPath .githooks`。提交检查读取暂存内容。手动检查完整工作区用 `uv run --locked python scripts/runtime_lint.py`。
 
 建议命令不会由 Hook 执行。修改后的测试文件建议对应 pytest 文件；常见核心模块建议现有 `civ6 test` 领域；CLI／MCP／知识变化建议 `verify knowledge`；依赖变化建议 `doctor`。这只是路由提示，修改 `game_state.py`、Lua 或跨模块契约等内容时，仍需按[开发与验证](development.md)选择直接相关测试。
 

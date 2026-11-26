@@ -15,7 +15,8 @@ from test_action_confirmation import Engine, no_dismiss
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--receipt", type=Path, required=True)
-parser.add_argument("--snapshot", choices=("ready", "pending", "changed-turn", "read-error", "slow-read", "popup-unknown", "decision"))
+parser.add_argument("--snapshot", choices=("ready", "pending", "changed-turn", "read-error", "slow-read",
+                                          "popup-unknown", "decision", "attack-receipt", "attack-receipt-delayed"))
 args = parser.parse_args()
 game_state.ACTION_CONFIRM_TIMEOUT = .05
 game_state.ACTION_CONFIRM_INTERVAL = .001
@@ -78,6 +79,8 @@ if args.snapshot:
         # 只替换引擎边界，保留真实弹窗入口、门禁和 CLI 错误分类。
         async def lost_popup_reply(source, timeout=5):
             global popup_writes
+            if "POPUP_RECEIPT_READ" in source:
+                return []
             popup_writes += 1
             raise TimeoutError("scripted popup write reply lost")
 
@@ -98,6 +101,30 @@ if args.snapshot == "decision":
     engine.execute_write = decision_write
 
 
+if args.snapshot in {"attack-receipt", "attack-receipt-delayed"}:
+    from civ_mcp import lua as lq
+
+    engine.writes = [
+        [],
+        ["OK:RANGE_ATTACK|pre_hp:80/100|target_owner:63|target_id:123|attacks_before:1"],
+        ConnectionError("original attack observation unavailable"),
+        ["UNIT|UNIT_SCOUT|55/100|owner:63|id:123", "CORE_BUSY|false"],
+    ]
+    if args.snapshot == "attack-receipt-delayed":
+        engine.writes.insert(3, ConnectionError("first entity query cannot confirm the attack yet"))
+    engine.reads = []
+    game.get_units = GameState.get_units.__get__(game)
+    original_write = engine.execute_write
+
+    async def attack_write(code):
+        if code == lq.build_units_query():
+            observed.append("get_units")
+            return ["UNIT_COUNT|0"]
+        return await original_write(code)
+
+    engine.execute_write = attack_write
+
+
 class Logger:
     async def log_tool_call(self, *arguments):
         persist("running")
@@ -108,7 +135,8 @@ def persist(phase):
     path.write_text(json.dumps({"process_id": os.getpid(), "phase": phase,
         "submissions": len(engine.submissions), "remaining_reads": len(engine.reads),
         "observed": observed, "has_pending": game.pending_action_summary is not None,
-        "popup_writes": popup_writes}), encoding='utf-8')
+        "popup_writes": popup_writes,
+        "attack_writes": sum("RequestOperation" in code for code in engine.submissions)}), encoding='utf-8')
     path.replace(args.receipt)
 
 

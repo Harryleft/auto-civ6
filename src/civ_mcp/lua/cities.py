@@ -54,8 +54,10 @@ for b in GameInfo.Buildings() do hashName[b.Hash] = b.BuildingType end
 for d in GameInfo.Districts() do hashName[d.Hash] = d.DistrictType end
 for p in GameInfo.Projects() do hashName[p.Hash] = p.ProjectType end
 local cityCoords = {}
+local cityCount = 0
 for i, c in Players[me]:GetCities():Members() do
-    local nm = Locale.Lookup(c:GetName()):gsub("|", "/")
+    cityCount = cityCount + 1
+    local nm = Locale.Lookup(c:GetName()):gsub("|", "/"):gsub("[\\r\\n]", " ")
     local bq = c:GetBuildQueue()
     local producing = "nothing"
     local turnsLeft = 0
@@ -255,6 +257,7 @@ for i = 1, #cityCoords do for j = i + 1, #cityCoords do
     local d = Map.GetPlotDistance(cityCoords[i].x, cityCoords[i].y, cityCoords[j].x, cityCoords[j].y)
     print("DIST|" .. cityCoords[i].name .. "|" .. cityCoords[j].name .. "|" .. d)
 end end
+print("CITY_COUNT|" .. cityCount)
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
@@ -868,12 +871,20 @@ def parse_cities_response(lines: list[str]) -> tuple[list[CityInfo], list[str]]:
     return observe_cities_response(lines).value
 
 
-def observe_cities_response(lines: list[str]) -> Observation[tuple[list[CityInfo], list[str]]]:
+def observe_cities_response(lines: list[str], *, require_count: bool = False) -> Observation[tuple[list[CityInfo], list[str]]]:
     cities = []
     distances: list[str] = []
     problems: list[str] = []
     city_by_id: dict[int, CityInfo] = {}
+    counts: list[int] = []
     for line in lines:
+        if line.startswith("CITY_COUNT|"):
+            count = line.removeprefix("CITY_COUNT|")
+            if count.isascii() and count.isdigit():
+                counts.append(int(count))
+            else:
+                problems.append("City count is invalid")
+            continue
         if line.startswith("CITYRELIGION|"):
             continue  # Parsed after all city identity facts; name is JSON text.
         if line.startswith("DIST|"):
@@ -901,7 +912,7 @@ def observe_cities_response(lines: list[str]) -> Observation[tuple[list[CityInfo
         if line.startswith("CITYTILES|"):
             p = line.split("|")
             if len(p) >= 4:
-                cid = int(p[1])
+                cid = int(p[1]) if p[1].isascii() and p[1].isdigit() else None
                 if cid in city_by_id:
                     city_by_id[cid].unimproved_resources = _parse_tile_hints(p[2])
                     city_by_id[cid].pillaged_improvements = _parse_tile_hints(p[3])
@@ -921,27 +932,27 @@ def observe_cities_response(lines: list[str]) -> Observation[tuple[list[CityInfo
         if line.startswith("CITYBLDG|"):
             p = line.split("|")
             if len(p) >= 3:
-                cid = int(p[1])
+                cid = int(p[1]) if p[1].isascii() and p[1].isdigit() else None
                 if cid in city_by_id:
                     city_by_id[cid].buildings = [b for b in p[2].split(",") if b]
             continue
         parts = line.split("|")
-        if len(parts) < 14:
+        if len(parts) < 14 or (require_count and len(parts) != 30):
             problems.append("City response contains a truncated or unrecognized row")
             continue
-        x_str, y_str = parts[2].split(",")
+        try:
+            x_str, y_str = parts[2].split(",")
 
-        def _split_hp(s: str) -> tuple[int, int]:
-            if "/" in s:
-                a, b = s.split("/")
-                return int(a), int(b)
-            return 0, 0
+            def _split_hp(s: str) -> tuple[int, int]:
+                if "/" in s:
+                    a, b = s.split("/")
+                    return int(a), int(b)
+                return 0, 0
 
-        def_str = int(parts[15]) if len(parts) > 15 and parts[15].isdigit() else 0
-        gar_hp, gar_max = _split_hp(parts[16]) if len(parts) > 16 else (0, 0)
-        wall_hp, wall_max = _split_hp(parts[17]) if len(parts) > 17 else (0, 0)
-        cities.append(
-            CityInfo(
+            def_str = int(parts[15]) if len(parts) > 15 and parts[15].isdigit() else 0
+            gar_hp, gar_max = _split_hp(parts[16]) if len(parts) > 16 else (0, 0)
+            wall_hp, wall_max = _split_hp(parts[17]) if len(parts) > 17 else (0, 0)
+            city = CityInfo(
                 city_id=int(parts[0]),
                 name=parts[1],
                 x=int(x_str),
@@ -984,11 +995,19 @@ def observe_cities_response(lines: list[str]) -> Observation[tuple[list[CityInfo
                 ],
                 garrison_unit=parts[29] if len(parts) > 29 else "",
             )
-        )
-        city_id = cities[-1].city_id
+            if any(isinstance(value, float) and not math.isfinite(value) for value in vars(city).values()):
+                raise ValueError("non-finite city metric")
+        except (ValueError, OverflowError):
+            problems.append("City response contains invalid city fields")
+            continue
+        city_id = city.city_id
         if city_id in city_by_id:
             problems.append(f"City response repeats city ID {city_id}")
-        city_by_id[city_id] = cities[-1]
+            continue
+        city_by_id[city_id] = city
+        cities.append(city)
+    if (require_count or counts) and counts != [len(cities)]:
+        problems.append("City count missing, duplicated or inconsistent with the observed cities")
     _attach_city_majorities(lines, cities)
     return Observation((cities, distances), tuple(problems))
 

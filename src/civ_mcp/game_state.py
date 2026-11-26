@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import shlex
 import uuid
 from collections.abc import Callable
 from functools import wraps
@@ -125,12 +126,14 @@ class GameState:
         """Retire requests after explicit replacement; keep its verification gate."""
         self._clear_world_caches()
         self._pending_save = False
+        self._save_attempt: dict | None = None
         self._popup_unknown: str | None = None
         # Replacement survives all cache/identity resets until verified.
         self._actions = ActionLifecycle(self.conn)
         self._turn_progress = TurnProgress()
-        from civ_mcp.game_lifecycle import DiplomacyViewCleanup
+        from civ_mcp.game_lifecycle import DiplomacyViewCleanup, PopupAttempt
         self._diplomacy_cleanup = DiplomacyViewCleanup()
+        self._popup_attempt = PopupAttempt()
         from civ_mcp.diplomacy import DiplomacyProgress
         self._diplomacy_progress = DiplomacyProgress()
         from civ_mcp.congress import CongressProgress
@@ -212,6 +215,11 @@ class GameState:
         return self._actions.summary
 
     @property
+    def last_action_confirmation(self) -> dict | None:
+        receipt = self._actions.last_confirmation
+        return {**receipt.outcome, "message": str(receipt)} if receipt is not None else None
+
+    @property
     def pending_action_entity(self) -> tuple[str, int] | None:
         return self._actions.entity
 
@@ -237,6 +245,12 @@ class GameState:
     def pending_recovery_facts(self) -> dict:
         """Owner facts for the CLI's pending display. No game I/O."""
         details = {}
+        if self.popup_pending:
+            can_read_receipt = self._popup_attempt.token is not None and not self._popup_attempt.scope_invalid
+            command = "popup dismiss" if can_read_receipt and not (self.replacement_pending or self.save_pending) else "save list"
+            details["popup"] = {"request_id": self._popup_attempt.token, "next_command": command}
+        if self.save_pending and self._save_attempt is not None:
+            details["save"] = self._save_attempt
         action = self._actions.view
         if action is not None:
             kind, identifier = action.entity
@@ -247,7 +261,8 @@ class GameState:
                 index, player = action.intent
                 command = f"unit choose-artifact {identifier} {index} {player}"
             details["action"] = {"kind": action.kind, "entity": action.entity,
-                                 "acknowledged": action.acknowledged, "next_command": command}
+                                 "request_id": action.request_id, "acknowledged": action.acknowledged,
+                                 "submitted": True if action.acknowledged else None, "next_command": command}
             if self.pending_action_confirmation_entry is not None:
                 details["action"]["message"] = (
                     "The original action is unresolved. Use the listed original command only to confirm it.")
@@ -285,7 +300,7 @@ class GameState:
                           data={"submitted": False, "blocked_by": "action", "next_command": "pending"})
 
     def _pending_unknown(self, reason: str = "confirmation deadline reached") -> str:
-        return self._actions.unknown(reason)
+        return self._actions.unknown(reason, new_operation_blocked=True)
 
     async def confirm_pending_action(self, *, wait: bool = True) -> str:
         return await self._actions.confirm(wait=wait, timeout=ACTION_CONFIRM_TIMEOUT,
@@ -346,6 +361,8 @@ class GameState:
         if self._game_identity is not None and new_id != self._game_identity:
             log.info("Game changed: %s → %s", self._game_identity, new_id)
             self._clear_world_caches()
+            if self.popup_pending:
+                self._popup_attempt.scope_invalid = True
             self._diplomacy_cleanup.invalidate_scope()
             self._diplomacy_progress.invalidate_scope()
             self._congress_progress.invalidate_scope()
@@ -402,8 +419,7 @@ class GameState:
         """Read entities; optionally deliver this query's resolved action receipt."""
         if self._actions.view is not None and self.pending_action_confirmation_entry is None:
             confirmation = await self.confirm_pending_action(wait=False)
-            # The receipt belongs only to this query, not a replayable cache.
-            # An unresolved observation must not be presented as completion.
+            # Only this query attaches the new completion to its entity report.
             if self._actions.view is None and on_confirmation is not None:
                 on_confirmation(confirmation)
         lines = await self.conn.execute_write(lq.build_units_query())
@@ -506,13 +522,17 @@ class GameState:
     async def get_cities(
         self, *, on_confirmation: Callable[[str], None] | None = None,
     ) -> tuple[list[lq.CityInfo], list[str]]:
+        return (await self.observe_cities(on_confirmation=on_confirmation, require_count=False)).value
+
+    async def observe_cities(self, *, on_confirmation: Callable[[str], None] | None = None,
+                             require_count: bool = True):
         """Read entities; optionally deliver this query's resolved action receipt."""
         if self._actions.view is not None and self.pending_action_confirmation_entry is None:
             confirmation = await self.confirm_pending_action(wait=False)
             if self._actions.view is None and on_confirmation is not None:
                 on_confirmation(confirmation)
         lines = await self.conn.execute_write(lq.build_cities_query())
-        return lq.parse_cities_response(lines)
+        return observe_cities_response(lines, require_count=require_count)
 
     async def get_map_area(
         self, center_x: int, center_y: int, radius: int = 2
@@ -554,7 +574,7 @@ class GameState:
             return {"status": "error", "data": None, "error": str(error)}
         try:
             rows = await self.conn.execute_in_named_state("InGame", source)
-            return public_reports.parse(rows)
+            return public_reports.parse(rows, section=section)
         except (LuaError, OSError, TimeoutError, ValueError) as error:
             return {"status": "unknown", "data": None, "error": str(error)}
 
@@ -2184,9 +2204,13 @@ class GameState:
     # ------------------------------------------------------------------
 
     async def get_notifications(self) -> list[lq.GameNotification]:
-        lua = lq.build_notifications_query()
-        lines = await self.conn.execute_write(lua)
-        return lq.parse_notifications_response(lines)
+        return (await self.observe_notifications()).value
+
+    async def observe_notifications(self):
+        from civ_mcp.lua.notifications import observe_notifications_response
+
+        lines = await self.conn.execute_write(lq.build_notifications_query())
+        return observe_notifications_response(lines)
 
     # ------------------------------------------------------------------
     # Snapshot-diff for turn event detection
@@ -2559,7 +2583,9 @@ class GameState:
         if isinstance(result, ResultText):
             facts = self.pending_recovery_facts
             next_command = result.outcome["data"]["next_command"]
-            if self.popup_pending or self.save_pending or self.replacement_pending:
+            if self.popup_pending:
+                next_command = facts["popup"]["next_command"]
+            elif self.save_pending or self.replacement_pending:
                 next_command = "pending"
             elif self.diplomacy_pending or self.pending_action_summary:
                 next_command = (facts.get("diplomacy") or facts.get("action") or {}).get("next_command", "pending")
@@ -2594,10 +2620,30 @@ class GameState:
         """Dismiss any blocking popup or UI overlay."""
         from civ_mcp.game_lifecycle import dismiss_popup_result
 
-        if self.popup_pending:
-            return self._popup_unknown
         if self.replacement_pending or self.save_pending:
             return "ERR:OUTCOME_UNKNOWN|Load or save completion is not confirmed; inspect or recover before dismissal."
+        if self.popup_pending:
+            receipt = await self._popup_attempt.confirm(self.conn)
+            if receipt is None or receipt["status"] in {"callback_returned", "batch_waiting", "batch_returned"}:
+                message = ("The original close was submitted; its popup is still visible or visibility is unavailable."
+                           if receipt and receipt["submitted"] is True
+                           else "The original popup submission and close are still unverified.")
+                return ResultText(
+                    f"ERR:OUTCOME_UNKNOWN|{message} This check submitted zero popup actions. "
+                    "Run save list to inspect recovery options.",
+                    kind="action", status="pending", code="OUTCOME_UNKNOWN",
+                    data={"submitted": False, "original_submitted": receipt["submitted"] if receipt else None,
+                          "next_command": "save list", "request_id": self._popup_attempt.token,
+                          "popup_confirmation": receipt},
+                )
+            self._popup_unknown = None
+            command = "turn end" if self.turn_pending else "state overview"
+            return ResultText(
+                f"Original popup phase verified in {receipt['context']} ({receipt['status']}). "
+                f"No popup action was submitted by this check. Run {command}.",
+                kind="action", status="confirmed",
+                data={"submitted": False, "popup_confirmation": receipt, "next_command": command},
+            )
         if self._diplomacy_progress.incoming is not None:
             return self._diplomacy_progress.trade_summary()
         if self._diplomacy_progress.trade is not None:
@@ -2608,35 +2654,49 @@ class GameState:
             if cleanup.status == "confirmed":
                 return "Dismissed: DiplomacyActionView (native Close)"
             return "ERR:OUTCOME_UNKNOWN|" + cleanup.message
-        # 在可能进入原生写入前锁存。旧批次没有逐项回执，不能靠界面消失追认或重发。
+        # 锁存后只允许按原生 token 核对。界面消失不单独证明回调执行。
+        self._popup_attempt.token = None
         self._popup_unknown = (
             "ERR:OUTCOME_UNKNOWN|Popup dismissal completion is unconfirmed; "
-            "the original request is retained and will not be replayed. "
-            "Inspect read-only facts or use explicit protected checkpoint recovery."
+            "the original submission is unverified."
         )
         try:
-            result = await dismiss_popup_result(self.conn, self._diplomacy_cleanup)
+            result = await dismiss_popup_result(self.conn, self._diplomacy_cleanup, self._popup_attempt)
         except asyncio.CancelledError:
             if self._diplomacy_cleanup.pending:
                 self._popup_unknown = None
             raise
         except (OSError, TimeoutError, LuaError) as exc:
             self._popup_unknown += f" Original failure: {exc}"
-            return self._popup_unknown
-        if result.status == "unknown":
+        else:
+            if result.status != "unknown":
+                self._popup_unknown = None
+                return result.message
             if self._diplomacy_cleanup.pending:
                 self._popup_unknown = None
                 return "ERR:OUTCOME_UNKNOWN|" + result.message
             self._popup_unknown += f" Original result: {result.message}"
-            return self._popup_unknown
-        self._popup_unknown = None
-        return result.message
+        guidance = self.pending_recovery_facts["popup"]
+        command = guidance["next_command"]
+        return ResultText(f"{self._popup_unknown} Run {command}.", kind="action", status="unknown",
+                          code="OUTCOME_UNKNOWN", data={"submitted": None, **guidance})
 
     async def list_saves(self) -> str:
         """List available save files."""
+        from civ_mcp import checkpoints
         from civ_mcp.game_lifecycle import list_saves
 
-        return await list_saves(self.conn)
+        listing = await list_saves(self.conn)
+        names = [name for name in checkpoints.registered_names() if checkpoints.expected_checkpoint(name) is not None]
+        if not (self.save_pending or self.popup_pending):
+            return ResultText(listing, kind="query", status="observed",
+                              data={"submitted": False, "verified_checkpoints": names})
+        # Quote exactly as the interactive CLI parses a filename with spaces.
+        command = f"game recover {shlex.quote(names[-1])}" if names else None
+        guidance = (f"Verified recovery checkpoint: {names[-1]}. If recovery is authorized, run {command}."
+                    if command else "No verified current-run checkpoint is available for recovery.")
+        return ResultText(f"{listing}\n{guidance}", kind="query", status="observed",
+                          data={"submitted": False, "verified_checkpoints": names, "next_command": command})
 
     async def save_game(self, save_name: str) -> str:
         """Save a confirmed active turn without resetting the current session."""
@@ -2659,28 +2719,40 @@ class GameState:
         # Install the barrier before the first possible native submission. It
         # survives cancellation, including cancellation during post-save reads.
         self._pending_save = True
+        self._save_attempt = {"name": save_name, "submitted": None}
         saved = await save_game_result(self.conn, save_name)
+        self._save_attempt["submitted"] = True if saved.status == "confirmed" else saved.submitted
         result = saved.message
         if saved.status != "confirmed":
             if saved.status == "not_submitted":
                 self._pending_save = False
+                self._save_attempt = None
+            if saved.code is not None:
+                return ResultText(result, kind="action", status=saved.status, code=saved.code,
+                                  data={"name": save_name, "submitted": saved.submitted, "next_command": "save list"})
             return result
         try:
             after_identity = await self.get_game_identity()
             after = await self.get_game_overview()
         except (OSError, TimeoutError, LuaError, ValueError) as exc:
-            self._pending_save = True
-            return f"ERR:OUTCOME_UNKNOWN|{result} Saved-turn verification failed: {exc}. Inspect before recovery."
-        if after_identity != identity or after.turn != before.turn:
-            self._pending_save = True
-            return f"ERR:OUTCOME_UNKNOWN|{result} Game or turn changed during saving; inspect before recovery."
-        from civ_mcp.checkpoints import record_checkpoint, score_evidence
-        error = record_checkpoint(save_name, identity, after.turn, score_evidence(before))
+            error = f"Saved-turn verification failed: {exc}."
+        else:
+            if after_identity != identity or after.turn != before.turn:
+                error = "Game or turn changed during saving."
+            else:
+                from civ_mcp.checkpoints import record_checkpoint, score_evidence
+
+                error = record_checkpoint(save_name, identity, after.turn, score_evidence(before))
         if error:
-            self._pending_save = True
-            return error
+            detail = error.removeprefix("ERR:OUTCOME_UNKNOWN|")
+            return ResultText(f"ERR:OUTCOME_UNKNOWN|{result} {detail} Run save list for verified recovery choices.",
+                              kind="action", status="unknown", code="OUTCOME_UNKNOWN",
+                              data={"name": save_name, "submitted": True, "next_command": "save list"})
         self._pending_save = False
-        return f"{result} Civilization {identity[0]}, seed {identity[1]}, turn {after.turn}."
+        self._save_attempt = None
+        return ResultText(f"{result} Civilization {identity[0]}, seed {identity[1]}, turn {after.turn}.",
+                          kind="action", status="confirmed", data={"name": save_name, "submitted": True,
+                              "civilization": identity[0], "seed": identity[1], "turn": after.turn})
 
     @property
     def save_pending(self) -> bool:

@@ -23,6 +23,7 @@ def repo(tmp_path):
     (root / "src").mkdir()
     (root / "tests").mkdir()
     shutil.copyfile(SOURCE, root / "scripts" / "codex_hooks.py")
+    shutil.copyfile(SOURCE.with_name("runtime_lint.py"), root / "scripts" / "runtime_lint.py")
     (root / "src" / "example.py").write_text("value = 1\n", encoding="utf-8")
     (root / ".gitignore").write_text(".scratch/\n", encoding="utf-8")
     git(root, "init")
@@ -85,6 +86,13 @@ def test_untracked_file_is_checked_without_executing_it(repo):
     assert data["python_files_checked"] == 1
     assert any("whitespace" in issue for issue in data["issues"])
     assert "uv run --locked pytest -q tests/test_new.py" in data["suggested_commands"]
+
+
+def test_stop_rejects_import_time_game_startup(repo):
+    hook(repo, "SessionStart")
+    (repo / "scripts" / "bad.py").write_text("from asyncio import run\nrun(main())\n")
+    output = hook(repo, "Stop")
+    assert output["decision"] == "block" and "bad.py:2:1: CIV604" in output["reason"]
 
 
 def test_staged_and_committed_edits_still_checked(repo):

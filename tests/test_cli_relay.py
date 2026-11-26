@@ -43,6 +43,7 @@ def test_execute_drains_preview_and_final_result_before_next_command(terminal):
     ("turn end --execute --dry-run", "command_blocked"),
     ("turn end '--execute", "command_blocked"),
     ("turn end --execute --help", "help"),
+    ("timing export", "timing_exported"),
 ])
 def test_nonexecution_and_invalid_commands_keep_their_completion(command, terminal):
     stream = iter([{"event": "command", "input": command}, {"event": terminal}])

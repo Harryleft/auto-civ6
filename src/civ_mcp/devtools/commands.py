@@ -501,7 +501,7 @@ def domain_parser(group: str):
         action.add_argument("target_x", type=int)
         action.add_argument("target_y", type=int)
     elif group == "popup":
-        command("dismiss", "dismiss_popup", "Close verified information or a finished-session view; never chooses diplomatic terms.")
+        command("dismiss", "dismiss_popup", "Close a verified popup, or read the original close receipt when pending.")
     elif group == "developer":
         lua = command("lua", "run_lua", "Run arbitrary diagnostic Lua only in an explicitly enabled developer session.")
         lua.add_argument("code")
@@ -526,6 +526,30 @@ def domain_parser(group: str):
         search.add_argument("--query", default="", help="Localized name or native resource type fragment")
         search.add_argument('--view',choices=('brief','structured'),default='brief',help='brief shares repeated scope once; structured retains the full native report')
     return root
+
+
+def public_report_retry_command(section: str, *, target_player: int, limit: int, offset: int,
+                                since_turn: int, search_kind: str, query: str, view: str) -> str:
+    routes = {
+        "empire": "empire show", "governments": "government list", "climate": "climate show",
+        "climate-history": "climate history", "history": "history show", "great-people-history": "great-person history",
+        "gossip": "empire gossip", "world-resources": "resources global", "encountered": "civilization show",
+        "map-search": "map search",
+    }
+    if section not in routes or (section == "encountered" and target_player < 0):
+        return "civilization list" if section == "encountered" else "help"
+    words = routes[section].split()
+    if section == "map-search":
+        words += [search_kind, f"--query={query}", "--view", view]
+    elif section == "encountered":
+        words.append(str(target_player))
+    if section not in {"empire", "climate", "encountered"}:
+        words += ["--limit", str(limit), "--offset", str(offset)]
+    if section in {"climate-history", "history", "gossip"} and since_turn:
+        words += ["--since-turn", str(since_turn)]
+    if section in {"great-people-history", "gossip", "world-resources"} and target_player >= 0:
+        words += ["--player", str(target_player)]
+    return shlex.join(words)
 
 
 def parse_command(line: str) -> Intent:

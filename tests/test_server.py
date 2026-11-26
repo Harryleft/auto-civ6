@@ -306,8 +306,10 @@ class TestGetUnits:
 
 class TestGetCities:
     def test_empty_empire(self):
+        from civ_mcp.observation import Observation
+
         ctx = make_ctx()
-        app_of(ctx).game.script["get_cities"] = ([], [])
+        app_of(ctx).game.script["observe_cities"] = Observation(([], []))
 
         async def go():
             return await server.get_cities(ctx)
@@ -317,7 +319,7 @@ class TestGetCities:
     def test_connection_loss_returns_error_prefixed_message(self):
         """Transport failure is mapped to "Error: ..." like other failures."""
         ctx = make_ctx()
-        app_of(ctx).game.script["get_cities"] = ConnectionError("socket died")
+        app_of(ctx).game.script["observe_cities"] = ConnectionError("socket died")
 
         async def go():
             return await server.get_cities(ctx)

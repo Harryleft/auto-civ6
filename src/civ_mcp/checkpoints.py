@@ -28,9 +28,6 @@ _BASELINES = {
 }
 # Short-lived evidence between native completion and GameState post-checks.
 _completed: dict[str, str] = {}
-# Revoke before touching disk: a failed metadata unlink must not leave an old
-# checkpoint usable while the same native save may still be writing.
-_revoked: set[str] = set()
 
 
 def is_original_baseline_name(name: str) -> bool:
@@ -65,7 +62,6 @@ def begin_baseline_run(name: str = "benchmark_turn_1") -> str | None:
         temporary.write_text(json.dumps({"run_id": uuid.uuid4().hex, "baseline_sha256": baseline[0]}), encoding="utf-8")
         temporary.replace(target)
         _completed.clear()
-        _revoked.clear()
     except OSError as exc:
         return f"ERR:OUTCOME_UNKNOWN|Baseline loaded but run ownership could not be recorded: {exc}"
     return None
@@ -87,14 +83,24 @@ def _digest(name: str) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def forget_completion(name: str) -> None:
-    name = name.removesuffix(".Civ6Save")
-    _revoked.add(name)
+def disarm_checkpoint(name: str) -> bytes | None:
+    """Disarm an already normalized save stem, keeping its refusal backup."""
     _completed.pop(name, None)
-    # A new attempted overwrite must not leave an older record eligible while
-    # its file may still be writing, even if the first observation is unchanged.
     target = CHECKPOINT_DIR / (hashlib.sha256(name.encode()).hexdigest() + ".json")
-    target.unlink(missing_ok=True)
+    try:
+        previous = target.read_bytes()
+    except FileNotFoundError:
+        return None
+    target.unlink()
+    return previous
+
+
+def restore_unsubmitted_checkpoint(name: str, previous: bytes) -> None:
+    """Restore the old registration only after the engine proves zero submission."""
+    target = CHECKPOINT_DIR / (hashlib.sha256(name.encode()).hexdigest() + ".json")
+    temporary = target.with_suffix(".tmp")
+    temporary.write_bytes(previous)
+    temporary.replace(target)
 
 
 def mark_complete(name: str) -> None:
@@ -153,7 +159,6 @@ def record_checkpoint(
         temporary = target.with_suffix(".tmp")
         temporary.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
         temporary.replace(target)
-        _revoked.discard(name)
     except (OSError, ValueError) as exc:
         return f"ERR:OUTCOME_UNKNOWN|Checkpoint record could not be confirmed: {exc}"
     return None
@@ -161,8 +166,6 @@ def record_checkpoint(
 
 def _verified_record(name: str, *, source_run_id: str | None = None) -> dict | None:
     name = name.removesuffix(".Civ6Save")
-    if name in _revoked:
-        return None
     try:
         digest = _digest(name)
         target = CHECKPOINT_DIR / (hashlib.sha256(name.encode()).hexdigest() + ".json")
@@ -212,7 +215,6 @@ def begin_archived_run(name: str, source_run_id: str, expected_sha256: str) -> s
         temporary.write_text(json.dumps(value), encoding='utf-8')
         temporary.replace(target)
         _completed.clear()
-        _revoked.clear()
     except OSError as exc:
         return f'ERR:OUTCOME_UNKNOWN|Historical load confirmed but new run record failed: {exc}'
     return None

@@ -42,31 +42,47 @@ def build_end_turn_blocking_query() -> str:
     resolving in a single round-trip instead of peeling one blocker at a time.
     """
     return """
-local me = Game.GetLocalPlayer()
-local list = NotificationManager.GetList(me)
-local seen = {}
-local found = 0
-if list then
-    for _, nid in ipairs(list) do
-        local entry = NotificationManager.Find(me, nid)
-        if entry and not entry:IsDismissed() then
+local okList, me, list = pcall(function()
+    local player = Game.GetLocalPlayer()
+    return player, NotificationManager.GetList(player)
+end)
+local seen, listed = {}, {}
+local found, count = 0, 0
+local complete = okList and type(list) == "table"
+if complete then
+    for index, nid in pairs(list) do
+        count = count + 1
+        local ok = pcall(function()
+            assert(type(index) == "number" and index >= 1 and index <= #list and index == math.floor(index))
+            assert(type(nid) == "number" and not listed[nid])
+            listed[nid] = true
+            local entry = NotificationManager.Find(me, nid)
+            assert(entry ~= nil)
+            local dismissed = entry:IsDismissed()
+            assert(type(dismissed) == "boolean")
+            if dismissed then return end
             local bt = entry:GetEndTurnBlocking()
-            if bt and bt ~= 0 then
-                local typeName = "UNKNOWN"
+            local none = EndTurnBlockingTypes.NO_ENDTURN_BLOCKING
+            assert(type(bt) == "number" and type(none) == "number")
+            if bt ~= none then
+                local typeName = nil
                 for k, v in pairs(EndTurnBlockingTypes) do
                     if v == bt then typeName = k; break end
                 end
+                assert(typeName ~= nil)
                 if not seen[typeName] then
                     seen[typeName] = true
-                    local msg = (entry:GetMessage() or ""):gsub("|", "/")
+                    local msg = (entry:GetMessage() or ""):gsub("|", "/"):gsub("[\\r\\n]", " ")
                     print("BLOCKING|" .. typeName .. "|" .. msg)
                     found = found + 1
                 end
             end
-        end
+        end)
+        if not ok then complete = false end
     end
 end
-if found == 0 then print("NONE") end
+if not complete or count ~= #list then print("BLOCKING_READ_INCOMPLETE")
+elseif found == 0 then print("NONE") end
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
@@ -245,14 +261,14 @@ def build_notifications_query() -> str:
     return """
 local me = Game.GetLocalPlayer()
 local nm = NotificationManager
-local list = nm.GetList(me)
+local listed, list = pcall(function() return nm.GetList(me) end)
 local total = 0
 local emitted = 0
-local complete = true
+local complete = listed and type(list) == "table"
 local function notificationText(value)
     return tostring(Locale.Lookup(value or "") or ""):gsub("|", "/"):gsub("[\\r\\n]+", " ")
 end
-if list then
+if complete then
     total = #list
     for _, nID in ipairs(list) do
         local ok = pcall(function()
@@ -371,6 +387,9 @@ def observe_end_turn_blocking(lines: list[str]) -> Observation[list[tuple[str, s
     value, problems, seen = [], [], set()
     for row in lines:
         parts = row.split("|")
+        if row == "BLOCKING_READ_INCOMPLETE":
+            problems.append("Blocker completeness unknown: native notification list or entry unavailable")
+            continue
         if len(parts) != 3 or parts[0] != "BLOCKING" or not parts[1] or parts[1] in seen:
             problems.append("Blocker completeness unknown: malformed, duplicate or conflicting row")
             continue

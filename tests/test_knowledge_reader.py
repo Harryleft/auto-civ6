@@ -28,7 +28,8 @@ def test_installed_runtime_uses_bundled_reader_with_external_data(monkeypatch, t
     assert result['applicability']['current_session_verified'] is False
 
 
-@pytest.mark.parametrize('corruption', ['manifest_schema', 'snapshot_schema', 'profile', 'duplicate_id', 'rule_schema'])
+@pytest.mark.parametrize('corruption', ['manifest_schema', 'snapshot_schema', 'profile', 'duplicate_id', 'rule_schema',
+                                        'count_mismatch', 'removed_topic', 'removed_rule_and_topic'])
 def test_all_readers_reject_the_same_invalid_source(monkeypatch, tmp_path, corruption):
     root = build(tmp_path)
     path = root / 'manifest.json'
@@ -37,6 +38,12 @@ def test_all_readers_reject_the_same_invalid_source(monkeypatch, tmp_path, corru
         manifest['schema_version'] = 999
     elif corruption == 'profile':
         manifest['profile']['game_version'] = 'different'
+    elif corruption == 'count_mismatch':
+        manifest['counts']['technologies'] += 1
+    elif corruption in {'removed_topic', 'removed_rule_and_topic'}:
+        manifest['counts'].pop('congress')
+        if corruption == 'removed_rule_and_topic':
+            manifest['files'].pop('rules/congress.json')
     else:
         relative = 'sources/snapshot.json' if corruption == 'snapshot_schema' else 'rules/technologies.json'
         content = json.loads((root / relative).read_text())
@@ -53,6 +60,7 @@ def test_all_readers_reject_the_same_invalid_source(monkeypatch, tmp_path, corru
     path.write_text(json.dumps(manifest))
     monkeypatch.setenv('CIV6_KNOWLEDGE_DIR', str(root))
     assert cli(root, 'search', 'writing', ok=False)['status'] == 'error'
+    assert cli(root, 'validate', ok=False)['status'] == 'error'
     assert json.loads(asyncio.run(knowledge.search('writing')))['status'] == 'error'
     assert json.loads(asyncio.run(knowledge.research('technology', 'writing')))['status'] == 'error'
 

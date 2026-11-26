@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+if [ -x .venv/bin/python ]; then
+    exec .venv/bin/python scripts/runtime_lint.py --staged
+elif [ -x .venv/Scripts/python.exe ]; then
+    exec .venv/Scripts/python.exe scripts/runtime_lint.py --staged
+fi
+if command -v python3 >/dev/null 2>&1; then
+    exec python3 scripts/runtime_lint.py --staged
+fi
+exec python scripts/runtime_lint.py --staged

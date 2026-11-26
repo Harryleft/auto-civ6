@@ -78,9 +78,9 @@ git diff --check
 
 纯文档修改检查本地链接及锚点、命令与实现、关键约束覆盖和 `git diff --check`；不为排版重跑游戏流程或全量测试。开发依赖和版本以 `pyproject.toml`、`uv.lock` 为准。
 
-Codex 会话的自动化入口见 [Hook 工作流与质量检查](codex-hooks.md)。仓库级 Hook 只做会话基线、变化文件语法与 diff 空白检查，并提供定向测试建议；它的通过结果不能代替本节的行为验证。
+Codex 会话、Git 提交和 CI 共用[运行边界检查](codex-hooks.md#质量门槛)。`civ6 test runtime` 可离线复跑回执损坏、日志写入失败、门禁恢复和时序组合。
 
-`scripts/test_connection.py`、`scripts/test_game_state.py`、`scripts/test_queries.py` 会连接真实游戏，不能作为离线检查运行。
+`scripts/test_game_state.py` 和 `scripts/test_queries.py` 是 `civ6 verify state` 的历史别名。显式执行时会走实机验证入口，可传递 `--expect-turn` 等参数。`scripts/test_connection.py` 仅用于已授权的 FireTuner 握手诊断，包括主菜单。三个脚本在导入时都不会连接游戏。离线回归使用 `tests/` 下的隔离夹具。
 
 ## 实机验收
 

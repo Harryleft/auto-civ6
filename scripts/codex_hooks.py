@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+from runtime_lint import inspect_source
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SUFFIXES = {".py", ".md", ".toml", ".json", ".yml", ".yaml", ".lock"}
@@ -99,7 +101,9 @@ def quality(state: dict, current: dict[str, str]) -> dict:
             continue
         syntax_count += 1
         try:
-            compile(path.read_bytes(), name, "exec", dont_inherit=True)
+            source = path.read_bytes()
+            compile(source, name, "exec", dont_inherit=True)
+            issues.extend(inspect_source(name, source))
         except (SyntaxError, ValueError) as error:
             issues.append(f"{name}:{getattr(error, 'lineno', None)}: {error}")
 
@@ -128,7 +132,7 @@ def quality(state: dict, current: dict[str, str]) -> dict:
                 issues.append(detail or f"git diff --check exited {result.returncode}")
     return {
         "status": "FAIL" if issues else ("PASS" if names else "NOT_RUN"),
-        "scope": "changed project files since SessionStart; syntax and diff whitespace only",
+        "scope": "changed project files since SessionStart; syntax, runtime boundaries and diff whitespace",
         "changed_files": names, "python_files_checked": syntax_count,
         "issues": issues, "suggested_commands": suggestions(names),
         "behavior_tests": "NOT_RUN", "game_verification": "not_run",
@@ -163,7 +167,7 @@ def handle(event: dict) -> dict:
         return {"hookSpecificOutput": {"hookEventName": kind, "additionalContext": (
             f"Civ6 workspace ({branch}). Read AGENTS.md and route by task: development uses "
             "docs/development.md and docs/cli.md; game work uses the referenced playbooks. "
-            "Stop hook checks only changed-file syntax/whitespace, not behavior tests. "
+            "Stop hook checks changed-file syntax, runtime boundaries and whitespace. "
             "Choose affected tests and report actual evidence. Game operations require task authorization "
             "and the CLI; preserve pending and model per-turn strategy decisions."
         )}}

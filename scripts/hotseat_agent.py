@@ -370,9 +370,11 @@ def main():
     if not (run / "evidence" / "patch-manifest.json").exists():
         parser.error("Use a run with its verified experimental patch manifest")
     server._logged = guarded_logged
-    server.mcp.tool()(begin_hotseat_turn)
-    server.mcp.tool()(end_hotseat_turn)
-    server.mcp.tool()(hotseat_actions)
+    from civ_mcp.operations import tool_annotations
+    from civ_mcp.results import result_tool
+
+    for tool in (begin_hotseat_turn, end_hotseat_turn, hotseat_actions):
+        result_tool(server.mcp, annotations=tool_annotations(tool.__name__))(tool)
     allowed = ALLOWED | {"begin_hotseat_turn", "end_hotseat_turn", "hotseat_actions"}
     for tool in server.mcp._tool_manager.list_tools():
         if tool.name not in allowed:
