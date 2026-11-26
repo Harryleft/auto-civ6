@@ -46,7 +46,7 @@ class ScopeEngine:
             return ["OK:PRODUCING|UNIT_TRADER"]
         if "UnitOperationTypes.FOUND_CITY" in code:
             return ["OK:FOUNDED|19,17"]
-        if "UnitOperationTypes.MOVE_TO" in code:
+        if "OK:MOVING_TO|" in code:
             return ["OK:MOVING_TO|18,18|from:19,17"]
         attack = "CITY_RANGE_ATTACK" if "CityManager.RequestCommand" in code else "RANGE_ATTACK"
         return [f"OK:{attack}|pre_hp:80/100|target_owner:63|target_id:123|attacks_before:1"]
@@ -94,6 +94,7 @@ def test_every_tracked_action_uses_native_turn_and_keeps_report_baseline(action)
     result = asyncio.run(invoke(state, action))
     assert "OUTCOME_UNKNOWN" not in result
     assert "Error:" not in result
+    assert result.outcome["status"] == "confirmed"
     assert state.pending_action_summary is None
     assert state._last_snapshot.turn == 67
     assert engine.probes == 1

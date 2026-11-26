@@ -1,4 +1,6 @@
 """Native pillage submission and damage witnesses, all in the InGame context."""
+
+import re
 from civ_mcp.lua._helpers import SENTINEL, _bail, _lua_get_unit
 
 
@@ -143,3 +145,18 @@ if known then
 end
 print("{SENTINEL}")
 '''
+
+
+def confirm_pillage(rows: list[str], owner: int, unit_id: int, token: str, target: tuple[int, int], fingerprint: str) -> str | None:
+    rows = [row.split("|") for row in rows if row.startswith("PILLAGE_DAMAGE|")]
+    if len(rows) != 1 or len(rows[0]) != 8:
+        return None
+    row = rows[0]
+    x, y = target
+    if (row[1:7] == [token, str(owner),
+                    str(unit_id), str(x), str(y),
+                    fingerprint]
+            and re.fullmatch(r"(?:improvement|district|building):\d+", row[7])):
+        return (f"PILLAGED|unit:{row[3]}|at:{x},{y}|damaged:{row[7]}"
+                "|Native damage confirmed; yields not measured.")
+    return None

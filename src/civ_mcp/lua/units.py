@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 
 from civ_mcp.observation import Observation
 
@@ -213,7 +214,14 @@ print("{SENTINEL}")
 
 def build_move_unit(
     unit_index: int, target_x: int, target_y: int, *, witness_token: str | None = None,
+    seed_visibility: bool = False,
 ) -> str:
+    visibility = ""
+    if seed_visibility:
+        from civ_mcp.lua.map import build_revealed_tiles_seed_query
+
+        # An unavailable optional observation must not stop native movement.
+        visibility = f"pcall(function()\n{build_revealed_tiles_seed_query()}\nend)"
     witness = ""
     if witness_token is not None:
         witness = f"""
@@ -500,6 +508,7 @@ end
 if not pathOK or pathStatus ~= "VALID" then
     {_bail("ERR:PATH_UNKNOWN|Native movement path unavailable or unverified; no move submitted.")}
 end
+{visibility}
 {witness}
 {"q.entered = true" if witness_token is not None else ""}
 UnitManager.RequestOperation(unit, UnitOperationTypes.MOVE_TO, params)
@@ -2275,3 +2284,31 @@ def parse_builder_tasks(
             continue
 
     return BuilderTaskReport(tasks, builders, resource_visibility_known)
+
+
+def confirm_unit_readiness(rows: list[str], kind: str, unit_id: int, owner: int, token: str) -> str | None:
+    rows = [row.split("|") for row in rows if row.startswith("READINESS|")]
+    if len(rows) != 1 or len(rows[0]) != 7:
+        return None
+    row = rows[0]
+    if (row[1] != token or row[2] != str(owner)
+            or not row[3].isdigit() or int(row[3]) % 65536 != unit_id % 65536
+            or row[4:6] != ["ready:false", "busy:false"]):
+        return None
+    label = row[6].removeprefix("result:")
+    if label in ({"SKIPPED"} if kind == "skip" else {"FORTIFIED", "SLEEPING"}):
+        return f"{label}|unit:{row[3]}|ready:false"
+    return None
+
+
+def confirm_cancel_move(rows: list[str], unit_id: int, owner: int, token: str) -> str | None:
+    rows = [row.split("|") for row in rows if row.startswith("CANCEL_MOVE|")]
+    if len(rows) != 1 or len(rows[0]) != 9:
+        return None
+    row = rows[0]
+    if (row[1] == token and row[2] == str(owner)
+            and row[3].isdigit() and int(row[3]) % 65536 == unit_id % 65536
+            and re.fullmatch(r"from:-?\d+,-?\d+", row[4]) and row[5] == row[4].replace("from:", "now:", 1)
+            and row[6:] == ["queue:none", "busy:false", "entered:true"]):
+        return f"MOVE_CANCELLED|unit:{row[3]}|at:{row[4][5:]}|Position retained; choose the next unit intent separately."
+    return None

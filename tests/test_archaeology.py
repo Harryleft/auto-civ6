@@ -199,7 +199,8 @@ def test_plain_unit_and_city_queries_do_not_consume_a_resolvable_archaeology_rec
 
 @pytest.mark.parametrize('kind', ['excavate', 'choose'])
 @pytest.mark.parametrize('other', ['server_sleep', 'server_excavate_other', 'server_choice_changed',
-                                  'server_choice_other_unit', 'server_city_focus', 'direct_skip', 'direct_choice_changed'])
+                                  'server_choice_other_unit', 'server_city_focus', 'server_end_turn',
+                                  'direct_skip', 'direct_choice_changed', 'direct_end_turn'])
 def test_resolvable_lost_reply_cannot_be_confirmed_by_a_different_write(kind, other):
     conn = ArchaeologyConn(); state = GameState(conn); ctx = make_ctx(game=state)
     if kind == 'choose':
@@ -225,6 +226,10 @@ def test_resolvable_lost_reply_cannot_be_confirmed_by_a_different_write(kind, ot
             return await server.choose_artifact(ctx, 262144, 8, 1)
         if other == 'server_city_focus':
             return await server.set_city_focus(ctx, 65539, 'science')
+        if other == 'server_end_turn':
+            return await server.end_turn(ctx)
+        if other == 'direct_end_turn':
+            return await state.end_turn()
         if other == 'direct_skip':
             return await state.skip_unit(196608)
         return await state.choose_artifact(196608, 8, 0)

@@ -174,18 +174,13 @@ async def _logged(
                         or tool_name == "run_lua"
                         or (entity[0] == "unit" and tool_name == "skip_remaining_units")
                     )
-                # Archaeology's original entrypoint owns exact-intent matching.
-                # Cross-tool writes cannot use the legacy confirm-then-run path,
-                # even when the lost reply's native result is already observable.
-                archaeology_blocked = (
-                    getattr(app.game, "pending_action_kind", None) in {"excavate", "choose_artifact"}
-                    and not capability.readonly
-                    and not capability.allows_pending("action")
-                    and tool_name != getattr(app.game, "pending_action_tool", None)
-                )
-                # These tracked methods reconcile repeated intents themselves.
-                if archaeology_blocked:
-                    result = app.game._pending_unknown("repeat the identical archaeology request or explicitly confirm it; new write was not submitted")
+                confirmation_entry = getattr(app.game, "pending_action_confirmation_entry", None)
+                subcommand = params.get("action")
+                if isinstance(subcommand, str):
+                    subcommand = subcommand.lower()
+                if (isinstance(confirmation_entry, tuple) and not capability.allows_pending("action")
+                        and confirmation_entry != (tool_name, subcommand)):
+                    result = app.game.explicit_action_confirmation_required()
                 elif dependent and not (
                     tool_name == getattr(app.game, "pending_action_tool", None)
                     or tool_name == "set_city_production"
@@ -457,12 +452,6 @@ async def get_game_overview(ctx: Context) -> str:
     async def _run():
         await gs.get_game_identity()
         ov = await gs.get_game_overview()
-        if gs._revealed_tiles is None:
-            try:
-                lines = await gs.conn.execute_read(lq.build_revealed_tiles_seed_query())
-                gs._revealed_tiles = lq.parse_revealed_tiles_seed(lines)
-            except (LuaError, OSError):
-                log.debug("Revealed tile baseline unavailable", exc_info=True)
         text = nr.narrate_overview(ov)
         gameover = await gs.check_game_over()
         if gameover is not None:
@@ -1708,9 +1697,6 @@ async def unit_action(
         params["improvement"] = improvement
 
     async def _run():
-        if getattr(gs, "pending_action_kind", None) in {"excavate", "choose_artifact"}:
-            if not (gs.pending_action_kind == "excavate" and action.lower() == "excavate"):
-                return gs._pending_unknown("repeat the identical archaeology request or explicitly confirm it; new unit action was not submitted")
         # Move/attack/founding reconcile their own pending requests. Other
         # commands must not change that unit before its outcome is known.
         if (

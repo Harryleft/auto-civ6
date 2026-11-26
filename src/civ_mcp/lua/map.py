@@ -1326,9 +1326,9 @@ def parse_ownership_delta(lines: list[str]) -> OwnershipDelta:
 
 
 def build_revealed_tiles_seed_query() -> str:
-    """GameCore: return all currently revealed tile coordinates.
+    """Return all currently revealed coordinates before native movement.
 
-    Used once per session to seed the spatial tracker's revealed-tile set.
+    Used to seed the current world's revealed-tile set.
     Output: ``REVEALED|x1,y1;x2,y2;...`` (semicolon-separated pairs).
     """
     return """
@@ -1337,7 +1337,9 @@ local vis = PlayersVisibility[me]
 local parts = {}
 for idx = 0, Map.GetPlotCount() - 1 do
     local p = Map.GetPlotByIndex(idx)
-    if vis:IsRevealed(p:GetX(), p:GetY()) then
+    local revealed = vis:IsRevealed(p:GetX(), p:GetY())
+    assert(type(revealed) == "boolean")
+    if revealed then
         table.insert(parts, p:GetX() .. "," .. p:GetY())
     end
 end
@@ -1348,15 +1350,22 @@ print("{SENTINEL}")
 
 def parse_revealed_tiles_seed(lines: list[str]) -> set[tuple[int, int]]:
     """Parse the bulk revealed-tiles response into a coordinate set."""
-    tiles: set[tuple[int, int]] = set()
-    for line in lines:
-        if not line.startswith("REVEALED|"):
-            continue
-        data = line[len("REVEALED|") :]
-        if not data:
-            break
-        for pair in data.split(";"):
-            xy = pair.split(",")
-            if len(xy) == 2:
-                tiles.add((int(xy[0]), int(xy[1])))
-    return tiles
+    rows = [line.removeprefix("REVEALED|") for line in lines if line.startswith("REVEALED|")]
+    if len(rows) != 1 or (rows[0] and not re.fullmatch(r"\d+,\d+(;\d+,\d+)*", rows[0])):
+        raise ValueError("Missing, malformed or conflicting visibility baseline")
+    return {tuple(map(int, pair.split(","))) for pair in rows[0].split(";")} if rows[0] else set()
+
+
+def founded_city_query(receipt: str) -> str:
+    match = re.fullmatch(r"FOUNDED\|(-?\d+),(-?\d+)", receipt)
+    if not match:
+        raise ValueError("founding position unconfirmed")
+    return build_verify_city_at(int(match[1]), int(match[2]))
+
+
+def confirm_founded_city(rows: list[str], receipt: str, owner: int) -> str | None:
+    if receipt and parse_verify_city_at(rows):
+        witness = next((re.search(r"\|owner:(\d+)", line) for line in rows if "CITY_EXISTS" in line), None)
+        if witness is not None and int(witness[1]) == owner:
+            return receipt
+    return None

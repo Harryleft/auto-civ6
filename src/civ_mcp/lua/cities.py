@@ -19,6 +19,7 @@ from civ_mcp.lua._helpers import (
 from civ_mcp.lua.models import CityInfo, ProductionOption, PurchaseQuote
 from civ_mcp.lua.purchase_facts import LUA_PURCHASE_FACTS
 from civ_mcp.lua.resource_facts import LUA_RESOURCE_FACTS
+from civ_mcp.observation import Observation
 
 
 _LUA_CITY_MAJORITY = r'''
@@ -864,8 +865,13 @@ def _attach_city_majorities(lines: list[str], cities: list[CityInfo]) -> None:
 
 def parse_cities_response(lines: list[str]) -> tuple[list[CityInfo], list[str]]:
     """Returns (cities, distance_lines) where distance_lines are 'A|B|N' strings."""
+    return observe_cities_response(lines).value
+
+
+def observe_cities_response(lines: list[str]) -> Observation[tuple[list[CityInfo], list[str]]]:
     cities = []
     distances: list[str] = []
+    problems: list[str] = []
     city_by_id: dict[int, CityInfo] = {}
     for line in lines:
         if line.startswith("CITYRELIGION|"):
@@ -921,6 +927,7 @@ def parse_cities_response(lines: list[str]) -> tuple[list[CityInfo], list[str]]:
             continue
         parts = line.split("|")
         if len(parts) < 14:
+            problems.append("City response contains a truncated or unrecognized row")
             continue
         x_str, y_str = parts[2].split(",")
 
@@ -978,9 +985,12 @@ def parse_cities_response(lines: list[str]) -> tuple[list[CityInfo], list[str]]:
                 garrison_unit=parts[29] if len(parts) > 29 else "",
             )
         )
-        city_by_id[cities[-1].city_id] = cities[-1]
+        city_id = cities[-1].city_id
+        if city_id in city_by_id:
+            problems.append(f"City response repeats city ID {city_id}")
+        city_by_id[city_id] = cities[-1]
     _attach_city_majorities(lines, cities)
-    return cities, distances
+    return Observation((cities, distances), tuple(problems))
 
 
 def parse_city_production_response(lines: list[str]) -> list[ProductionOption]:
@@ -1044,3 +1054,30 @@ def parse_city_production_response(lines: list[str]) -> list[ProductionOption]:
             if not is_repair:
                 indexed[(parts[0], parts[1])] = options[-1]
     return options
+
+
+def confirm_city_focus(rows: list[str], city: str, name: str, token: str, goal: str) -> str | None:
+    expected = "|".join(("CITY_FOCUS_CONFIRMED", token, city, goal))
+    matches = [row for row in rows if row.startswith("CITY_FOCUS_CONFIRMED|")]
+    if matches == [expected]:
+        label = "FOCUS_CLEARED" if name == "DEFAULT" else "FOCUS_SET"
+        return f"{label}|city:{city}|{name}|Native Citizens confirmed."
+    return None
+
+
+def confirm_production(rows: list[str], receipt: str, item: str, target: tuple[int, int] | None) -> str | None:
+    if target is None:
+        return receipt if any(line.startswith("CONFIRMED|") for line in rows) else None
+    if f"PRODUCTION|{item}" not in rows:
+        return None
+    for line in rows:
+        fields = line.split("|")
+        if len(fields) != 4 or fields[:2] != ["DISTRICT", item]:
+            continue
+        try:
+            position = tuple(float(value) for value in fields[2:])
+        except ValueError:
+            continue
+        if position == target:
+            return receipt
+    return None

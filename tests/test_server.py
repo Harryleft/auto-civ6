@@ -1134,7 +1134,7 @@ class TestGetGameOverview:
         assert run(server.get_game_overview(ctx)) == "Error: identity unavailable"
         assert gs.called("get_game_overview") == []
 
-    def test_revealed_baseline_is_seeded_only_once(self):
+    def test_overview_leaves_movement_visibility_to_the_domain(self):
         ctx = make_ctx()
         gs = app_of(ctx).game
         gs._revealed_tiles = None
@@ -1145,8 +1145,8 @@ class TestGetGameOverview:
             await server.get_game_overview(ctx)
 
         run(go())
-        assert gs._revealed_tiles == set()
-        assert len(gs.conn.read_queries) == 1
+        assert gs._revealed_tiles is None
+        assert gs.conn.read_queries == []
 
     @pytest.mark.parametrize("defeat, label", [(True, "DEFEAT"), (False, "VICTORY")])
     def test_game_outcome_is_visible(self, defeat, label):
