@@ -775,3 +775,41 @@ end
     assert state.pending_action_summary is not None
     assert native.submissions == native.target_checks == 1
     assert conn.lua.eval('__civmcpMoveSegment==old_witness')
+
+
+@pytest.mark.parametrize("baseline_available", [True, False])
+def test_first_move_uses_its_own_visibility_baseline(baseline_available):
+    class ExplorationConn(TargetMovementConn):
+        async def execute_read(self, code):
+            assert 'print("TILE|' in code
+            assert self.lua.globals().submissions == 1
+            return [
+                "TILE|19,17|TERRAIN_GRASS|none|none|0|0|none|none",
+                "TILE|20,17|TERRAIN_PLAINS|none|none|0|0|none|none",
+            ]
+
+    conn = ExplorationConn()
+    conn.lua.globals().baseline_available = baseline_available
+    conn.lua.execute("""
+can_target=true
+baseline_reads=0
+Map.GetPlotCount=function()
+    baseline_reads=baseline_reads+1
+    assert(submissions==0 and baseline_available)
+    return 2
+end
+local getPlot=Map.GetPlotByIndex
+Map.GetPlotByIndex=function(index)
+    if index<2 then return Map.GetPlot(19+index,17) end
+    return getPlot(index)
+end
+PlayersVisibility[0].IsRevealed=function(_,px,py) return px==19 and py==17 end
+""")
+    state = GameState(conn)
+
+    result = run(state.move_unit(6, 20, 17))
+
+    assert result.outcome["status"] == "confirmed"
+    assert ("Revealed 1 new tiles" in result) is baseline_available
+    assert conn.lua.globals().baseline_reads == 1
+    assert conn.lua.globals().submissions == 1

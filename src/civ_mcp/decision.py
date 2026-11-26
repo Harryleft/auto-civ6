@@ -13,6 +13,7 @@ from civ_mcp.lua.notifications import LUA_TURN_WORLD
 from civ_mcp.snapshot import pending_facts
 from civ_mcp.observation import observed
 from civ_mcp.lua.units import observe_units_response, observe_threat_scan_response
+from civ_mcp.lua.cities import observe_cities_response
 from civ_mcp.lua.notifications import observe_notifications_response, observe_end_turn_blocking
 from civ_mcp.lua.overview import observe_gameover_response
 from civ_mcp.lua.victory import observe_victory_progress_response
@@ -24,7 +25,7 @@ def readers(include=(), city_ids=()):
     result = {
         "overview": (lq.build_overview_query(), observed(lq.parse_overview_response), nr.narrate_overview),
         "units": (lq.build_units_query(), observe_units_response, nr.narrate_units),
-        "cities": (lq.build_cities_query(), observed(lq.parse_cities_response), lambda v: nr.narrate_cities(*v)),
+        "cities": (lq.build_cities_query(), observe_cities_response, lambda v: nr.narrate_cities(*v)),
         "threats": (lq.build_threat_scan_query(), observe_threat_scan_response, None),
         "victory": (lq.build_victory_progress_query(), observe_victory_progress_response, nr.narrate_victory_progress),
         "notifications": (lq.build_notifications_query(), observe_notifications_response, nr.narrate_notifications),

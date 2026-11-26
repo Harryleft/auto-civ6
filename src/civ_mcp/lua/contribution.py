@@ -1,4 +1,6 @@
 """Royal Society single-submit command and request-bound native evidence."""
+
+import re
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE, _bail, _lua_get_unit
@@ -212,3 +214,14 @@ print("CONTRIBUTION_OBSERVED|{token}|unit:{unit_id}|receipt:"..(matched and "mat
 if ok then retireContribution(receipt);print("CONTRIBUTION_CONFIRMED|"..receipt.token.."|{unit_id}|"..receipt.before.fingerprint.."|"..consumed.."|"..effect) end
 print("{SENTINEL}")
 '''
+
+
+def confirm_contribution(rows: list[str], unit_id: int, token: str, fingerprint: str) -> str | None:
+    rows = [row.split("|") for row in rows if row.startswith("CONTRIBUTION_CONFIRMED|")]
+    if len(rows) == 1 and len(rows[0]) == 6:
+        row = rows[0]
+        if (row[1:4] == [token, str(unit_id), fingerprint]
+                and row[4].isdigit() and int(row[4]) > 0
+                and re.fullmatch(r"progress:[\d.]+->[\d.]+|completed:event", row[5])):
+            return f"SACRIFICED|unit:{row[2]}|charges:{row[4]}|{row[5]}"
+    return None

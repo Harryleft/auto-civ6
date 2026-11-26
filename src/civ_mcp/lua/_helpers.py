@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 SENTINEL = "---END---"
 
 # Receipt scope checks share only the distinction between an unavailable read
@@ -228,3 +230,22 @@ for _, vt in ipairs(_vtypes) do
         if ok and en then print("VENABLED|" .. vt) end
     end
 end"""
+
+
+def native_civilization(civilization: str) -> str:
+    if not re.fullmatch(r"CIVILIZATION_[A-Z0-9_]+", civilization):
+        raise ValueError("invalid native civilization")
+    return civilization.removeprefix("CIVILIZATION_").lower()
+
+
+def native_integer(value: str, *, minimum: int | None = None, maximum: int | None = None) -> int:
+    if not re.fullmatch(r"-?[0-9]+", value):
+        raise ValueError("invalid native integer")
+    number = int(value)
+    if (minimum is not None and number < minimum) or (maximum is not None and number > maximum):
+        raise ValueError("native integer outside valid range")
+    return number
+
+
+def native_game_identity(civilization: str, seed: str) -> tuple[str, int]:
+    return native_civilization(civilization), native_integer(seed)

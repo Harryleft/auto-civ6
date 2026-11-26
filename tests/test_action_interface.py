@@ -96,6 +96,31 @@ def test_truncated_post_turn_units_limit_report_without_claiming_a_disappearance
     assert not state.turn_pending and len(conn.requests) == 1
 
 
+def test_truncated_post_turn_city_limits_report_without_claiming_a_loss(clock):
+    from test_game_state import _CITY_LINE
+
+    class TruncatedAfterAdvance(GameStateConn):
+        async def execute_write(self, code):
+            if code == lq.build_overview_query():
+                row, = await super().execute_write(code)
+                fields = row.split("|")
+                fields[11] = "1"
+                return ["|".join(fields)]
+            if code == lq.build_cities_query():
+                return [_CITY_LINE if self.turn == 50 else _CITY_LINE.rsplit("|", 2)[0]]
+            return await super().execute_write(code)
+
+    conn = TruncatedAfterAdvance()
+    state = GameState(conn)
+    conn.send_error = ConnectionError("reply lost")
+    assert "result unknown" in asyncio.run(state.end_turn())
+    report = asyncio.run(state.end_turn())
+    assert "Turn 50 -> 51" in report
+    assert "Post-turn snapshot unavailable" in report
+    assert "was lost" not in report
+    assert not state.turn_pending and len(conn.requests) == 1
+
+
 def test_skip_batch_keeps_unknown_owner_and_completed_units_in_its_result():
     from test_unit_readiness import ReadyConn
     conn = ReadyConn()

@@ -22,13 +22,15 @@ import pytest
 import civ_mcp.game_lifecycle as game_lifecycle
 from action_scope_support import scope_rows, with_action_identity
 from civ_mcp import lua as lq
-from civ_mcp.game_state import (
-    GameState,
-    _action_result,
+from civ_mcp.lua.combat_evidence import (
     _extract_city_defense,
     _extract_post_hp,
     _extract_pre_hp,
     _format_attack_followup,
+)
+from civ_mcp.game_state import (
+    GameState,
+    _action_result,
 )
 
 run = asyncio.run
@@ -441,6 +443,19 @@ class TestGetGameOverviewBootstrap:
 
 
 class TestReadOnlyCityFacts:
+    @pytest.mark.parametrize("city_rows", [
+        [_CITY_LINE.rsplit("|", 2)[0]],
+        [],
+        [_CITY_LINE, _CITY_LINE],
+    ])
+    def test_turn_snapshot_rejects_incomplete_or_duplicate_city_census(self, city_rows):
+        gs, _ = _gs([("write", [_UNIT_LINE]), ("write", city_rows), ("write", [])])
+        overview = lq.parse_overview_response([_OVERVIEW_LINE])
+        overview.num_cities = 1
+
+        with pytest.raises(ValueError, match="City"):
+            run(gs._take_snapshot(overview))
+
     def test_snapshot_preserves_observed_city_completion_facts(self):
         gs, _ = _gs([
             ("write", [_OVERVIEW_LINE]), ("write", [_UNIT_LINE]),

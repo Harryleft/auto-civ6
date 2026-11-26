@@ -49,6 +49,30 @@ def test_production_waits_for_target_queue_without_resubmitting():
     assert state.pending_action_summary is None
 
 
+def test_production_refusal_reason_does_not_drive_pending_status():
+    engine = Engine(writes=[["ERR:NO_TILES|The item label contains OUTCOME_UNKNOWN"]])
+    state = GameState(engine)
+
+    result = asyncio.run(state.set_city_production(65536, "UNIT", "UNIT_SCOUT"))
+
+    assert result.outcome["status"] == "not_submitted"
+    assert result.outcome["code"] == "NO_TILES"
+    assert state.pending_action_summary is None
+    assert len(engine.submissions) == 1
+
+
+def test_conflicting_submission_receipts_keep_pending():
+    engine = Engine(writes=[["ERR:NO_TILES|Refused", "OK:PRODUCING|UNIT_SCOUT"]],
+                    reads=[ConnectionError("observation unavailable")])
+    state = GameState(engine)
+
+    result = asyncio.run(state.set_city_production(65536, "UNIT", "UNIT_SCOUT"))
+
+    assert result.outcome["status"] == "unknown"
+    assert state.pending_action_summary is not None
+    assert len(engine.submissions) == 1
+
+
 def test_lost_production_read_remains_unknown_and_can_be_confirmed_without_replay():
     engine = Engine(writes=[["OK:PRODUCING|UNIT_SCOUT"]], reads=[ConnectionError("lost"), ["CONFIRMED|queue verified"]])
     state = GameState(engine)

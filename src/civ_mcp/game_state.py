@@ -14,11 +14,13 @@ from collections.abc import Callable
 from functools import wraps
 
 from civ_mcp.actions import (
-    ActionLifecycle, ActionIntent, ActionPlan, ActionContinuation, _ActionScope, _ActionEvidence, _PendingAction, _action_result, _extract_pre_hp,
-    _extract_post_hp, _extract_city_defense, _format_attack_followup, _scope_probe,
+    ActionLifecycle, ActionIntent, ActionPlan, ActionContinuation, _ActionScope, _ActionEvidence, _PendingAction, _action_result, _scope_probe,
 )
 from civ_mcp import lua as lq
-from civ_mcp.lua import religion_defense
+from civ_mcp.lua import cities, contribution, espionage, map as map_queries, pillage, religion_defense, units
+from civ_mcp.lua.cities import observe_cities_response
+from civ_mcp.lua.combat_evidence import CombatEvidence
+from civ_mcp.lua.movement_evidence import MovementEvidence
 from civ_mcp.lua.units import observe_units_response
 from civ_mcp.connection import GameConnection, LuaError
 from civ_mcp.results import ResultText
@@ -117,6 +119,7 @@ class GameState:
         self._game_identity: tuple[str, int] | None = None
         self._local_player_id = 0
         self._revealed_tiles: set[tuple[int, int]] | None = None
+        self._revealed_tiles_world: tuple[tuple[str, int], int] | None = None
 
     def reset_session(self) -> None:
         """Retire requests after explicit replacement; keep its verification gate."""
@@ -225,6 +228,14 @@ class GameState:
     def pending_action_tool(self) -> str | None:
         return self._actions.tool
 
+    @property
+    def pending_action_confirmation_entry(self) -> tuple[str, str | None] | None:
+        """Tool and optional subcommand that may explicitly resume the request."""
+        return self._actions.explicit_confirmation_entry
+
+    def explicit_action_confirmation_required(self) -> str:
+        return self._actions.unknown("repeat the identical request or explicitly confirm it; no new action submitted")
+
     def _pending_unknown(self, reason: str = "confirmation deadline reached") -> str:
         return self._actions.unknown(reason)
 
@@ -255,11 +266,8 @@ class GameState:
         if entity is not None and entity[0] == "unit":
             entity = (entity[0], entity[1] % 65536)
         pending = self._actions.view
-        # Archaeology requires an explicit original-intent confirmation. Matching
-        # reentry is handled by ActionLifecycle before this dependency gate; a
-        # different write must not retire an already-observable original receipt.
-        if pending is not None and pending.kind in {"excavate", "choose_artifact"}:
-            return self._pending_unknown("repeat the identical archaeology request or explicitly confirm it; dependent action was not submitted")
+        if self.pending_action_confirmation_entry is not None:
+            return self.explicit_action_confirmation_required()
         if pending is not None and (entity is None or entity == self.pending_action_entity
                                     or self.pending_action_blocks_mutations
                                     or pending.kind in ("pillage", "contribution")):
@@ -344,7 +352,7 @@ class GameState:
         self, *, on_confirmation: Callable[[str], None] | None = None,
     ) -> list[lq.UnitInfo]:
         """Read entities; optionally deliver this query's resolved action receipt."""
-        if self._actions.view is not None and self.pending_action_kind not in {"excavate", "choose_artifact"}:
+        if self._actions.view is not None and self.pending_action_confirmation_entry is None:
             confirmation = await self.confirm_pending_action(wait=False)
             # The receipt belongs only to this query, not a replayable cache.
             # An unresolved observation must not be presented as completion.
@@ -384,7 +392,7 @@ class GameState:
                 intent=intent, evidence=_ActionEvidence(
                     tool="spy_action", entrypoint=entrypoint, accepted=("SPY_ASSIGNMENT_REQUESTED|", "SPY_ASSIGNMENT_NOOP|"),
                     refused="ERR:SPY_ASSIGNMENT_REFUSED|",
-                    confirm=lambda rows: spy_assignments.parse_spy_assignment(rows, unit_id, mission, token),
+                    confirm=lambda rows, _: spy_assignments.parse_spy_assignment(rows, unit_id, mission, token),
                     guidance="Repeat the original spy assignment to confirm its start only. ",
                 ),
             )
@@ -414,6 +422,10 @@ class GameState:
                 "spy_escape", ("unit", unit_id), lq.build_verify_spy_escape(unit_id, route, token),
                 context="write",
                 details={"item": route, "witness_token": token, "full_id": unit_id},
+                evidence=_ActionEvidence(
+                    "spy_action", "spy_escape", ("SPY_ESCAPE_REQUESTED|",), None,
+                    lambda rows, _: espionage.confirm_spy_escape(rows, unit_id, route, token),
+                ),
             )
             return plan, code
 
@@ -447,7 +459,7 @@ class GameState:
         self, *, on_confirmation: Callable[[str], None] | None = None,
     ) -> tuple[list[lq.CityInfo], list[str]]:
         """Read entities; optionally deliver this query's resolved action receipt."""
-        if self._actions.view is not None and self.pending_action_kind not in {"excavate", "choose_artifact"}:
+        if self._actions.view is not None and self.pending_action_confirmation_entry is None:
             confirmation = await self.confirm_pending_action(wait=False)
             if self._actions.view is None and on_confirmation is not None:
                 on_confirmation(confirmation)
@@ -520,6 +532,7 @@ class GameState:
     @_guard_pending_mutation
     async def move_unit(self, unit_index: int, target_x: int, target_y: int) -> str:
         details = {"target": (target_x, target_y), "witness_token": uuid.uuid4().hex}
+        movement_scope: _ActionScope | None = None
         async def preflight():
             try:
                 await self.dismiss_popup()
@@ -530,6 +543,22 @@ class GameState:
                 return self._popup_unknown
 
         async def prepare(scope):
+            nonlocal movement_scope
+            movement_scope = scope
+            evidence = MovementEvidence(unit_index, scope.owner, scope.identity, scope.turn,
+                                        details["witness_token"], details["target"])
+            world = (scope.identity, scope.owner)
+            seed_visibility = self._revealed_tiles is None or self._revealed_tiles_world != world
+
+            def remember_visibility(_receipt, rows):
+                # A baseline is optional feedback. Partial visibility must not
+                # prevent a native movement or look like an empty baseline.
+                try:
+                    self._revealed_tiles = map_queries.parse_revealed_tiles_seed(rows)
+                    self._revealed_tiles_world = world
+                except ValueError:
+                    log.debug("Pre-move visibility baseline unavailable", exc_info=True)
+
             plan = ActionPlan(
                 "move", ("unit", unit_index),
                 lq.build_unit_position_query(
@@ -538,26 +567,36 @@ class GameState:
                 ),
                 context="write", details=details,
                 success=f"MOVING_TO|{target_x},{target_y}",
+                evidence=_ActionEvidence(
+                    "unit_action", "move_unit", ("MOVING_TO|", "CAPTURE_MOVE|"), None, evidence.confirm,
+                    invalidates_scope=evidence.invalidates_scope,
+                    prepare_confirmation=remember_visibility if seed_visibility else None,
+                ),
             )
             return plan, lq.build_move_unit(
                 unit_index, target_x, target_y, witness_token=details["witness_token"],
+                seed_visibility=seed_visibility,
             )
 
         async def present(result):
             # 保留探索反馈；集合只用于区分本次新揭示的格子。
-            if self._actions.view is None and "|BLOCKED" not in result and self._revealed_tiles is not None:
+            if (isinstance(result, ResultText) and result.outcome["status"] == "confirmed"
+                    and "|BLOCKED" not in result and self._revealed_tiles is not None
+                    and movement_scope is not None
+                    and self._revealed_tiles_world == (movement_scope.identity, movement_scope.owner)):
                 try:
                     position = re.search(r"now_at:(\d+),(\d+)", result)
                     if position:
                         x, y = map(int, position.groups())
-                        lines = await self.conn.execute_read(lq.build_post_move_visibility_query(x, y))
+                        query = movement_scope.guard(lq.build_post_move_visibility_query(x, y))
+                        lines = await self.conn.execute_read(query)
                         tiles = lq.parse_post_move_visibility(lines)
                         newly_revealed = {(tx, ty) for tx, ty, _ in tiles} - self._revealed_tiles
                         self._revealed_tiles.update((tx, ty) for tx, ty, _ in tiles)
                         if newly_revealed:
                             data = [(tx, ty, meta) for tx, ty, meta in tiles if (tx, ty) in newly_revealed]
                             result = _action_presentation(result, result + "\n" + narrate_move_discoveries(data, len(newly_revealed)))
-                except (OSError, ValueError):
+                except (OSError, TimeoutError, LuaError, ValueError):
                     log.debug("Post-move visibility unavailable", exc_info=True)
             return result
 
@@ -579,7 +618,7 @@ class GameState:
                 evidence=_ActionEvidence(
                     tool="unit_action", entrypoint="rebase_unit", accepted=("REBASE_REQUESTED|",),
                     refused="ERR:REBASE_REFUSED|",
-                    confirm=lambda rows: rebase.parse_rebase_confirmation(rows, unit_id, target_x, target_y, token),
+                    confirm=lambda rows, _: rebase.parse_rebase_confirmation(rows, unit_id, target_x, target_y, token),
                     guidance="Repeat the original unit rebase and destination to confirm only. ",
                 ),
             )
@@ -687,6 +726,8 @@ class GameState:
         async def prepare(scope):
             city_token = uuid.uuid4().hex if entity[0] == "city" else None
             siege_token = uuid.uuid4().hex if entity[0] == "unit" else None
+            evidence = CombatEvidence(entity, scope.owner, scope.identity, scope.turn,
+                                      (target_x, target_y), city_token, siege_token)
             plan = ActionPlan(
                 "attack", entity,
                 lq.build_city_attack_followup(entity[1], target_x, target_y, city_token) if city_token else
@@ -695,6 +736,12 @@ class GameState:
                 details={"target": (target_x, target_y), "city_witness_token": city_token,
                          "siege_witness_token": siege_token},
                 success=f"CITY_RANGE_ATTACK|city:{entity[1]} -> {target_x},{target_y}" if city_token else "",
+                evidence=_ActionEvidence(
+                    "city_action" if city_token else "unit_action",
+                    "city_attack" if city_token else "attack_unit",
+                    ("RANGE_ATTACK", "MELEE_ATTACK", "AIR_ATTACK", "CITY_RANGE_ATTACK", "UNIT_CITY_ATTACK_REQUESTED|"),
+                    None, evidence.confirm, probe_without_ack=False,
+                ),
             )
             build = lq.build_attack_unit if entity[0] == "unit" else lq.build_city_attack
             code = (build(entity[1], target_x, target_y, witness_token=city_token) if city_token else
@@ -707,7 +754,8 @@ class GameState:
                 if estimate and (result.startswith("AIR_ATTACK") or estimate.is_ranged != result.startswith("RANGE_ATTACK")):
                     estimate_str = unknown_estimate
                 return _action_presentation(result, estimate_str + result)
-            if "OUTCOME_UNKNOWN" in result and isinstance(result, ResultText) and result.outcome["data"].get("acknowledged") and estimate_str:
+            if (isinstance(result, ResultText) and result.outcome["status"] == "unknown"
+                    and result.outcome["data"].get("acknowledged") and estimate_str):
                 return _action_presentation(result, result + "\n" + estimate_str)
             return result
 
@@ -729,7 +777,7 @@ class GameState:
                 intent=intent, evidence=_ActionEvidence(
                     tool="resolve_city_capture", entrypoint="resolve_city_capture",
                     accepted=("CITY_DECISION_REQUESTED|",), refused="ERR:CITY_DECISION_REFUSED|",
-                    confirm=lambda rows: city_decisions.parse_city_decision(rows, city_id, action, token),
+                    confirm=lambda rows, _: city_decisions.parse_city_decision(rows, city_id, action, token),
                     guidance="Repeat the same decision for the original city to confirm only. ",
                 ),
             )
@@ -750,11 +798,17 @@ class GameState:
         async def prepare(scope):
             plan = ActionPlan(
                 "found", ("unit", unit_index), lq.build_unit_position_query(unit_index),
+                evidence=_ActionEvidence(
+                    "unit_action", "found_city", ("FOUNDED|",), None,
+                    lambda rows, receipt: map_queries.confirm_founded_city(rows, receipt, scope.owner),
+                    prepare_confirmation=lambda receipt, _: map_queries.founded_city_query(receipt),
+                    probe_without_ack=False,
+                ),
             )
             return plan, lq.build_found_city(unit_index)
 
         async def present(result):
-            if result.startswith("Error: CANNOT_FOUND"):
+            if isinstance(result, ResultText) and result.outcome["code"] == "CANNOT_FOUND":
                 try:
                     result = _action_presentation(result, result + "\n\n" + await self.get_settle_advisor(unit_index))
                 except (OSError, TimeoutError, LuaError, ValueError):
@@ -802,6 +856,11 @@ class GameState:
                 "cancel_move", ("unit", unit_index), lq.build_cancel_unit_move_query(unit_index, token),
                 context="write",
                 details={"witness_token": token},
+                evidence=_ActionEvidence(
+                    "unit_action", "cancel_unit_move", ("CANCEL_MOVE_REQUESTED|",), None,
+                    lambda rows, _: units.confirm_cancel_move(rows, unit_index, scope.owner, token),
+                    noops=("OK:NO_QUEUED_MOVE",),
+                ),
             )
             return plan, lq.build_cancel_unit_move(unit_index, token)
 
@@ -825,6 +884,10 @@ class GameState:
                 context="write",
                 details={"witness_token": token, "full_id": int(full_id),
                          "target": position, "fingerprint": fingerprint},
+                evidence=_ActionEvidence(
+                    "unit_action", "pillage_unit", ("PILLAGE_REQUESTED|",), None,
+                    lambda rows, _: pillage.confirm_pillage(rows, scope.owner, int(full_id), token, position, fingerprint),
+                ),
             )
             return plan, lq.build_pillage_unit(
                 int(full_id), *position, fingerprint, token)
@@ -840,6 +903,13 @@ class GameState:
                 kind, ("unit", unit_index), lq.build_unit_readiness_query(unit_index, kind, token),
                 context="write",
                 details={"witness_token": token},
+                evidence=_ActionEvidence(
+                    "unit_action", "skip_unit" if kind == "skip" else "fortify_unit",
+                    ("READINESS_REQUESTED|",), None,
+                    lambda rows, _: units.confirm_unit_readiness(rows, kind, unit_index, scope.owner, token),
+                    noops=("OK:NOT_READY", "OK:ALREADY_WAITING"),
+                    legacy_terminal=("OK:SKIPPED",) if kind == "skip" else ("OK:FORTIFIED", "OK:SLEEPING"),
+                ),
             )
             build = lq.build_skip_unit if kind == "skip" else lq.build_fortify_unit
             return plan, build(unit_index, token)
@@ -906,7 +976,7 @@ class GameState:
                 intent=intent, evidence=_ActionEvidence(
                     tool="unit_action", entrypoint=entrypoint, accepted=("UNIT_TASK_REQUESTED|", "UNIT_TASK_NOOP|"),
                     refused="ERR:UNIT_TASK_REFUSED|",
-                    confirm=lambda rows: unit_tasks.parse_task_confirmation(rows, unit_id, kind, token),
+                    confirm=lambda rows, _: unit_tasks.parse_task_confirmation(rows, unit_id, kind, token),
                     guidance=f"Repeat {kind} for the original unit to confirm only. ",
                 ),
             )
@@ -946,7 +1016,7 @@ class GameState:
                 intent=intent, evidence=_ActionEvidence(
                     tool="unit_action", entrypoint="delete_unit", accepted=("UNIT_DELETE_REQUESTED|",),
                     refused="ERR:UNIT_DELETE_REFUSED|",
-                    confirm=lambda rows: transforms.parse_confirmation(rows, token, unit_index, "DELETED"),
+                    confirm=lambda rows, _: transforms.parse_confirmation(rows, token, unit_index, "DELETED"),
                     guidance="Repeat delete for the original unit to confirm only. ",
                 ),
             )
@@ -985,7 +1055,7 @@ class GameState:
                 evidence=_ActionEvidence(
                     tool="set_unit_formation", entrypoint="change_unit_formation",
                     accepted=("UNIT_FORMATION_REQUESTED|",), refused="ERR:UNIT_FORMATION_REFUSED|",
-                    confirm=lambda rows: unit_formations.parse_confirmation(rows, unit_id, action, token),
+                    confirm=lambda rows, _: unit_formations.parse_confirmation(rows, unit_id, action, token),
                     guidance="Repeat set_unit_formation with the original actor, action and target to confirm only. ",
                 ),
             )
@@ -1008,7 +1078,7 @@ class GameState:
                 intent=intent, evidence=_ActionEvidence(
                     tool="unit_action", entrypoint=entrypoint, accepted=("TILE_ACTION_REQUESTED|", "TILE_ACTION_NOOP|"),
                     refused="ERR:TILE_ACTION_REFUSED|",
-                    confirm=lambda rows: tile_actions.parse_tile_action(rows, unit_id, kind, token),
+                    confirm=lambda rows, _: tile_actions.parse_tile_action(rows, unit_id, kind, token),
                     guidance=f"Repeat {kind} with the original unit and parameters to confirm only. ",
                 ),
             )
@@ -1049,6 +1119,10 @@ class GameState:
                 "contribution", ("unit", unit_id), lq.build_contribution_query(unit_id, fingerprint, token),
                 context="write",
                 details={"witness_token": token, "fingerprint": fingerprint},
+                evidence=_ActionEvidence(
+                    "unit_action", "sacrifice_builder_charges", ("CONTRIBUTION_REQUESTED|",), None,
+                    lambda rows, _: contribution.confirm_contribution(rows, unit_id, token, fingerprint),
+                ),
             )
             return plan, lq.build_sacrifice_builder_charges(unit_id, fingerprint, token)
 
@@ -1074,8 +1148,12 @@ class GameState:
                 "production", ("city", city_id), lq.build_verify_production(city_id, item_name, target),
                 # "write" selects InGame; this confirmation Lua only reads facts.
                 context="write" if target is not None else "read",
-                 success=f"PRODUCING|{item_name}",
+                success=f"PRODUCING|{item_name}",
                 details={"item": item_name, "target": target},
+                evidence=_ActionEvidence(
+                    "set_city_production", "set_city_production", ("PRODUCING|",), None,
+                    lambda rows, receipt: cities.confirm_production(rows, receipt, item_name, target),
+                ),
             )
             return plan, lq.build_produce_item(
                 city_id, item_type, item_name, target_x, target_y,
@@ -1108,7 +1186,7 @@ class GameState:
                 evidence=_ActionEvidence(
                     tool="purchase_item", entrypoint="purchase_item", accepted=("ITEM_PURCHASE_REQUESTED|",),
                     refused="ERR:ITEM_PURCHASE_REFUSED|",
-                    confirm=lambda rows: lq.parse_item_purchase_confirmation(rows, token, city_id, item_name, yield_type),
+                    confirm=lambda rows, _: lq.parse_item_purchase_confirmation(rows, token, city_id, item_name, yield_type),
                     guidance="Repeat purchase_item with the original city, product and currency to confirm only. ",
                 ),
             )
@@ -1147,7 +1225,7 @@ class GameState:
                 evidence=_ActionEvidence(
                     tool="set_research" if operation == "set_civic" else operation, entrypoint=operation,
                     accepted=("CHOICE_REQUESTED|",), refused="ERR:CHOICE_REFUSED|",
-                    confirm=lambda rows: lq.parse_player_choice_confirmation(rows, operation, target, token),
+                    confirm=lambda rows, _: lq.parse_player_choice_confirmation(rows, operation, target, token),
                     guidance=f"Repeat {operation} with the original target to confirm only. ",
                 ),
             )
@@ -1225,7 +1303,7 @@ class GameState:
                 evidence=_ActionEvidence(
                     tool=entrypoint, entrypoint=entrypoint, accepted=("RELATIONSHIP_REQUESTED|",),
                     refused="ERR:RELATIONSHIP_REFUSED|",
-                    confirm=lambda rows: relationships.parse_confirmation(rows, token),
+                    confirm=lambda rows, _: relationships.parse_confirmation(rows, token),
                     guidance=f"Repeat {entrypoint} with the original request to confirm only; get_diplomacy remains readable. ",
                 ),
             )
@@ -1302,7 +1380,7 @@ class GameState:
                 evidence=_ActionEvidence(
                     tool="set_policies", entrypoint="set_policies", accepted=("POLICY_PLAN_REQUESTED|",),
                     refused="ERR:POLICY_PLAN_REFUSED|",
-                    confirm=lambda rows: lq.parse_policy_confirmation(rows, token),
+                    confirm=lambda rows, _: lq.parse_policy_confirmation(rows, token),
                     guidance="Repeat set_policies with the original assignments to confirm or continue its unstarted stage. ",
                 ),
                 continuation=ActionContinuation(
@@ -1363,7 +1441,7 @@ class GameState:
                 evidence=_ActionEvidence(
                     tool=operation, entrypoint=operation, accepted=("GOVERNOR_REQUESTED|",),
                     refused="ERR:GOVERNOR_REFUSED|",
-                    confirm=lambda rows: lq.parse_governor_confirmation(rows, operation, governor_type, token),
+                    confirm=lambda rows, _: lq.parse_governor_confirmation(rows, operation, governor_type, token),
                     guidance=f"Repeat {operation} with the original governor and target to confirm only. ",
                 ),
             )
@@ -1409,7 +1487,7 @@ class GameState:
                 intent=intent, evidence=_ActionEvidence(
                     tool="promote_unit", entrypoint="promote_unit", accepted=("UNIT_PROMOTION_REQUESTED|",),
                     refused="ERR:UNIT_PROMOTION_REFUSED|",
-                    confirm=lambda rows: transforms.parse_confirmation(rows, token, unit_id, "PROMOTED"),
+                    confirm=lambda rows, _: transforms.parse_confirmation(rows, token, unit_id, "PROMOTED"),
                     guidance="Repeat promote_unit with the original promotion to confirm only. ",
                 ),
             )
@@ -1438,7 +1516,7 @@ class GameState:
                 evidence=_ActionEvidence(
                     tool="close_diplomacy_session", entrypoint="close_diplomacy_session",
                     accepted=("DIPLOMACY_CLOSE_REQUESTED|",), refused="ERR:DIPLOMACY_CLOSE_REFUSED|",
-                    confirm=lambda rows: diplomacy_close.parse_confirmation(rows, other_player_id, token),
+                    confirm=lambda rows, _: diplomacy_close.parse_confirmation(rows, other_player_id, token),
                     guidance="Repeat close_diplomacy_session for the same player to confirm only. ",
                 ),
             )
@@ -1484,7 +1562,7 @@ class GameState:
                 details={"witness_token": token}, intent=(),
                 evidence=_ActionEvidence(
                     tool="send_envoy", entrypoint="send_envoy", accepted=("ENVOY_REQUESTED|",), refused="ERR:ENVOY_REFUSED|",
-                    confirm=lambda rows: lq.parse_envoy_confirmation(rows, token, scope.owner, city_state_player_id, baseline),
+                    confirm=lambda rows, _: lq.parse_envoy_confirmation(rows, token, scope.owner, city_state_player_id, baseline),
                     guidance="Repeat send_envoy for the same player ID to confirm only; use get_city_states to inspect. ",
                 ),
             )
@@ -1513,7 +1591,7 @@ class GameState:
                 details={"belief": belief_type, "witness_token": token}, intent=intent,
                 evidence=_ActionEvidence(
                     tool=kind, entrypoint=kind, accepted=("RELIGION_PLAN_REQUESTED|",), refused="ERR:RELIGION_PLAN_REFUSED|",
-                    confirm=lambda rows: lq.parse_religion_confirmation(rows, kind, token),
+                    confirm=lambda rows, _: lq.parse_religion_confirmation(rows, kind, token),
                     guidance="Repeat the original pantheon choice to confirm only. ",
                 ),
             )
@@ -1544,7 +1622,7 @@ class GameState:
                 details={"religion": intent, "witness_token": token}, intent=intent,
                 evidence=_ActionEvidence(
                     tool=kind, entrypoint=kind, accepted=("RELIGION_PLAN_REQUESTED|",), refused="ERR:RELIGION_PLAN_REFUSED|",
-                    confirm=lambda rows: lq.parse_religion_confirmation(rows, kind, token),
+                    confirm=lambda rows, _: lq.parse_religion_confirmation(rows, kind, token),
                     guidance="Repeat found_religion with the original religion and both beliefs to confirm or continue only its unstarted stage. ",
                 ),
                 continuation=ActionContinuation(
@@ -1583,7 +1661,7 @@ class GameState:
                 intent=intent, evidence=_ActionEvidence(
                     tool="upgrade_unit", entrypoint="upgrade_unit", accepted=("UNIT_UPGRADE_REQUESTED|",),
                     refused="ERR:UNIT_UPGRADE_REFUSED|",
-                    confirm=lambda rows: transforms.parse_confirmation(rows, token, unit_id, "UPGRADED"),
+                    confirm=lambda rows, _: transforms.parse_confirmation(rows, token, unit_id, "UPGRADED"),
                     guidance="Repeat upgrade_unit with the original unit to confirm only. ",
                 ),
             )
@@ -1657,7 +1735,7 @@ class GameState:
                 details={"target": (x, y), "witness_token": token}, intent=intent,
                 evidence=_ActionEvidence(
                     tool="purchase_tile", entrypoint="purchase_tile", accepted=("TILE_PURCHASE_REQUESTED|",), refused="ERR:TILE_PURCHASE_REFUSED|",
-                    confirm=lambda rows: lq.parse_tile_purchase_confirmation(rows, token, city_id, x, y),
+                    confirm=lambda rows, _: lq.parse_tile_purchase_confirmation(rows, token, city_id, x, y),
                     guidance="Repeat purchase_tile with the original city and coordinates to confirm only. ",
                 ),
             )
@@ -1724,7 +1802,7 @@ class GameState:
                 details={"currency": currency, "witness_token": token}, intent=intent,
                 evidence=_ActionEvidence(
                     tool=kind, entrypoint=kind, accepted=("GP_POOL_REQUESTED|",), refused="ERR:GP_POOL_REFUSED|",
-                    confirm=lambda rows: lq.parse_great_person_pool_confirmation(rows, token, kind, individual, currency),
+                    confirm=lambda rows, _: lq.parse_great_person_pool_confirmation(rows, token, kind, individual, currency),
                     guidance="Repeat the original Great Person action, individual and currency to confirm only. ",
                 ),
             )
@@ -1810,8 +1888,9 @@ class GameState:
                     tool="unit_action" if kind == "excavate" else "choose_artifact",
                     entrypoint="excavate_unit" if kind == "excavate" else "choose_artifact",
                     accepted=("ARCHAEOLOGY_REQUESTED|",), refused="ERR:ARCHAEOLOGY_REFUSED|",
-                    confirm=lambda rows: archaeology.parse_confirmation(rows, kind, unit_id, token),
+                    confirm=lambda rows, _: archaeology.parse_confirmation(rows, kind, unit_id, token),
                     guidance="Repeat the identical excavation or artifact choice only to confirm; never resubmit an unknown request. ",
+                    explicit_confirmation=True, tool_action="excavate" if kind == "excavate" else None,
                 ),
             )
             return plan, archaeology.build_submit(kind, unit_id, token, artifact_index, player_id)
@@ -1871,7 +1950,7 @@ class GameState:
                 details={"witness_token": token, **({"target": target} if target is not None else {})}, intent=intent, gamecore_query=core_query,
                 evidence=_ActionEvidence(
                     tool="unit_action", entrypoint=kind, accepted=("UNIT_EFFECT_REQUESTED|",), refused="ERR:UNIT_EFFECT_REFUSED|",
-                    confirm=lambda rows: lq.parse_unit_effect_confirmation(rows, kind, unit_id, token),
+                    confirm=lambda rows, _: lq.parse_unit_effect_confirmation(rows, kind, unit_id, token),
                     guidance=("Repeat the original unit effect" + (" with the same target" if target is not None else "")
                               + " to confirm only; rewards beyond reported evidence remain unmeasured. "),
                 ),
@@ -1896,7 +1975,7 @@ class GameState:
                 evidence=_ActionEvidence(
                     tool="unit_action", entrypoint="remove_heresy", accepted=("REMOVE_HERESY_REQUESTED|",),
                     refused="ERR:REMOVE_HERESY_REFUSED|",
-                    confirm=lambda rows: remove_heresy.parse_remove_heresy_confirmation(rows, unit_index, token),
+                    confirm=lambda rows, _: remove_heresy.parse_remove_heresy_confirmation(rows, unit_index, token),
                     guidance="Repeat the original remove_heresy action to confirm only; do not spend another charge. ",
                 ),
             )
@@ -1927,7 +2006,7 @@ class GameState:
                 evidence=_ActionEvidence(
                     tool="unit_action", entrypoint=kind, accepted=("RELIGIOUS_ATTACK_REQUESTED|",),
                     refused="ERR:RELIGIOUS_ATTACK_REFUSED|",
-                    confirm=lambda rows: religious_combat.parse_religious_attack(rows, unit_id, token),
+                    confirm=lambda rows, _: religious_combat.parse_religious_attack(rows, unit_id, token),
                     guidance="Repeat the same religious_attack to confirm only; no automatic resubmission. ",
                 ),
             )
@@ -1961,7 +2040,7 @@ class GameState:
                 details={"target": (x, y), "witness_token": token}, intent=intent,
                 evidence=_ActionEvidence(
                     tool="unit_action", entrypoint=entrypoint, accepted=("TRADER_REQUESTED|",), refused="ERR:TRADER_REFUSED|",
-                    confirm=lambda rows: lq.parse_trader_confirmation(rows, token, kind, unit_id),
+                    confirm=lambda rows, _: lq.parse_trader_confirmation(rows, token, kind, unit_id),
                     guidance="Repeat the original trader action and destination to confirm only; inspect get_trade_routes. ",
                 ),
             )
@@ -2042,6 +2121,10 @@ class GameState:
                 lq.build_city_yield_focus_query(city_id, name, witness_token=token, expected_city=facts["CITY"], expected_goal=facts["GOAL"]),
                 context="write",
                 details={"item": name, "witness_token": token, "city": facts["CITY"].split(",")[0], "goal": facts["GOAL"]},
+                evidence=_ActionEvidence(
+                    "set_city_focus", "set_city_focus", ("CITY_FOCUS_REQUESTED|",), None,
+                    lambda rows, _: cities.confirm_city_focus(rows, facts["CITY"].split(",")[0], name, token, facts["GOAL"]),
+                ),
             )
             code = lq.build_set_yield_focus(city_id, name, expected_city=facts["CITY"], expected_current=facts["CURRENT"], expected_goal=facts["GOAL"], witness_token=token)
             return plan, code
@@ -2077,7 +2160,9 @@ class GameState:
         units = observe_units_response(unit_lines).require_complete()
 
         city_lines = await self.conn.execute_write(lq.build_cities_query())
-        cities, _ = lq.parse_cities_response(city_lines)
+        cities, _ = observe_cities_response(city_lines).require_complete()
+        if len(cities) != overview.num_cities:
+            raise ValueError(f"City count mismatch: overview {overview.num_cities}, snapshot {len(cities)}")
 
         try:
             stk_lines = await self.conn.execute_write(lq.build_stockpile_query())
@@ -2428,6 +2513,8 @@ class GameState:
         """End the turn with snapshot-diff event detection."""
         if self.popup_pending:
             return self._popup_unknown
+        if getattr(self, "pending_action_confirmation_entry", None) is not None:
+            return self.explicit_action_confirmation_required()
         if getattr(self, 'congress_pending', False):
             blocked = await self.congress_gate(allow_registered_turn=True)
             if blocked:
