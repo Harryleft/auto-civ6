@@ -153,13 +153,7 @@ class TestDrainMessages:
         assert [m.payload for m in run(go())] == ["a", "b"]
 
     def test_always_burns_the_full_timeout_on_an_empty_stream(self):
-        """Pins the fixed cost measured in the field.
-
-        `GameConnection._locked_execute` drains before *and* after every command
-        (0.1s then 0.2s). When the stream is quiet — the common case — both drains
-        run to their full timeout, so every command pays ~300ms of pure sleep.
-        This test exists so that cost cannot change silently.
-        """
+        """A completely quiet stream ends the drain after its idle timeout."""
 
         async def go():
             r = make_reader()

@@ -245,12 +245,15 @@ async def get_runtime_status(ctx: Context) -> str:
     async with app.lock:
         game = app.game
         pending = pending_facts(game)
+        confirmation = getattr(game, "last_action_confirmation", None)
         return json.dumps({
             "schema_version": 1, "session_id": app.session_id, "process_id": os.getpid(),
             "connected": game.conn.is_connected, "pending": pending,
             "action": {"summary": game.pending_action_summary, "tool": game.pending_action_tool,
                        "entity": game.pending_action_entity},
-            "has_pending": any(pending.values()), "pending_requests": pending_requests(game, pending), "scope": "server_memory",
+            "has_pending": any(pending.values()), "pending_requests": pending_requests(game, pending),
+            "last_action_confirmation": confirmation if isinstance(confirmation, dict) else None,
+            "scope": "server_memory",
         }, ensure_ascii=False)
 
 
@@ -462,6 +465,10 @@ async def get_public_report(ctx: Context, section: str, target_player: int = -1,
         if view=='brief':
             from civ_mcp.resource_search import brief
             result=brief(result,search_kind=search_kind,query=query,limit=limit,offset=offset)
+        if result["status"] == "unknown":
+            from civ_mcp.devtools.commands import public_report_retry_command
+            result.update(section=section, submitted=False,
+                          next_command=public_report_retry_command(**params, view=view))
         return query_result(result)
     return await _logged(ctx, "get_public_report", params | {"include_rules": include_rules,"view":view}, run)
 
@@ -644,9 +651,17 @@ async def get_cities(ctx: Context) -> str:
     confirmations: list[str] = []
 
     async def _run():
-        cities, distances = await gs.get_cities(on_confirmation=confirmations.append)
-        text = nr.narrate_cities(cities, distances)
-        return text
+        observation = await gs.observe_cities(on_confirmation=confirmations.append)
+        cities, distances = observation.value
+        if observation.complete:
+            return nr.narrate_cities(cities, distances)
+        status = "partial" if cities else "unknown"
+        problems = "; ".join(observation.problems)
+        details = "\n\n" + nr.narrate_cities(cities, distances) if cities else ""
+        return ResultText(f"City list {status}: {problems}. No new game action was submitted. Run city list to recheck."
+                          + details, kind="query", status=status, code="CITY_LIST_INCOMPLETE",
+                          data={"submitted": False, "next_command": "city list", "problems": list(observation.problems),
+                                "observed_city_ids": [city.city_id for city in cities]})
 
     return await _logged(ctx, "get_cities", {}, _run, confirmations=confirmations)
 
@@ -917,12 +932,21 @@ async def get_notifications(ctx: Context) -> str:
     ending the turn.
     """
     gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "get_notifications",
-        {},
-        lambda: _narrate(gs.get_notifications, nr.narrate_notifications),
-    )
+
+    async def read():
+        observation = await gs.observe_notifications()
+        if observation.complete:
+            return nr.narrate_notifications(observation.value)
+        status = "partial" if observation.value else "unknown"
+        problems = "; ".join(observation.problems)
+        details = "\n\n" + nr.narrate_notifications(observation.value) if observation.value else ""
+        return ResultText(f"Notifications {status}: {problems}. No new game action was submitted. "
+                          "Run notifications show to recheck." + details,
+                          kind="query", status=status, code="NOTIFICATIONS_INCOMPLETE",
+                          data={"submitted": False, "next_command": "notifications show",
+                                "problems": list(observation.problems)})
+
+    return await _logged(ctx, "get_notifications", {}, read)
 
 
 @result_tool(mcp, annotations=tool_annotations("get_pending_diplomacy"))

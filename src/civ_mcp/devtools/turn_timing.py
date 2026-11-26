@@ -81,6 +81,7 @@ class TurnTiming:
         self.commands = []
         self.issues = []
         self.unattributed_confirmed_advance = []
+        self._checkpoint_at = 1
 
     def reset(self, reason):
         if self.current:
@@ -276,6 +277,16 @@ class TurnTiming:
             temp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
             temp.replace(directory / name)
         return report
+
+    def checkpoint(self, directory, *, force=False):
+        """Keep occasional live snapshots without rewriting the growing history every call."""
+        count = len(self.commands)
+        if not force and count < self._checkpoint_at:
+            return None
+        # Each automatic export at least doubles the preceding history.
+        # Advance the threshold before I/O so a persistent failure can't hit every command.
+        self._checkpoint_at = 1 << count.bit_length()
+        return self.export(directory)
 
 
 def read_relay(directory, actors=None):

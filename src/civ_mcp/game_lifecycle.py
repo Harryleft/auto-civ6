@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import uuid
 import logging
 from pathlib import Path
@@ -25,6 +26,8 @@ class NativeTransition:
 
     status: Literal["confirmed", "not_submitted", "submitted", "unknown"]
     message: str
+    submitted: bool | None = None
+    code: str | None = None
 
 
 class DiplomacyViewCleanup:
@@ -153,6 +156,70 @@ INFORMATION_POPUPS = (
 )
 
 
+@dataclass
+class PopupAttempt:
+    """Identify the most recent native write in one explicit dismissal."""
+
+    token: str | None = None
+    context: str = "InGame"
+    scope_invalid: bool = False
+
+    def arm(self, context: str) -> str:
+        self.context = context
+        self.token = uuid.uuid4().hex
+        self.scope_invalid = False
+        return self.token
+
+    async def confirm(self, conn: GameConnection) -> dict | None:
+        if self.token is None or self.scope_invalid:
+            return None
+        token = self.token
+        source = f"""
+-- POPUP_RECEIPT_READ
+local receipt = __civmcpPopupReceipt
+if receipt and receipt.token == "{token}" then
+    local status = receipt.status
+    if status == "callback_returned" then
+        local ok, hidden = pcall(function() return ContextPtr:GetID() == {json.dumps(self.context)}
+            and ContextPtr:IsHidden() == true end)
+        if ok and hidden then status = "closed" end
+    elseif status == "batch_waiting" then
+        local ok, closed = pcall(function()
+            for _, name in ipairs(receipt.controls) do
+                local control = ContextPtr:LookUpControl("/InGame/" .. name)
+                if not control or control:IsHidden() ~= true then return false end
+            end
+            return true
+        end)
+        if ok and closed then status = "batch_dismissed" end
+    end
+    if status then print("POPUP_RECEIPT|" .. receipt.token .. "|" .. status) end
+end
+print("{SENTINEL}")
+"""
+        try:
+            async with asyncio.timeout(5.0):
+                if self.context == "InGame":
+                    lines = await conn.execute_write(source)
+                else:
+                    indexes = [index for index, name in conn.lua_states.items() if name == self.context]
+                    if len(indexes) != 1:
+                        return None
+                    lines = await conn.execute_in_state(indexes[0], source)
+        except (OSError, TimeoutError, LuaError):
+            return None
+        rows = [line.split("|") for line in lines if line.startswith("POPUP_RECEIPT|")]
+        if len(rows) != 1 or len(rows[0]) != 3 or rows[0][1] != token:
+            return None
+        status = rows[0][2]
+        submitted = {"closed": True, "hidden_before": False,
+                     "batch_dismissed": True, "batch_returned": None,
+                     "callback_returned": True, "batch_waiting": True}
+        if status not in submitted:
+            return None
+        return {"request_id": token, "context": self.context, "status": status, "submitted": submitted[status]}
+
+
 async def visible_information_popups(conn: GameConnection) -> list[str] | None:
     """Read known information overlays; incomplete visibility remains unknown."""
     names = ", ".join(json.dumps(name) for name in INFORMATION_POPUPS)
@@ -182,13 +249,15 @@ print("{lq.SENTINEL}")
     return visible
 
 
-def _native_popup_close(name: str) -> str:
+def _native_popup_close(name: str, token: str) -> str:
     # Tech/civic OnClose is the button callback (TryClose), whereas its Close
     # clears the whole private queue. Never mutate that queue from MCP.
     callback = "OnClose" if name == "TechCivicCompletedPopup" else "Close"
     fallback = "" if name == "TechCivicCompletedPopup" else 'if type(callback) ~= "function" then callback = OnClose end'
     return f"""
 local expected = {json.dumps(name)}
+local receipt = {{token={json.dumps(token)}}}
+__civmcpPopupReceipt = receipt
 local okID, id = pcall(function() return ContextPtr:GetID() end)
 if not okID or id ~= expected then
     print("POPUP_UNKNOWN|" .. expected .. "|context mismatch")
@@ -199,7 +268,7 @@ if not okHidden or type(hidden) ~= "boolean" then
     print("POPUP_UNKNOWN|" .. expected .. "|visibility unavailable")
     return
 end
-if hidden then print("POPUP_HIDDEN|" .. expected); return end
+if hidden then receipt.status = "hidden_before"; print("POPUP_HIDDEN|" .. expected); return end
 local callback = {callback}
 {fallback}
 if type(callback) ~= "function" then
@@ -211,21 +280,24 @@ if not ok then
     print("POPUP_UNKNOWN|" .. expected .. "|native callback failed: " .. tostring(err))
     return
 end
+receipt.status = "callback_returned"
 local verified, nowHidden = pcall(function() return ContextPtr:IsHidden() end)
-if verified and nowHidden == true then print("POPUP_CLOSED|" .. expected)
+if verified and nowHidden == true then receipt.status = "closed"; print("POPUP_CLOSED|" .. expected)
 elseif verified and nowHidden == false then print("POPUP_VISIBLE|" .. expected)
 else print("POPUP_UNKNOWN|" .. expected .. "|visibility unavailable") end
 print("{lq.SENTINEL}")
 """
 
 
-async def dismiss_popup_result(conn: GameConnection, diplomacy_cleanup: DiplomacyViewCleanup | None = None) -> NativeTransition:
+async def dismiss_popup_result(conn: GameConnection, diplomacy_cleanup: DiplomacyViewCleanup | None = None,
+                               attempt: PopupAttempt | None = None) -> NativeTransition:
     """Explicitly close information overlays through their native callbacks.
 
     State discovery is by exact name, never guessed indexes. A successful
     callback is not a closed-popup fact until that context is proven hidden.
     """
     dismissed = []
+    attempt = attempt or PopupAttempt()
     cleanup = diplomacy_cleanup or DiplomacyViewCleanup()
     cleanup_result = None
 
@@ -296,7 +368,8 @@ end
             f"  pcall(function() UIManager:DequeuePopup(c) end) "
             f"  pcall(function() Input.PopContext() end) "
             f"  c:SetHide(true) "
-            f'  print("DISMISSED|{name}") '
+            f'  if c:IsHidden() == true then print("DISMISSED|{name}") '
+            f'  else table.insert(receipt.controls, "{name}"); print("POPUP_BATCH_WAITING") end '
             f"end end"
         )
     # Detect the view even when hidden: SetHide in older clients could leave
@@ -336,13 +409,29 @@ end
     pending_diplomacy = False
     diplomacy_view_present = False
     try:
-        lua = " ".join(checks) + f' print("{lq.SENTINEL}")'
+        token = attempt.arm("InGame")
+        lua = f"""
+local receipt = {{token={json.dumps(token)}, controls={{}}}}
+__civmcpPopupReceipt = receipt
+local writeLine = print
+local dismissed = false
+local function print(line)
+    if string.sub(line, 1, 10) == "DISMISSED|" then dismissed = true end
+    writeLine(line)
+end
+""" + " ".join(checks) + f'''
+if #receipt.controls > 0 then receipt.status = "batch_waiting"
+else receipt.status = dismissed and "batch_dismissed" or "batch_returned" end
+print("{lq.SENTINEL}")
+'''
         lines = await conn.execute_write(lua)
         for line in lines:
             if line.startswith("DISMISSED|"):
                 dismissed.append(line.split("|", 1)[1])
             elif line == "DIPLOMACY_VIEW_PRESENT":
                 diplomacy_view_present = True
+            elif line == "POPUP_BATCH_WAITING":
+                return NativeTransition("unknown", "An information overlay still reports visible after its close request.")
             elif line.startswith("PENDING|"):
                 if "DiplomacyDealView" in line:
                     pending_deal = True
@@ -382,7 +471,7 @@ end
                     index = indexes[0]
                     for _ in range(20):
                         lines = await conn.execute_in_state(
-                            index, _native_popup_close(name), timeout=3.0,
+                            index, _native_popup_close(name, attempt.arm(name)), timeout=3.0,
                         )
                         if f"POPUP_CLOSED|{name}" in lines:
                             dismissed.append(name)
@@ -417,7 +506,13 @@ end
     # game keeps running but Lua calls return degraded data until dismissed.
     from . import game_launcher
 
+    # OS dialog dismissal has no Lua receipt. A cancelled Windows call must
+    # not be reconciled using evidence from an earlier Lua phase.
+    lua_token = attempt.token
+    if sys.platform == "win32":
+        attempt.token = None
     crash_dismissed = await game_launcher.dismiss_crash_dialogs()
+    attempt.token = lua_token
     dismissed.extend(crash_dismissed)
 
     if dismissed:
@@ -568,11 +663,22 @@ local q = __civmcpSaveCompletion;
 print("MCP_SAVE_COMPLETE|" .. tostring(q and q.token == "{token}" and q.done == true));
 print("{lq.SENTINEL}");
 """
+    # The record must already be unusable to a separate Runtime before the
+    # game can enter SaveGame. A local permission failure cannot race a write.
+    try:
+        previous = checkpoints.disarm_checkpoint(name)
+    except OSError as exc:
+        return NativeTransition(
+            "not_submitted", f"Error: CHECKPOINT_RECORD_UNWRITABLE|Cannot retire the previous checkpoint record: {exc}. "
+            "No save was submitted. Run save list. Restore access to the checkpoint registry before retrying this name.",
+            submitted=False, code="CHECKPOINT_RECORD_UNWRITABLE",
+        )
     deadline = asyncio.get_running_loop().time() + SAVE_CONFIRM_TIMEOUT
     # Reserve a little of the same total budget for listener cleanup. A dead
     # transport cannot guarantee cleanup; the unresolved latch still refuses
     # another save until explicit recovery instead of accepting a late event.
     cleanup_budget = min(0.5, SAVE_CONFIRM_TIMEOUT / 4)
+    submitted = None
     try:
         async with asyncio.timeout(SAVE_CONFIRM_TIMEOUT - cleanup_budget):
             lines = []
@@ -580,27 +686,34 @@ print("{lq.SENTINEL}");
                 lines = await conn.execute_write(code)
             except (OSError, TimeoutError, LuaError):
                 pass
-            finally:
-                # Serialized saves cannot overlap recovery. Invalidate once a
-                # submission may have occurred, including cancellation/lost
-                # replies; a proven zero-submit refusal preserves old records.
-                unsubmitted = {"MCP_SAVE_PENDING", "MCP_SAVE_UNAVAILABLE",
-                                "MCP_SAVE_TERMINAL", "MCP_SAVE_STATE_UNAVAILABLE",
-                                "MCP_SAVE_POPUP_BLOCKED", "MCP_SAVE_UI_UNAVAILABLE"}
-                if not unsubmitted.intersection(lines):
-                    checkpoints.forget_completion(name)
-            if "MCP_SAVE_PENDING" in lines:
-                return NativeTransition("unknown", "ERR:OUTCOME_UNKNOWN|Earlier native save completion is unresolved; no new save submitted. Use explicit recovery.")
-            if "MCP_SAVE_UNAVAILABLE" in lines:
+            unsubmitted = {"MCP_SAVE_UNAVAILABLE", "MCP_SAVE_TERMINAL", "MCP_SAVE_STATE_UNAVAILABLE",
+                           "MCP_SAVE_POPUP_BLOCKED", "MCP_SAVE_UI_UNAVAILABLE"}
+            statuses = [row for row in lines if row.startswith(("MCP_SAVE_", "MCP_SAVE|"))
+                        and not row.startswith("MCP_SAVE_POPUP|")]
+            submitted = True if statuses == ["MCP_SAVE|true"] else None
+            refusal = statuses[0] if len(statuses) == 1 else None
+            if refusal in unsubmitted and previous is not None:
+                try:
+                    checkpoints.restore_unsubmitted_checkpoint(name, previous)
+                except OSError as exc:
+                    return NativeTransition(
+                        "not_submitted", f"Error: CHECKPOINT_RECORD_UNWRITABLE|Native save was refused before submission, "
+                        f"and the previous checkpoint record could not be restored: {exc}. Run save list.",
+                        submitted=False, code="CHECKPOINT_RECORD_UNWRITABLE",
+                    )
+            if refusal == "MCP_SAVE_PENDING":
+                return NativeTransition("unknown", "ERR:OUTCOME_UNKNOWN|Earlier native save completion is unresolved; no new save submitted. Run save list.",
+                                        submitted=False, code="OUTCOME_UNKNOWN")
+            if refusal == "MCP_SAVE_UNAVAILABLE":
                 return NativeTransition("not_submitted", "Error: Native save operation or completion event unavailable; no save submitted.")
-            if "MCP_SAVE_TERMINAL" in lines:
+            if refusal == "MCP_SAVE_TERMINAL":
                 return NativeTransition("not_submitted", "Error: GAME_OVER|Saving is unavailable at the confirmed terminal boundary; no save submitted. Keep the last confirmed checkpoint and terminal evidence.")
-            if "MCP_SAVE_STATE_UNAVAILABLE" in lines:
+            if refusal == "MCP_SAVE_STATE_UNAVAILABLE":
                 return NativeTransition("not_submitted", "Error: SAVE_STATE_UNAVAILABLE|Native terminal state unavailable; no save submitted.")
-            if "MCP_SAVE_POPUP_BLOCKED" in lines:
+            if refusal == "MCP_SAVE_POPUP_BLOCKED":
                 popup = next((row.split("|", 1)[1] for row in lines if row.startswith("MCP_SAVE_POPUP|")), "information popup")
                 return NativeTransition("not_submitted", f"Error: SAVE_POPUP_BLOCKED|{popup}; dismiss_popup before saving; no save submitted.")
-            if "MCP_SAVE_UI_UNAVAILABLE" in lines:
+            if refusal == "MCP_SAVE_UI_UNAVAILABLE":
                 return NativeTransition("not_submitted", "Error: SAVE_UI_UNAVAILABLE|Native popup visibility unavailable; no save submitted.")
             while True:
                 current = fingerprint()
@@ -611,13 +724,16 @@ print("{lq.SENTINEL}");
                         observed = []
                     if "MCP_SAVE_COMPLETE|true" in observed and fingerprint() == current:
                         checkpoints.mark_complete(name)
-                        return NativeTransition("confirmed", f"Saved: {name}; native completion and file confirmed ({current[1]} bytes).")
+                        return NativeTransition("confirmed", f"Saved: {name}; native completion and file confirmed ({current[1]} bytes).",
+                                                submitted=True)
                 await asyncio.sleep(SAVE_POLL_INTERVAL)
     except (TimeoutError, OSError):
         return NativeTransition("unknown",
-            f"ERR:OUTCOME_UNKNOWN|Save {name!r} was attempted once; a fresh "
-            "nonempty file and native completion were not both confirmed. "
-            "Inspect the save; do not use it for recovery or resend blindly."
+            f"ERR:OUTCOME_UNKNOWN|Save {name!r}: "
+            + ("the native request was accepted." if submitted else "the original submission is unverified.")
+            + " A fresh nonempty file and native completion were not both confirmed. "
+            "Run save list to find a verified recovery checkpoint. Keep the original request and its evidence.",
+            submitted=submitted, code="OUTCOME_UNKNOWN",
         )
     finally:
         remaining = deadline - asyncio.get_running_loop().time()

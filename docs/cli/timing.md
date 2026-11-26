@@ -2,7 +2,7 @@
 
 [返回 CLI 索引](../cli.md)
 
-`civ6 debug` 自动在本次证据目录更新 `turn-timing.json` 和 `command-timing.json`，不需要额外开关。记录只消费已有命令与回应，不新增游戏查询、自动推进或后台轮询；统计失败不改变原命令结果和 pending。普通 CLI 标记 actor 为 `cli`；本机前台转接器还会在自己的证据目录按调用者区分 Codex、Claude 等模型。
+`civ6 debug` 将每条命令的计时追加到 `command-timing.jsonl`。累计命令数达到 1、2、4、8 等门槛，以及会话结束时，生成现有格式的 `turn-timing.json` 和 `command-timing.json`。会话内运行 `timing export` 可立即刷新先前命令的汇总。统计只消费已有回执，统计失败时原命令结果和 pending 保留。普通 CLI 标记 actor 为 `cli`，前台转接器还会按调用者记录统计。
 
 | 字段 | 含义 |
 | --- | --- |

@@ -45,5 +45,5 @@ civic search --filter 生产力 --filter 单位 --match any --limit 10
 
 匹配依据来自实际解锁关系、已捕获的正收益／住房及 modifier 关联，JSON 返回 `match_evidence` 与静态适用范围；条件、文明专属内容、DLC／模组及当前可研究资格均未由静态检索验证。活跃资格另用 status 读取，不能仅凭过滤结果提交研究。
 
-历史、地图、全球资源、小道消息等列表支持 `--limit 1..200 --offset N`。原生字段不可读取时明确返回 partial／unknown 和 null，不补成零或空列表；CLI 会将显式 JSON 查询错误标记为错误，但仍保留原始完整 JSON。总督和城邦继续使用前述 `governor`、`city-state` 命令。
+历史、地图、全球资源、小道消息等列表支持 `--limit 1..200 --offset N`。原生字段不可读取时返回 `partial` 或 `unknown`，并将未知值保留为 null。报告缺少有效结构时，结果注明区段和无法确认的原因，并给出可执行的只读重查命令。总督和城邦使用前述 `governor`、`city-state` 命令。
 

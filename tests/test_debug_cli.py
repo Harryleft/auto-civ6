@@ -97,7 +97,7 @@ raise SystemExit(main())
         text=True, encoding='utf-8')
 
 
-def run_fake(tmp_path, text, timeout=5, scenario=None, *, startup_delay=0, **options):
+def run_fake(tmp_path, text, timeout=5, scenario=None, *, startup_delay=0, drop_reply=None, **options):
     receipt = tmp_path / "engine.json"
     evidence = Evidence(ROOT, ["debug-test"], str(tmp_path / "evidence"))
     state, events = {}, []
@@ -124,11 +124,17 @@ runpy.run_path({str(fixture)!r},run_name="__main__")
         args=[str(fixture), "--receipt", str(receipt),
               *(["--snapshot", scenario] if scenario else [])], cwd=str(ROOT))
     class FixtureSession(ClientSession):
+        reply_dropped = False
+
         async def call_tool(self, name, arguments=None, read_timeout_seconds=None,
                             progress_callback=None, *, meta=None):
-            return await super().call_tool(name, arguments,
+            result = await super().call_tool(name, arguments,
                 read_timeout_seconds=(timedelta(seconds=timeout) if read_timeout_seconds is None else read_timeout_seconds),
                 progress_callback=progress_callback, meta=meta)
+            if name == drop_reply and not self.reply_dropped:
+                self.reply_dropped = True
+                raise TimeoutError("entire RPC reply discarded after Runtime returned")
+            return result
 
     # Bootstrap is setup, not the intentionally short tool RPC under test.
     # The SDK's public per-call budget preserves that original RPC deadline;
@@ -203,6 +209,39 @@ def test_popup_unknown_survives_stdio_status_blocks_mutation_and_quit(tmp_path):
     assert engine["popup_writes"] == 1 and engine["submissions"] == 0
     assert any(event.get("code") == "PENDING_ON_EXIT" for event in events)
     assert status == "BLOCKED" and state["unresolved_on_exit"]
+
+
+@pytest.mark.parametrize("delayed", [False, True])
+def test_lost_entity_rpc_recovers_the_original_attack_receipt_over_stdio(tmp_path, delayed):
+    followup = "unit list\npending\n" if delayed else ""
+    status, state, events, engine, evidence = run_fake(
+        tmp_path, "unit attack 2 12 20\npending\nunit list\npending\n" + followup + "unit list\nquit\n",
+        scenario="attack-receipt-delayed" if delayed else "attack-receipt", drop_reply="get_units",
+    )
+    first_pending, *intermediate, recovered = [row for row in events if row["event"] == "pending"]
+    original, = first_pending["runtime"]["pending_requests"]
+    assert original["kind"] == "attack" and original["submitted"] is True
+    assert engine["attack_writes"] == 1
+    assert recovered["transport_unknown"] is None and not recovered["runtime"]["has_pending"]
+    lost, = [row for row in events if row["event"] == "tool_outcome_unknown"]
+    assert lost["status"] == "confirmation_unknown" and lost["submitted"] is False
+    assert lost["next_command"] == "pending" and lost["action_request_id"] == original["request_id"]
+    if delayed:
+        waiting, = intermediate
+        assert waiting["transport_unknown"]["action_request_id"] == original["request_id"]
+        assert waiting["runtime"]["last_action_confirmation"] is None
+        assert waiting["next_command"] == "unit list"
+        assert waiting["recovered_confirmation"] is None
+        reread = next(row for row in events if row["event"] == "tool_result" and row["tool"] == "get_units")
+        assert reread["disposition"]["next_command"] == "pending" and reread["disposition"]["submitted"] is False
+    proof = recovered["recovered_confirmation"]
+    receipt = proof["action_confirmation"]
+    assert receipt["status"] == "confirmed" and receipt["data"]["submitted"] is True
+    assert receipt["data"]["request_id"] == original["request_id"] and "damage dealt:25" in receipt["message"]
+    assert recovered["runtime"]["session_id"] == first_pending["runtime"]["session_id"]
+    assert engine["observed"] == ["get_units"] * (3 if delayed else 2)
+    assert json.loads((evidence.path / "transport-recovered.json").read_text()) == proof
+    assert status == "PASS" and not state["unresolved_on_exit"]
 
 
 def test_timing_export_failure_keeps_pending_owner_and_original_action(tmp_path, monkeypatch, capsys):

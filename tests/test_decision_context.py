@@ -229,7 +229,11 @@ def test_actual_decision_envelope_is_timing_anchor_without_extra_queries(view):
 def test_malformed_completed_section_stays_unknown_through_game_state(section, rows):
     value, game, conn = read(response({section: rows}), view='structured')
     assert value['status'] == 'unknown' and value['sections'][section]['status'] == 'unknown'
-    assert 'data' not in value['sections'][section]
+    if section == 'blockers':
+        assert value['sections'][section]['data'] == [['CHOOSE_TECH', 'Choose tech']]
+        assert value['sections'][section]['next_command'] == 'turn status'
+    else:
+        assert 'data' not in value['sections'][section]
     assert value['sections']['overview']['status'] == 'ready'
     assert len(conn.calls) == 1 and game._last_snapshot is None
 

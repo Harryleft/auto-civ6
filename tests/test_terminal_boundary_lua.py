@@ -440,7 +440,7 @@ def test_native_save_capability_refusal_preserves_checkpoint_and_allows_later_sa
     assert conn.lua.globals().save_requests==2
 
 
-def test_unknown_overwrite_cannot_reuse_old_record_when_record_removal_fails(save_environment,monkeypatch):
+def test_record_removal_failure_refuses_overwrite_before_any_native_submission(save_environment,monkeypatch):
     from pathlib import Path
     from civ_mcp import checkpoints
     conn=SaveBoundaryConn(save_environment)
@@ -457,11 +457,13 @@ def test_unknown_overwrite_cannot_reuse_old_record_when_record_removal_fails(sav
         return original_unlink(path,*args,**kwargs)
 
     monkeypatch.setattr(Path,'unlink',unlink)
-    assert run(state.save_game('checkpoint')).startswith('ERR:OUTCOME_UNKNOWN|')
-    assert state.save_pending
-    assert checkpoints.expected_checkpoint('checkpoint') is None
-    assert run(state.restart_and_load('checkpoint')).startswith('Error: UNREGISTERED_CHECKPOINT|')
-    assert conn.lua.globals().save_requests==2
+    result = run(state.save_game('checkpoint'))
+    assert result.outcome["code"] == "CHECKPOINT_RECORD_UNWRITABLE"
+    assert result.outcome["data"]["submitted"] is False
+    assert result.outcome["data"]["next_command"] == "save list"
+    assert not state.save_pending
+    assert checkpoints.expected_checkpoint('checkpoint') == ("sumeria", 719665280, 244)
+    assert conn.lua.globals().save_requests == conn.lua.globals().save_adds == 1
 
 
 @pytest.mark.parametrize('failure',['throw','false'])

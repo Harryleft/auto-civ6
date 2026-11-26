@@ -24,7 +24,7 @@ from civ_mcp.devtools.commands import GROUPS, HelpRequested, parse_command
 from civ_mcp.devtools.evidence import CommandError
 
 DONE = {"tool_result", "tool_outcome_unknown", "command_blocked", "dry_run",
-        "help", "tools", "tool_schema", "pending", "verification", "session_closing"}
+        "help", "tools", "tool_schema", "pending", "verification", "timing_exported", "session_closing"}
 
 
 def write(path, value):
@@ -120,7 +120,9 @@ def serve(args):
         write(path, response)
         try:
             timing.observe(response)
-            timing.export(args.evidence)
+            events = response.get("events", [])
+            timing.checkpoint(args.evidence, force=bool(events) and
+                              events[-1]["event"] in {"timing_exported", "session_closing"})
         except Exception as error:
             # Statistics never change the outcome or ownership of a game call.
             print(json.dumps({"event": "timing_export_failed", "error": str(error)}), flush=True)

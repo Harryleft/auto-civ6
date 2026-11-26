@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 
 from civ_mcp.lua._helpers import _LUA_KNOWN_RESOURCE, SENTINEL
 from civ_mcp.lua.government_conditions import LUA_GOVERNMENT_CONDITIONS
@@ -343,8 +344,52 @@ print("PUBLIC_REPORT|"..encode(result))
 ''' + f'print("{SENTINEL}")'
 
 
-def parse(rows):
-    values = [json.loads(row.split("|", 1)[1]) for row in rows if row.startswith("PUBLIC_REPORT|")]
+_REPORT_FIELDS = {
+    "empire": {"gold", "science_per_turn", "culture_per_turn", "faith", "favor", "envoys_available"},
+    "governments": {"governments", "current_government", "change_conditions"},
+    "climate": {"total_co2_footprint", "player_co2_footprint", "temperature_change_celsius", "co2_concentration_ppm"},
+    "climate-history": {"events"}, "history": {"moments"}, "great-people-history": {"people"},
+    "gossip": {"messages"}, "world-resources": {"resources"}, "encountered": {"civilizations"}, "map-search": {"locations"},
+}
+
+
+def _finite_number(raw: str) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("Native public report contains a non-finite number")
+    return value
+
+
+def parse(rows, *, section=None):
+    values = [row.split("|", 1)[1] for row in rows if row.startswith("PUBLIC_REPORT|")]
     if len(values) != 1:
         return {"status": "unknown", "error": "Native public report unavailable", "data": None}
-    return values[0]
+    value = json.loads(values[0], parse_float=_finite_number, parse_constant=_finite_number)
+    if not isinstance(value, dict):
+        raise ValueError("Native public report is not a JSON object")
+    status, data = value.get("status"), value.get("data")
+    identity = value.get("identity")
+    fields = value.get("unknown_fields")
+    if (type(value.get("schema_version")) is not int or value["schema_version"] != 1
+            or status not in ("ready", "partial", "unknown") or "data" not in value
+            or not isinstance(identity, dict) or not {"civilization", "seed", "player_id", "turn"} <= identity.keys()
+            or not isinstance(fields, list) or any(not isinstance(field, str) for field in fields)):
+        raise ValueError("Native public report is missing its version, status, identity or unknown-field list")
+    if status == "unknown":
+        if data is not None or not isinstance(value.get("error"), str) or not value["error"]:
+            raise ValueError("Native public report lacks an explanation for the unknown result")
+    elif not isinstance(data, dict) or not data or not _REPORT_FIELDS.get(section, set()) <= data.keys():
+        raise ValueError("Native public report is missing its section data")
+    if section in ("encountered", "map-search") and status != "unknown":
+        items = data["civilizations" if section == "encountered" else "locations"]
+        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+            raise ValueError("Native public report has malformed section rows")
+        if section == "encountered" and any(
+                item.get(key) is not None and not isinstance(item[key], str)
+                for item in items for key in ("civilization", "leader")):
+            raise ValueError("Native public report has malformed civilization or leader IDs")
+        if section == "map-search" and any(
+                item.get(key) is not None and not isinstance(item[key], str)
+                for item in items for key in ("class", "work_unit")):
+            raise ValueError("Native public report has malformed location classification")
+    return value

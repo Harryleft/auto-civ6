@@ -15,6 +15,8 @@
 | `city focus ID FOCUS` | `set_city_focus` | 变更 |
 | `city buy ID TYPE NAME [--yield YIELD_TYPE]` | `purchase_item` | 变更 |
 
+`city list` 只有取得明确的零城计数才报告没有城市。计数或城市行不完整时，结果为 `partial` 或 `unknown`，并保留已经读到的城市与该次查询确认的旧动作回执。按返回的 `city list` 重查。
+
 `city list` 与 `state decision` 的城市段在原同次 InGame 查询中提供每座本方城市的 `Religion` 多数宗教 ID／原生名称。`-1` 是已知 none，unknown 不能当作没有宗教；名称读取失败也不覆盖已知 ID。该观察绑定本次城市身份，不保证原子快照或其他上下文的新鲜度。玩家多数宗教和全局信教城市数不能替代逐城归属；压力、流入和可见宗教单位仍按需要用 `religion show` 读取。
 
 生产 `TYPE` 为 `UNIT`、`BUILDING`、`DISTRICT` 或 `PROJECT`，购买仅支持前两者。`YIELD_TYPE` 为 `YIELD_GOLD` 或 `YIELD_FAITH`，默认金币。`FOCUS` 为 `food`、`production`、`gold`、`science`、`culture`、`faith`、`default`，default 清空焦点。`--x` 和 `--y` 须成对提供；候选、费用、人口限制和建造资格仍以当前查询和原生引擎为准。

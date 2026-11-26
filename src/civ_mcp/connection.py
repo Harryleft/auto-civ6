@@ -72,6 +72,7 @@ class GameConnection:
             await self.disconnect()
             raise ConnectionError(
                 f"Cannot connect to Civ 6 at {self.host}:{self.port}: {exc}. "
+                "FireTuner did not submit a game command during connection setup. "
                 "Make sure Civ 6 is running with EnableTuner enabled. "
                 "Only one FireTuner client can hold the connection: if the game is running, close any other "
                 "civ6 debug session and any leftover civ-mcp process before retrying; a restarted game also "

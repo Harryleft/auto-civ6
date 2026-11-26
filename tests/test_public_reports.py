@@ -32,7 +32,7 @@ UI={RequestPlayerOperation=function()error("Query must not mutate")end}
 def execute(section, extra="", **options):
     lua, output = engine(extra)
     lua.execute(public_reports.build(section, **options))
-    return public_reports.parse(output), lua
+    return public_reports.parse(output, section=section), lua
 
 
 def test_missing_climate_values_are_unknown_not_zero():
@@ -128,8 +128,9 @@ def test_json_strings_roundtrip_without_corrupting_chinese_or_controls():
     text = '文明"\\\n\t\x01'
     lua, output = engine()
     lua.globals().message = text
-    lua.execute(public_reports.HEADER+'\nprint("PUBLIC_REPORT|"..encode({text=message}))')
-    assert public_reports.parse(output)['text'] == text
+    lua.execute(public_reports.HEADER+'\nprint("PUBLIC_REPORT|"..encode({schema_version=1,status="ready",'
+        'identity={player_id=me,turn=turn,seed=seed,civilization=civ},unknown_fields=A(),data={text=message}}))')
+    assert public_reports.parse(output)['data']['text'] == text
 
 
 @pytest.mark.parametrize('kwargs', [dict(limit=0),dict(offset=-1),dict(target_player=64),dict(query='a\nb')])

@@ -64,6 +64,17 @@ class VerifiedSnapshot:
             raise ValueError('Invalid knowledge manifest metadata')
         if any(topic not in TOPIC_NAMES for topic in manifest['counts']):
             raise ValueError('unknown manifest topic')
+        counts, files = manifest['counts'], manifest['files']
+        supported = manifest.get('support_files', {})
+        if not isinstance(supported, dict):
+            raise ValueError('invalid support file coverage')
+        topics_in_distribution = {topic for topic, _ in PRIMARY.values()} | {
+            topic for topic in TOPIC_NAMES if 'topics/' + topic + '.json' in supported
+        }
+        if set(counts) != topics_in_distribution or set(files) != {'rules/' + topic + '.json' for topic in counts}:
+            raise ValueError('rule topic coverage differs from the distribution')
+        if any(type(count) is not int or count < 0 for count in counts.values()):
+            raise ValueError('invalid rule coverage counts')
         source = (self.root / manifest['snapshot']).read_bytes()
         if digest(source) != manifest.get('snapshot_sha256'):
             raise ValueError('snapshot fingerprint mismatch')
@@ -84,6 +95,8 @@ class VerifiedSnapshot:
             doc = json.loads(data)
             if not isinstance(doc, dict) or doc.get('schema_version') != 1 or doc.get('topic') != topic or not isinstance(doc.get('cards'), list):
                 raise ValueError('unsupported rule document: ' + relative)
+            if counts[topic] != len(doc['cards']):
+                raise ValueError('coverage counts differ: ' + topic)
             self.documents[topic] = doc
             for card in doc['cards']:
                 if not isinstance(card, dict) or not isinstance(card.get('id'), str):

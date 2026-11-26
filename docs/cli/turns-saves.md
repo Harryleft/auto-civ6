@@ -19,5 +19,7 @@
 
 `save reload`、`save load` 和 `game recover` 只接受本 CLI 登记过的检查点：`save create` 完成原生确认后登记身份与指纹，原生 `AutoSave_*` 不在登记表中。名字未登记时命令拒绝执行并说明原因，同时列出本轮可用的已登记检查点名称。FireTuner 一次只接受一个客户端连接；连接被拒时先结束其他 `civ6 debug` 会话或残留的 `civ-mcp` 进程再重试。
 
+`save list` 的 `verified_checkpoints` 按本轮登记和当前文件指纹核对恢复资格。同名保存若返回 `CHECKPOINT_RECORD_UNWRITABLE`，本次未向游戏提交。保存结果仍未知时，同名旧文件可能继续出现在文件列表里，但不再具备恢复资格。出现有效恢复建议时，按已获授权的范围执行 `game recover NAME`。
+
 用户授权从历史阶段另开测试时，`save load` 可成对提供 `--source-run` 与 `--sha256`，在完整加载确认后新建独立轮次。原历史检查点保留；默认加载和恢复仍要求当前轮次。来源校验与另存起点要求见[保存与恢复](../agent-recovery.md#检查点与测试轮次)。
 

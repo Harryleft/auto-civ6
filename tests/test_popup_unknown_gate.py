@@ -72,7 +72,8 @@ def test_repeated_popup_command_never_replays_the_unknown_write():
         await state.dismiss_popup()
         state._clear_world_caches()
         repeated = await state.dismiss_popup()
-        assert len(connection.writes) == 1
+        assert len(connection.writes) == 2
+        assert "POPUP_RECEIPT_READ" in connection.writes[-1]
         assert "OUTCOME_UNKNOWN" in repeated
         assert pending_facts(state).get("popup") is True
     asyncio.run(scenario())
@@ -119,6 +120,8 @@ def test_cancelled_popup_keeps_the_gate():
 
         async def execute_write(self, source, timeout=5):
             self.writes.append(source)
+            if "POPUP_RECEIPT_READ" in source:
+                return []
             self.entered.set()
             await asyncio.Event().wait()
 
@@ -134,7 +137,8 @@ def test_cancelled_popup_keeps_the_gate():
             pass
         assert state.popup_pending
         assert "OUTCOME_UNKNOWN" in await state.dismiss_popup()
-        assert len(connection.writes) == 1
+        assert len(connection.writes) == 2
+        assert "POPUP_RECEIPT_READ" in connection.writes[-1]
     asyncio.run(scenario())
 
 
@@ -154,6 +158,8 @@ def test_lost_native_close_preserves_both_popup_and_original_action(monkeypatch)
 
         async def execute_in_state(self, index, source, timeout=5):
             assert index == 8
+            if "POPUP_RECEIPT_READ" in source:
+                return []
             self.closes += 1
             raise TimeoutError("native Close reply lost")
 

@@ -45,6 +45,10 @@ async def send_message(writer: asyncio.StreamWriter, tag: int, payload: str) -> 
 async def recv_message(reader: asyncio.StreamReader) -> Message:
     """Read a single framed message from the game."""
     header = await reader.readexactly(HEADER_SIZE)
+    return await _recv_body(reader, header)
+
+
+async def _recv_body(reader: asyncio.StreamReader, header: bytes) -> Message:
     length, tag = struct.unpack(HEADER_FMT, header)
     if length > 16 * 1024 * 1024:
         raise ConnectionError("Invalid FireTuner frame length")
@@ -57,10 +61,16 @@ async def recv_message(reader: asyncio.StreamReader) -> Message:
 async def recv_message_timeout(
     reader: asyncio.StreamReader, timeout: float = 2.0
 ) -> Message | None:
-    """Read a message with a timeout. Returns None on timeout."""
+    """Return None for a quiet stream. A started frame requires a new connection on timeout."""
+    first = b""
     try:
-        return await asyncio.wait_for(recv_message(reader), timeout=timeout)
-    except asyncio.TimeoutError:
+        async with asyncio.timeout(timeout):
+            first = await reader.readexactly(1)
+            header = first + await reader.readexactly(HEADER_SIZE - 1)
+            return await _recv_body(reader, header)
+    except TimeoutError as exc:
+        if first:
+            raise ConnectionError("FireTuner reply timed out inside a frame; close this connection before retrying.") from exc
         return None
 
 
@@ -89,7 +99,10 @@ async def handshake(
 ) -> tuple[str, list[str]]:
     """Perform the FireTuner handshake. Returns (app_identity, lua_states)."""
     # Drain any unsolicited messages first
-    await drain_messages(reader, timeout=0.3)
+    try:
+        await drain_messages(reader, timeout=0.3)
+    except ConnectionError as exc:
+        raise ConnectionError(f"FireTuner startup frame incomplete: {exc} No game command was sent.") from exc
 
     # APP: — get game identity
     await send_message(writer, TAG_HANDSHAKE, "APP:")

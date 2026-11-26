@@ -11,6 +11,7 @@
 | `help [TOPIC [COMMAND]]`、`TOPIC COMMAND --help` | 按组或具体命令读取本地帮助，返回 JSON 事件；不执行目标工具。 |
 | `tools [NAME]` | 列工具名，或读取一个工具的真实输入 schema。 |
 | `pending` | 读取本 MCP 的内存 pending 与本地 transport_unknown。 |
+| `timing export` | 将先前命令的计时汇总写入本次证据目录。 |
 | `state overview`、`state units`、`state cities`、`state turn`、`state snapshot` | 概览、单位、城市、回合与结构化快照。 |
 | `verify state` | 在当前会话执行自动实机只读验收。 |
 | `call [--dry-run] TOOL [JSON_OBJECT]` | 同会话协议兼容入口；普通对局使用命名命令，省略 JSON 等同 {}。 |
@@ -23,7 +24,7 @@
 
 `debug --compact` 只删除与单个文本内容完全相同的 `structuredContent.result`，保留其他结构化事实和错误；原始回包照常保存。前台 `scripts/civ6_cli_relay.py serve --compact` 可透传该选项；relay 只输送模型给出的单条命令并留存收据，不运行策略或后台观测。
 
-`pending` 调用 `get_runtime_status`：返回本服务的 UUID、PID、连接标记、动作摘要及各领域的未决事实。`pending_requests` 列出原请求的状态、已知提交事实和下一条命名命令。该工具只读取所有者内存，不查询游戏、确认请求、刷新缓存或清门禁。`connected=false` 不表示世界不存在，`has_pending=false` 不证明别的 MCP 进程没有未决请求。
+`pending` 调用 `get_runtime_status`，返回服务 UUID、PID、连接标记和各领域的未决事实。`pending_requests` 列出原请求的状态、已知提交事实和下一条命令。最近一份已完成的动作回执在 `last_action_confirmation`，可用 `request_id` 与原未决请求核对。这次读取不访问游戏或改变 Runtime 的未决状态。`connected=false` 不表示世界不存在，`has_pending=false` 只描述当前服务。
 
 服务 UUID／PID 标识本次 MCP 生命周期，不是世界身份或测试轮次。每次显式工具调用前也读取同一内存快照核对服务身份，不自动确认任何请求。
 
@@ -33,14 +34,16 @@
 
 - Runtime 正常返回 `OUTCOME_UNKNOWN` 时，保持同一服务和原请求。先 `pending` 及只读核对，再按[恢复指南](../agent-recovery.md)通过原入口确认；CLI 不自动重发。
 - 纯查询 RPC 超时或丢回应时，返回 `query_unavailable`。本次未提交游戏动作。保持原会话，运行 `pending` 复核同一 Runtime 的身份和未决状态，再决定是否继续。
-- 写入 RPC 或可能确认旧动作的实体查询丢失回执时，保留本地 `transport_unknown`。后续只允许只读检查。成功读取状态或看到空 pending 都不能清除这份不确定性。运行 `pending` 查看原请求，保留同一服务和证据。
+- 写入 RPC 或可能确认旧动作的实体查询丢失回包时，保留本地 `transport_unknown` 并运行 `pending`。实体查询的回包丢失后，若同一 Runtime 仍持有原请求，按提示重查 `unit list` 或 `city list`，然后再用 `pending`。只有匹配原请求 ID 且明确已提交、已确认的回执才能解除这类 CLI 门禁，结果记录在 `recovered_confirmation`。其他情况保留原未决事实、服务和证据。
 - 游戏侧查询超过 45 秒预算时返回 `ERR:TOOL_TIMEOUT`。本次未提交新动作。如果 `unit list` 或 `city list` 已经确认原动作，错误回包仍携带 `action_confirmation`。运行 `pending` 核对当前上下文，必要时用 `turn status` 检查回合或弹窗。
 - `quit` 会新读 pending；有未决请求、传输未知或无法确认服务身份时拒绝退出，留在原会话。`quit --abandon` 是明确放弃当前进程内上下文的退出入口，仍返回 `BLOCKED`（`context_lost=true`、`exit_reason=abandoned`），不退役游戏中的原请求；传输未知导致无法确认时，这是 CLI 内的显式收尾路径。保留证据后按已授权的检查点恢复流程处理，不能开一个空会话冒充已确认。
 - 交互终端 Ctrl+D 有未决时返回提示；stdin 管道已耗尽时无法继续交互，保存未决快照、返回 `BLOCKED` 后关闭自有 MCP，`data.exit_reason=eof_unresolved`。该结束会丢失进程内上下文，不支持跨进程续接。
 - Ctrl+C 的设计行为是不取消正在执行的 RPC，也不终止 MCP；等待请求返回后继续输入。每个 RPC 默认等待上限 300 秒，可用 `debug --timeout SECONDS` 调整。POSIX 子进程使用 SDK 的独立进程组。Windows 终端中断导致的空读会继续读取原输入流；Windows 11／Python 3.12.2／UU 真终端已验证连续两次空闲 Ctrl+C 后保持同一 PID／session ID，继续查询并显式退出，见 [Windows 11 修复复验](../acceptance/2026-10-27-windows11-cli-fixes.md)。实际 Windows 游戏 RPC 中断行为仍未验证。
 - 服务 UUID／PID 变化会锁存失效并阻止后续变更。stdio 关闭时结束前台等待、保留失败证据；没有进程替换、自动恢复或重放。
 
-`debug.jsonl` 记录命令、调用开始、原始返回、未知结果与退出原因；每条事件有递增序号，`tool_result.request` 对应 `tool_started.sequence`。完整 MCP 返回另存 `debug-response-*.json`。`runtime-status.json` 是最后一次成功读取的内存快照，`transport-unknown.json` 保留首个传输未知的原参数，后续读失败不会覆盖它。`debug-process.json`、`debug-initialize.json`、`debug-tools.json` 保存启动与协议事实。`data.tool_calls` 仅计显式调用和状态别名，不含内部的纯内存状态检查；日志查询的 session 文件名也不等于服务 UUID。
+`debug.jsonl` 记录命令、调用开始、原始返回、未知结果和退出原因。每条事件有递增序号，`tool_result.request` 对应 `tool_started.sequence`。完整 MCP 返回另存 `debug-response-*.json`。`runtime-status.json` 是最后一次成功读取的内存快照。`transport-unknown.json` 保留原参数，`transport-recovered.json` 保留找回的对应回执。`debug-process.json`、`debug-initialize.json`、`debug-tools.json` 保存启动与协议事实。`data.tool_calls` 仅计显式调用和状态别名。日志查询的 session 文件名不能用于核对服务 UUID。
+
+可能改变状态或确认旧动作的请求，要先成功写入 `tool_started` 才会发送。服务端回包已到达后若证据文件写入失败，CLI 仍返回原结果，附带 `evidence_error` 或 `event_log_error`。会话摘要记录 `evidence_write_failures` 和最近一次失败。
 
 最后的 `event=session_closed` 摘要只判断会话是否正常结束。每条 `tool_result` 的 `disposition` 给出 `status`、`submitted`、`message` 和 `next_command`。`submitted=false` 表示没有提交，`null` 表示现有证据不足。`is_error` 保留工具错误标记，`protocol_is_error` 保留原协议标记，`result` 保留原回包。收到 `blocked`、`pending` 或 `not_submitted` 时，按对应提示处理当前阻塞，再决定是否发新动作。明确放弃或异常关闭会记录 `data.context_lost=true`。
 
