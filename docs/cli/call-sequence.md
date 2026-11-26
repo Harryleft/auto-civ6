@@ -2,14 +2,10 @@
 
 [返回 CLI 索引](../cli.md)
 
-```text
-state overview
-unit list
-knowledge search 写作 --limit 5
-knowledge show TECH_WRITING --level rule
-pending
-quit
-```
+1. 开局或恢复后运行 `state overview`，核对文明、回合和现场，再用 `pending` 确认是否已有未决请求。
+2. 可行动时用 `state decision` 或针对本次选择的领域查询获取事实。变更先预演，再明确执行一次，并检查 `disposition` 和原生回执。
+3. 收到阻塞或未知回执时，先走 `next_command` 提供的命名入口。保留原意图和当前会话。出现信息弹窗时，确认 `popup dismiss` 后，用 `turn end` 确认原推进。
+4. 完成当前回合的明确动作后执行 `turn end`。确认已进入下一回合并可行动后，再读取下一回合的决策事实。
 
 所有实体 ID、坐标和选择均取自本次查询；命令表只定义语法。历史频次与 CLI 化选择依据见[覆盖检查](../acceptance/2026-10-24-cli-frequency.md)，不作为当前现场参数。
 

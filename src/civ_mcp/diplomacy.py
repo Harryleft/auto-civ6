@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import re
 import uuid
 import time
@@ -13,6 +14,7 @@ from civ_mcp.narrate import narrate_test_trade
 
 from civ_mcp.connection import LuaError
 from civ_mcp.lua import trade as native
+from civ_mcp.results import ResultText
 
 # A native selection click can emit its follow-up statement a moment later,
 # so confirmation polls briefly instead of judging on the first frame.
@@ -120,12 +122,11 @@ class DiplomacyProgress:
                 data[name.lower()] = values[0]
             if data["scope"] != self.observer_scope or data["session"] != f"{sid}|{target}":
                 return None
-            if final:
-                kinds = [row.split("|", 1)[1] for row in rows if row.startswith("INCOMING_DEMAND|")]
-                if kinds not in (["true"], ["false"]):
-                    return None
-                data["demand"] = kinds == ["true"]
-            data["fingerprint"] = hashlib.sha256("\n".join(rows).encode()).hexdigest()
+            kinds = [row.split("|", 1)[1] for row in rows if row.startswith("INCOMING_DEMAND|")]
+            if kinds not in (["true"], ["false"]):
+                return None
+            data["demand"] = kinds == ["true"]
+            data["fingerprint"] = _terms_fingerprint(data)
             return data
         except (OSError, TimeoutError, LuaError):
             return None
@@ -134,7 +135,7 @@ class DiplomacyProgress:
         if context.status != "INCOMING" or len(context.sessions) != 1:
             return
         session = context.sessions[0]
-        quote = await self.incoming_quote(conn, session.session_id, session.other_player_id)
+        quote = await self.incoming_quote(conn, session.session_id, session.other_player_id, final=True)
         if quote is None:
             context.negotiation_summary = "Negotiation UNKNOWN; no current acceptance or counteroffer is authorized."
             return
@@ -145,7 +146,9 @@ class DiplomacyProgress:
             f"fingerprint={quote['fingerprint']}\n"
             f"incoming_terms={quote['original']}\ncurrent_terms={quote['current']}\n"
             "Raw term fields: owner,type,value,subtype,amount,duration. Edited/evaluated terms are not a concluded deal. "
-            "Use negotiate_incoming_trade for explicit no-commit evaluation; final acceptance requires native ACCEPTABLE terms."
+            "Use trade negotiate to evaluate an ordinary offer. To accept the reviewed terms, use "
+            f"trade respond {session.other_player_id} --accept --fingerprint {quote['fingerprint']} --dry-run "
+            "when the phase is ACCEPTABLE."
         )
 
     async def negotiate_incoming(self, gs, target: int, fingerprint: str, edits: dict, mode: str) -> str:
@@ -324,13 +327,13 @@ class DiplomacyProgress:
                 break
             await asyncio.sleep(RESPONSE_POLL_SECONDS)
         return ("ERR:OUTCOME_UNKNOWN|Native diplomacy response is unconfirmed; "
-                "repeat the same call to confirm it (no response is resent) and read get_pending_diplomacy for current choices.")
+                "Repeat the original diplomacy respond command to confirm it (no response is resent). Run diplomacy pending for current choices.")
 
     def trade_summary(self) -> str:
         if self.scope_invalid:
             return "ERR:OUTCOME_UNKNOWN|Diplomacy world changed; explicit protected recovery required."
         if self.incoming is not None:
-            tool = "respond_to_deal" if self.incoming.action in ("ACCEPTED", "REJECTED") else "negotiate_incoming_trade"
+            tool = "trade respond" if self.incoming.action in ("ACCEPTED", "REJECTED") else "trade negotiate"
             return f"ERR:OUTCOME_UNKNOWN|Incoming {self.incoming.action} with player {self.incoming.target} is pending; repeat {tool} only confirms, never resends."
         if self.trade is not None:
             return (f"ERR:OUTCOME_UNKNOWN|Trade attempt {self.trade.phase} with player {self.trade.target} is pending. "
@@ -449,7 +452,7 @@ class DiplomacyProgress:
                             if len(final) == 1 and final[0].startswith("TRADE_FINAL|HUMAN_ACCEPT_DEAL|") and final[0].split("|")[-1].isdigit():
                                 attempt.result = "ACCEPTED|Native HUMAN_ACCEPT_DEAL confirms this entered acceptance."
                                 attempt.phase = "DIALOGUE"
-                                return attempt.result + "\nInspect get_pending_diplomacy and use its current native choices; no response was chosen automatically."
+                                return attempt.result + "\nRun diplomacy pending and inspect the current native choices. No response was chosen."
                         rows = await _named(gs.conn, "DiplomacyActionView", native.build_trade_response(self.nonce, attempt.token))
                         headers = [row.split("|") for row in rows if row.startswith("TRADE_RESPONSE|KNOWN|")]
                         signatures = [row.split("|", 1)[1] for row in rows if row.startswith("TRADE_COUNTER|")]
@@ -471,7 +474,7 @@ class DiplomacyProgress:
                                 return self.trade_summary()
                             attempt.result = "ACCEPTED|Native response confirms the explicitly authorized trade.\n" + report
                             attempt.phase = "DIALOGUE"
-                            return attempt.result + "\nInspect get_pending_diplomacy and use its current native choices; no response was chosen automatically."
+                            return attempt.result + "\nRun diplomacy pending and inspect the current native choices. No response was chosen."
                         elif action in ("REJECTED", "EQUALIZE_FAILED") or subtype == "AI_REFUSE_DEAL":
                             attempt.result = "EVALUATION_REJECTED|AI evaluation did not accept these terms; no trade concluded.\n" + report
                             attempt.phase = "COUNTER"
@@ -479,7 +482,7 @@ class DiplomacyProgress:
                         elif attempt.counter != attempt.original:
                             attempt.result = "COUNTER_OFFER|Fresh native counter differs from your proposal.\n" + report
                             attempt.phase = "COUNTER"
-                            return attempt.result + "\nUse get_pending_trades, then respond_to_trade(accept=True/False) for an explicit decision."
+                            return attempt.result + "\nRun trade pending to review the changed counteroffer before choosing a response."
                         else:
                             attempt.phase = "ACCEPT_READY"
                     if attempt.phase in ("ACCEPT_READY", "ACCEPT_ENTERED"):
@@ -545,10 +548,11 @@ class DiplomacyProgress:
             return self.trade_summary()
         return await self.resume_trade(gs)
 
-    async def respond_incoming(self, gs, target: int, accept: bool) -> str:
+    async def respond_incoming(self, gs, target: int, accept: bool, expected_fingerprint: str | None) -> str:
         action = "ACCEPTED" if accept else "REJECTED"
         if self.incoming is not None:
-            if self.incoming.target == target and self.incoming.action == action:
+            if (self.incoming.target == target and self.incoming.action == action
+                    and self.incoming.expected_fingerprint == expected_fingerprint):
                 return await self.confirm_incoming_final(gs)
             return self.trade_summary()
         if self.scope_invalid or self.trade is not None or self.response is not None or gs.save_pending or gs.replacement_pending or gs.pending_action_summary or gs._diplomacy_cleanup.pending:
@@ -559,10 +563,17 @@ class DiplomacyProgress:
         sid = context.sessions[0].session_id
         quote = await self.incoming_quote(gs.conn, sid, target, final=True)
         if quote is None or not gs.allows_incoming_trade_world(quote["scope"]):
-            return "ERR:NOT_SUBMITTED|Incoming quote or original world is unknown."
+            return _trade_response_refusal("NOT_SUBMITTED", "The incoming quote or its original world could not be verified.")
+        if expected_fingerprint is not None and quote["fingerprint"] != expected_fingerprint:
+            return _trade_response_refusal("TRADE_QUOTE_CHANGED", "The reviewed terms have changed.")
         if accept and quote["phase"] != "ACCEPTABLE":
-            return "ERR:NOT_ACCEPTABLE|Current native incoming terms cannot be accepted."
-        attempt = IncomingAttempt(uuid.uuid4().hex, target, sid, quote["scope"], action, demand=quote["demand"], original=quote["original"], current=quote["current"])
+            return _trade_response_refusal("NOT_ACCEPTABLE", "The current native incoming quote is not acceptable.")
+        if accept and expected_fingerprint is None:
+            return _trade_response_refusal("TRADE_FINGERPRINT_REQUIRED", "Acceptance requires a reviewed quote fingerprint.")
+        attempt = IncomingAttempt(
+            uuid.uuid4().hex, target, sid, quote["scope"], action, demand=quote["demand"],
+            original=quote["original"], current=quote["current"], expected_fingerprint=expected_fingerprint,
+        )
         self.incoming = attempt
         try:
             rows = await _named(gs.conn, "DiplomacyActionView", native.build_incoming_arm(self.nonce, attempt.token, target, sid, action))
@@ -581,7 +592,7 @@ class DiplomacyProgress:
                 finished = await _named(gs.conn, "DiplomacyActionView", native.build_incoming_finish(self.nonce, attempt.token, zero=True))
                 if self._incoming_world_allowed(gs, finished) and "INCOMING_FINISH|CONFIRMED" in finished:
                     self.incoming = None
-                    return "ERR:NOT_SUBMITTED|Incoming quote changed before response; no response sent."
+                    return _trade_response_refusal("TRADE_QUOTE_CHANGED", "The incoming quote changed before response.")
         except (OSError, TimeoutError, LuaError):
             return self.trade_summary()
         return await self.confirm_incoming_final(gs)
@@ -601,14 +612,18 @@ class DiplomacyProgress:
                         return self.trade_summary()
                     if "INCOMING_FINAL|CONFIRMED" in rows:
                         self.incoming = None
-                        return f"DEAL_{attempt.action}|Native final response confirmed for player {attempt.target}."
+                        return ResultText(
+                            f"DEAL_{attempt.action}|Native final response confirmed for player {attempt.target}.",
+                            kind="action", status="confirmed",
+                            data={"submitted": True, "player_id": attempt.target, "next_command": "turn status"},
+                        )
                     await asyncio.sleep(TRADE_POLL_SECONDS)
         except (OSError, TimeoutError, LuaError):
             return self.trade_summary()
 
-    async def respond_counter(self, gs, target: int, accept: bool) -> str | None:
+    async def respond_counter(self, gs, target: int, accept: bool, expected_fingerprint: str | None) -> str | None:
         if self.incoming is not None:
-            return await self.respond_incoming(gs, target, accept)
+            return await self.respond_incoming(gs, target, accept, expected_fingerprint)
         attempt = self.trade
         if attempt is None:
             return None
@@ -619,7 +634,12 @@ class DiplomacyProgress:
         rows = await _named(gs.conn, "DiplomacyActionView", native.build_trade_response(self.nonce, attempt.token))
         signatures = [row.split("|", 1)[1] for row in rows if row.startswith("TRADE_COUNTER|")]
         if signatures != [attempt.counter]:
-            return "ERR:NOT_SUBMITTED|Current counter changed or is unknown; no response submitted."
+            return _trade_response_refusal("TRADE_QUOTE_CHANGED", "The current counteroffer changed or could not be verified.")
+        if (accept or expected_fingerprint is not None) and expected_fingerprint != self.counter_fingerprint(attempt):
+            return _trade_response_refusal(
+                "TRADE_QUOTE_CHANGED" if expected_fingerprint else "TRADE_FINGERPRINT_REQUIRED",
+                "The reviewed counteroffer has changed." if expected_fingerprint else "Acceptance requires a reviewed counteroffer fingerprint.",
+            )
         if not accept:
             attempt.result = "DECLINED|Explicitly declined the current native counter."
         attempt.phase = "ACCEPT_READY" if accept else "PREVIEW_EXIT_READY"
@@ -631,7 +651,23 @@ class DiplomacyProgress:
             return ""
         rows = await _named(conn, "DiplomacyActionView", native.build_trade_response(self.nonce, attempt.token))
         signatures = [row.split("|", 1)[1] for row in rows if row.startswith("TRADE_COUNTER|")]
-        return attempt.result if signatures == [attempt.counter] else ""
+        if signatures != [attempt.counter]:
+            return ""
+        return f"{attempt.result}\nfingerprint={self.counter_fingerprint(attempt)}"
+
+    def counter_fingerprint(self, attempt) -> str:
+        return _terms_fingerprint([self.nonce, self.observer_scope, attempt.sid, attempt.target, attempt.counter])
+
+
+def _terms_fingerprint(terms) -> str:
+    return hashlib.sha256(json.dumps(terms, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _trade_response_refusal(code: str, reason: str) -> ResultText:
+    return ResultText(
+        f"ERR:{code}|{reason} No response was submitted. Run trade pending to review the current terms.",
+        kind="action", status="not_submitted", code=code, data={"submitted": False, "next_command": "trade pending"},
+    )
 
 
 
@@ -645,6 +681,7 @@ class IncomingAttempt:
     demand: bool = False
     original: str | None = None
     current: str | None = None
+    expected_fingerprint: str | None = None
 
 
 @dataclass

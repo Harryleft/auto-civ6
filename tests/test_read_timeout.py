@@ -45,8 +45,9 @@ def test_slow_read_is_cancelled_with_explicit_error():
     result = run(server._bounded_read("get_game_overview", slow))
 
     assert result.startswith("ERR:TOOL_TIMEOUT|get_game_overview exceeded")
-    assert "cancelled without confirming or replaying" in result
-    assert "main menu" in result
+    assert "No new game action was submitted" in result
+    assert result.outcome["data"] == {"submitted": False, "next_command": "pending"}
+    assert "turn status" in result
 
 
 def test_timeout_names_the_tool_under_test():

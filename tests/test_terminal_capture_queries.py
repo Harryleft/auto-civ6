@@ -171,3 +171,36 @@ def test_default_entity_queries_preserve_their_entity_return_contract(query, pos
 
     asyncio.run(scenario())
     assert len(conn.operations) == 1
+
+
+@pytest.mark.parametrize("tool,error", [("get_units", ValueError), ("get_cities", TimeoutError)])
+@pytest.mark.usefixtures("fast_action_confirmation")
+def test_entity_failure_keeps_the_original_confirmed_receipt(tool, error):
+    from civ_mcp import lua
+
+    conn = queryable_capture()
+    game = state_for(conn)
+    transport = LocalTransport(game)
+
+    async def scenario():
+        first = await server.unit_action(transport.ctx, 8, "attack", target_x=19, target_y=16)
+        assert "OUTCOME_UNKNOWN" in first and game.pending_action_summary
+        conn.lua.execute("winner=7")
+        query = lua.build_units_query() if tool == "get_units" else lua.build_cities_query()
+        execute = conn.execute_write
+
+        async def fail_census(code, *args, **kwargs):
+            if code == query:
+                raise error("entity census unavailable")
+            return await execute(code, *args, **kwargs)
+
+        conn.execute_write = fail_census
+        result = await getattr(server, tool)(transport.ctx)
+        assert result.outcome["status"] == ("unknown" if error is TimeoutError else "error")
+        data = result.outcome["data"]
+        assert data["submitted"] is False
+        assert data["action_confirmation"]["status"] == "confirmed"
+        assert "terminal_conquest" in data["action_confirmation"]["message"]
+        assert not game.pending_action_summary and len(conn.operations) == 1
+
+    asyncio.run(scenario())

@@ -13,6 +13,36 @@ def pending_facts(game) -> dict[str, bool]:
     }
 
 
+_PENDING_GUIDANCE = {
+    "popup": ("The previous popup dismiss may have run. Its completion is unknown; do not repeat the close.",
+              "turn status"),
+    "replacement": ("The previous game or save replacement is unverified. Inspect the current game before any explicit checkpoint recovery.",
+                     "state overview"),
+    "save": ("The original save is unverified. Inspect available saves without submitting another save.",
+             "save list"),
+    "diplomacy": ("An original diplomacy interaction is unresolved. Inspect the current session before choosing a response.",
+                  "diplomacy pending"),
+    "congress": ("The original Congress operation remains unresolved. Inspect the active stage and receipt before casting any votes.",
+                 "congress show"),
+    "turn": ("The original turn request is retained. Inspect its phase and any active interactions.",
+             "turn status"),
+    "action": ("The original action is unresolved. Inspect its receipt and current entities.",
+               "unit list"),
+}
+
+
+def pending_requests(game, facts: dict[str, bool]) -> list[dict]:
+    """Read owner diagnostics from memory, in the order used to resolve gates."""
+    details = getattr(game, "pending_recovery_facts", None)
+    if not isinstance(details, dict):
+        details = {}
+    return [
+        {"owner": owner, "status": "pending", "message": message,
+         "submitted": None, "next_command": command, **details.get(owner, {})}
+        for owner, (message, command) in _PENDING_GUIDANCE.items() if facts.get(owner)
+    ]
+
+
 def overview_data(value) -> dict:
     result = asdict(value)
     result["enabled_victories"] = sorted(value.enabled_victories)
@@ -26,7 +56,8 @@ async def read_snapshot(game) -> dict:
     result = {"schema_version": 1, "scope": "current_player", "status": "blocked",
               "pending": pending, "data": {}, "checks": {}}
     if any(pending.values()):
-        result["error"] = "Pending operation exists; inspect/confirm it through its original tool before snapshot verification."
+        result.update(error="Snapshot was not collected because the Runtime has a pending request. Run pending to see its recovery route.",
+                      submitted=False, next_command="pending")
         return result
     identity = await game.get_game_identity()
     before = await game.get_game_overview()

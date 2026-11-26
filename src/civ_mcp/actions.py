@@ -32,7 +32,7 @@ class _ActionEvidence:
     accepted: tuple[str, ...]
     refused: str | None
     confirm: Callable[[list[str], str], str | None]
-    guidance: str = "Use get_units/get_cities to confirm; do not resubmit. "
+    guidance: str = "Run pending for the original confirmation route. Do not resubmit. "
     explicit_confirmation: bool = False
     tool_action: str | None = None
     noops: tuple[str, ...] = ()
@@ -441,7 +441,7 @@ class ActionLifecycle:
             return ResultText("CONFIRMED|No pending action", kind="action", status="confirmed")
         observed = "; ".join(pending.observed) or "no confirmed observation"
         guidance = (pending.evidence.guidance if pending.evidence is not None
-                    else "Use get_units/get_cities to confirm; do not resubmit. ")
+                    else "Run pending for the original confirmation route. Do not resubmit. ")
         return ResultText(f"ERR:OUTCOME_UNKNOWN|{self.summary}|{reason}|observed:{observed}. "
                           f"{guidance}Explicit recovery is available if confirmation remains impossible.",
                           kind="action", status="unknown", code="OUTCOME_UNKNOWN",

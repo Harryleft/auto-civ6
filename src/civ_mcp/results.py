@@ -94,20 +94,103 @@ def result_error(tool: str, result) -> dict | None:
         if not result.isError and legacy is None and structured is None:
             return None
         message = legacy or (str(structured["error"]) if structured else None) or "\n".join(texts) or "MCP reported a tool error without text"
-        match = re.match(r"^(?:Error:\s*)?ERR:([A-Z][A-Z0-9_]*)\b", message)
+        match = re.match(r"^(?:Error:\s*(?:ERR:)?|ERR:)([A-Z][A-Z0-9_]*)(?=\||$|\s)", message)
         code = match[1] if match else "MCP_TOOL_ERROR" if result.isError else "TOOL_REPORTED_ERROR"
         if structured and structured.get("status") == "unknown":
             code = "QUERY_UNCONFIRMED" if tool.startswith(("get_", "search_")) else "OUTCOME_UNKNOWN"
         source = "protocol" if result.isError else "structured_json" if structured else "legacy_text"
-    hint = f"Inspect the original error, tools {tool} and pending before correcting arguments; never blindly replay an unknown request."
+    hint = "Run pending to inspect the current request. Correct known input or eligibility errors before issuing a new command; keep any unknown write."
     if code == "QUERY_UNCONFIRMED":
-        hint = "Inspect identity, unknown_fields and error; unavailable data is not an empty list or zero."
+        hint = "Run turn status and inspect identity, unknown_fields and error before retrying the read."
     elif code == "NO_TILES":
         hint = "Use city production CITY_ID and current state to choose a different eligible city/district, then query city district CITY_ID DISTRICT_TYPE. No construction was submitted."
     elif code == "OUTCOME_UNKNOWN":
-        hint = "Retain this session; use pending and read-only inspection, then confirm only through the original tool with its original arguments. Do not resubmit a new intent."
+        hint = "Retain this session and run pending. Use the named confirmation route and the original arguments; do not resubmit a new intent."
+    if outcome is not None and isinstance(outcome["data"].get("next_command"), str):
+        hint = f"Run {outcome['data']['next_command']} before deciding whether to continue."
     return {"code": code, "message": message, "hint": hint,
             "details": {"tool": tool, "source": source}}
+
+
+_MOVE_ERRORS = {"NO_MOVES", "MOVE_DEFERRED", "NO_PATH", "PATH_UNKNOWN", "CANNOT_MOVE",
+                "CANNOT_MOVE_TARGET", "STACKING_CONFLICT", "ATTACK_DEFERRED", "ZOC", "NO_ENEMY"}
+_PRODUCTION_ERRORS = {"NO_TILES", "CANNOT_PRODUCE", "CANNOT_START", "ITEM_NOT_FOUND",
+                      "ITEM_PURCHASE_REFUSED", "PREFLIGHT_UNAVAILABLE"}
+_RESEARCH_ERRORS = {"CHOICE_REFUSED", "INVALID_RESEARCH", "TECH_NOT_FOUND", "CIVIC_NOT_FOUND"}
+_KNOWN_REFUSALS = _MOVE_ERRORS | _PRODUCTION_ERRORS | _RESEARCH_ERRORS | {
+    "NOT_SUBMITTED", "ACTION_SCOPE_NO_SUBMIT", "ACTION_SCOPE_UNAVAILABLE", "INVALID_TOOL_ARGUMENT",
+    "NOT_ACCEPTABLE", "TRADE_FINGERPRINT_REQUIRED", "TRADE_QUOTE_CHANGED", "GAME_OVER",
+}
+
+
+def command_disposition(tool: str, arguments: dict, payload: dict, error: dict | None,
+                        *, readonly: bool, help_command: str = "help") -> dict:
+    """Tell the next model what the reported operation did and how to proceed."""
+    outcome = explicit_outcome(payload)
+    data = outcome["data"] if outcome is not None else {}
+    code = error["code"] if error else None
+    if outcome is not None:
+        status = outcome["status"]
+    elif code in _KNOWN_REFUSALS:
+        status = "not_submitted"
+    elif code == "OUTCOME_UNKNOWN":
+        status = "unknown"
+    elif error:
+        status = "error"
+    else:
+        status = "observed" if readonly else "reported"
+    submitted = data.get("submitted") if type(data.get("submitted")) is bool else None
+    if readonly or status in {"blocked", "not_submitted"}:
+        submitted = False
+    next_command = data.get("next_command")
+    explanation = None
+    if not isinstance(next_command, str):
+        if status == "blocked" or code == "OUTCOME_UNKNOWN":
+            next_command = "pending"
+        elif code in _MOVE_ERRORS and tool == "unit_action":
+            coordinates = [arguments.get(key) for key in ("unit_id", "target_x", "target_y")]
+            if code in {"MOVE_DEFERRED", "NO_PATH", "PATH_UNKNOWN", "CANNOT_MOVE_TARGET", "ATTACK_DEFERRED"} and all(type(value) is int for value in coordinates):
+                next_command = "unit path {} {} {}".format(*coordinates)
+            else:
+                next_command = "unit list"
+            if code == "MOVE_DEFERRED":
+                explanation = "The native first movement step is after the current turn. Inspect the path, choose a different reachable target, or wait."
+        elif code == "NO_TILES" or (code in _PRODUCTION_ERRORS and tool in {"set_city_production", "purchase_item"}):
+            city_id = arguments.get("city_id")
+            next_command = f"city production {city_id}" if type(city_id) is int else "city list"
+            if code == "NO_TILES":
+                explanation = "Choose a different eligible city/district after reviewing the available placements."
+        elif code in _RESEARCH_ERRORS and tool == "set_research":
+            next_command = "civic status" if arguments.get("category") == "civic" else "technology status"
+        elif tool in {"respond_to_trade", "negotiate_incoming_trade"} and error:
+            next_command = "trade pending"
+        elif tool == "end_turn" and status in {"unknown", "pending", "not_submitted", "error"}:
+            next_command = "turn status"
+        elif code in {"ACTION_SCOPE_UNAVAILABLE", "ACTION_SCOPE_NO_SUBMIT", "GAME_OVER"}:
+            next_command = "state overview"
+        elif code == "INVALID_TOOL_ARGUMENT":
+            next_command = help_command
+        elif status in {"unknown", "pending", "error", "stopped"}:
+            next_command = "pending"
+        elif status == "not_submitted" and error:
+            next_command = help_command
+        else:
+            next_command = None
+    message = data.get("error") or (error["message"] if error else None)
+    if message is None and status in {"pending", "unknown", "blocked", "not_submitted", "stopped", "error"}:
+        message = next((item["text"] for item in payload.get("content", []) if item.get("type") == "text"), None)
+    hint = None
+    if next_command is not None:
+        submission = ("No new game action was submitted." if submitted is False else
+                      "The reported game action was submitted." if submitted is True else
+                      "Submission is unverified. Keep the original request.")
+        hint = f"{submission} Run {next_command}."
+        if code == "OUTCOME_UNKNOWN" and next_command == "pending":
+            hint += " Confirm only through the reported route and original arguments."
+        if explanation:
+            hint += " " + explanation
+    return {"status": status, "submitted": submitted, "code": code, "message": message,
+            "next_command": next_command, "hint": hint}
 
 
 def observed_turn(result: dict) -> int | None:

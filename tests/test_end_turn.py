@@ -175,6 +175,21 @@ def session(**changes):
     return SimpleNamespace(**(defaults | changes))
 
 
+@pytest.mark.parametrize("rows", [
+    ["NONE", "BLOCKING|ENDTURN_BLOCKING_PRODUCTION|Select production"],
+    ["BLOCKING|ENDTURN_BLOCKING_PRODUCTION"],
+    [],
+])
+def test_invalid_blocker_scan_cannot_submit_a_turn(clock, rows):
+    gs = FakeGameState()
+    gs.conn.blocking = rows
+    result = asyncio.run(gs.end_turn())
+    assert result.outcome["code"] == "TURN_BLOCKERS_UNVERIFIED"
+    assert result.outcome["data"]["submitted"] is False
+    assert result.outcome["data"]["next_command"] == "turn status"
+    assert not gs.turn_pending and gs.conn.requests == []
+
+
 def test_advancement_uses_one_request_and_actual_snapshot_difference(clock):
     gs = FakeGameState()
     result = play(gs)
@@ -212,7 +227,7 @@ def test_unknown_blocker_query_does_not_mean_no_blockers(clock, response):
 def test_diplomacy_requires_explicit_response(clock):
     gs = FakeGameState()
     gs.sessions = [session()]
-    assert "diplomacy encounter" in play(gs)
+    assert "diplomacy pending" in play(gs)
     assert not gs.conn.requests
 
 
@@ -221,7 +236,7 @@ def test_world_congress_requires_registered_player_votes(clock):
     gs.wc.is_in_session = True
     gs.conn.handler = ["NO_HANDLER"]
     gs.conn.congress_phase = ["WC_PHASE|true|STAGE1|50|NONE"]
-    assert "queue_wc_votes" in play(gs)
+    assert "congress votes" in play(gs)
     assert not gs.conn.requests
 
 
@@ -596,7 +611,7 @@ def test_visible_disaster_pauses_promptly_without_replay_or_dismissal(clock, rea
     gs.conn.information_popups = ["INFORMATION_POPUPS|VISIBLE|NaturalDisasterPopup", "INFORMATION_POPUPS|DONE"]
     result = play(gs)
     assert "NaturalDisasterPopup" in result
-    assert "dismiss_popup" in result
+    assert "popup dismiss" in result
     assert "requested from turn 49" in result
     assert clock.now <= 15
     assert gs._pending_end_turn
@@ -640,7 +655,7 @@ def test_advanced_ready_turn_keeps_pending_until_native_popup_is_explicitly_clos
     gs = FakeGameState()
     gs.conn.information_popups = [f"INFORMATION_POPUPS|VISIBLE|{popup}", "INFORMATION_POPUPS|DONE"]
     result = play(gs)
-    assert popup in result and "dismiss_popup" in result
+    assert popup in result and "popup dismiss" in result
     assert gs.conn.turn == 51 and gs.turn_pending
     assert gs._pending_end_turn_from == 50 and len(gs.conn.requests) == 1
     assert gs.diff_baselines == []
@@ -728,7 +743,7 @@ def test_pending_turn_reports_midturn_world_congress_without_resending(clock):
     gs.wc.is_in_session = True
     gs.conn.congress_phase = ["WC_PHASE|true|STAGE1|67|NONE"]
     result = play(gs)
-    assert "World Congress" in result and "queue_wc_votes" in result
+    assert "World Congress" in result and "congress votes" in result
     assert not gs.conn.requests
     assert clock.now < 10
 
@@ -1023,7 +1038,7 @@ def test_current_incoming_blocker_preserves_trade_response_guidance(clock):
         return lq.DiplomacyContext(status="INCOMING", sessions=[current])
 
     gs.get_diplomacy_sessions = incoming_context
-    assert "respond_to_trade" in play(gs)
+    assert "trade pending" in play(gs)
     assert not gs.conn.requests
 
 

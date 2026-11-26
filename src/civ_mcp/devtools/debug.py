@@ -46,6 +46,15 @@ HELP = {
 }
 
 
+def _command_help(line: str) -> str:
+    words = line.split(maxsplit=2)
+    if words and words[0] in GROUPS:
+        if len(words) > 1 and re.fullmatch(r"[a-z][a-z-]*", words[1]):
+            return f"help {words[0]} {words[1]}"
+        return f"help {words[0]}"
+    return "help state" if words and words[0] == "state" else "help"
+
+
 class ObservedRead:
     """Expose stream closure while the foreground is waiting for terminal input."""
     def __init__(self, stream, closed: asyncio.Event):
@@ -169,7 +178,7 @@ def compact_result(result: dict) -> dict:
 
 
 # Compatibility import for callers; interpretation has one owner.
-from civ_mcp.results import result_error as tool_error
+from civ_mcp.results import command_disposition, explicit_outcome, result_error as tool_error
 
 
 @contextmanager
@@ -224,7 +233,13 @@ class DebugSession:
         return value
 
     async def runtime(self) -> dict:
-        result = await self.client.call_tool("get_runtime_status", {})
+        try:
+            result = await self.client.call_tool("get_runtime_status", {})
+        except Exception as exc:
+            raise CommandError(
+                "RUNTIME_STATUS_UNAVAILABLE", f"Runtime identity and pending could not be verified ({exc}).",
+                hint="Run pending again in this session once the Runtime responds. Keep any original uncertain write.",
+            ) from exc
         value = strict_json("\n".join(item.text for item in result.content if item.type == "text"))
         flags = value.get("pending")
         if (result.isError or value.get("schema_version") != 1 or value.get("scope") != "server_memory"
@@ -271,7 +286,7 @@ class DebugSession:
         self.event("session_ready", runtime=value, offline=self.offline, compact=self.compact, help="help [TOPIC [COMMAND]]")
 
     async def call(self, tool: str, arguments: dict, *, dry_run: bool = False,
-                   changes: bool = False, since: str | None = None):
+                   changes: bool = False, since: str | None = None, help_command: str = "help"):
         if tool == "run_lua" and not self.developer:
             raise CommandError("DEVELOPER_MODE_REQUIRED", "Arbitrary Lua is unavailable in gameplay sessions",
                                hint="Use named gameplay commands. Only an explicitly authorized diagnostic session starts with civ6 debug --developer.")
@@ -292,9 +307,10 @@ class DebugSession:
             issues.extend(validate_arguments(tool, arguments))
         if issues:
             raise CommandError("INVALID_TOOL_ARGUMENT", f"{tool}: {issues[0]['message']}",
-                hint=f"Use tools {tool}, correct arguments at the paths in details.issues, then repeat call --dry-run {tool} JSON_OBJECT.",
+                hint=f"No game action was submitted. Run {help_command}; correct the fields in details.issues and preview again.",
                 details={"tool": tool, "issues": issues})
-        readonly = (operation(tool).readonly if tool in OPERATIONS else
+        capability = operation(tool)
+        readonly = (capability.readonly if tool in OPERATIONS else
                     bool(self.tools[tool].annotations and self.tools[tool].annotations.readOnlyHint is True))
         if dry_run:
             self.event("dry_run", tool=tool, arguments=arguments, schema_valid=True, static_arguments_valid=True,
@@ -327,18 +343,28 @@ class DebugSession:
         except Exception as exc:
             unknown = {"tool": tool, "arguments": arguments, "request_sequence": request["sequence"],
                        "error": f"{type(exc).__name__}: {exc}"}
+            if readonly and not capability.may_confirm_pending:
+                self.event("tool_outcome_unknown", request=request["sequence"], **unknown,
+                           status="query_unavailable", submitted=False, next_command="pending",
+                           hint="The query reply was lost. No game action was submitted or confirmed. "
+                                "Run pending in this session to check the same Runtime before continuing.")
+                return None
             if self.transport_unknown is None:
                 self.transport_unknown = unknown
                 self.state["transport_unknown"] = unknown
                 self.evidence.json("transport-unknown", unknown)
             self.event("tool_outcome_unknown", request=request["sequence"], **unknown,
-                       hint="Use pending and read-only inspection; retain this process and do not replay the unknown mutation.")
+                       status="confirmation_unknown" if readonly else "submission_unknown",
+                       submitted=False if readonly else None, next_command="pending",
+                       hint="Run pending in this session and inspect the original request. "
+                            "A confirming query may have confirmed an earlier action; a write may have run. "
+                            "Do not replay the original action blindly.")
             return None
         self.evidence.json(f"debug-response-{request['sequence']:06}", result.model_dump(mode="json"))
         error = tool_error(tool, result)
         displayed = result.model_dump(mode="json")
-        from civ_mcp.results import explicit_outcome
         outcome = explicit_outcome(displayed)
+        disposition = command_disposition(tool, arguments, displayed, error, readonly=readonly, help_command=help_command)
         if ((tool == "get_decision_context" and (error or not outcome or outcome["status"] != "ready"))
                 or (outcome and outcome["status"] == "unknown")):
             self.decision_display.invalidate("command_unconfirmed")
@@ -350,7 +376,7 @@ class DebugSession:
             displayed = compact_result(displayed)
         self.event("tool_result", request=request["sequence"], tool=tool,
                    is_error=error is not None, protocol_is_error=bool(result.isError),
-                   error=error, result=displayed, hint=error["hint"] if error else None)
+                   error=error, result=displayed, disposition=disposition, hint=disposition["hint"])
         return result
 
     async def verify_state(self, *, expected_turn: int | None = None, expected_civilization: str | None = None):
@@ -370,7 +396,10 @@ class DebugSession:
             return False
         if unresolved and not abandon and not eof:
             error = CommandError("PENDING_ON_EXIT", "Session retained; unresolved context prevents normal exit")
-            self.event("command_blocked", **error.as_dict())
+            self.event("command_blocked", **(error.as_dict() | {
+                "submitted": False, "next_command": "pending",
+                "hint": "The session is still open. Run pending to inspect the original request before retrying quit.",
+            }))
             return False
         self.state.update(unresolved_on_exit=unresolved,
                           exit_reason="eof_unresolved" if eof and unresolved else "abandoned" if abandon and unresolved else "eof" if eof else "quit")
@@ -387,7 +416,14 @@ class DebugSession:
             return await self.command(line)
         except Exception as exc:
             error = exc if isinstance(exc, CommandError) else CommandError(type(exc).__name__, str(exc))
-            self.event("command_blocked", **error.as_dict())
+            may_have_submitted = any(event["event"] == "tool_started" and not operation(event["tool"]).readonly
+                                     for event in self.command_events)
+            command = _command_help(line) if error.code.startswith("INVALID_") else "pending"
+            submission = "Submission is unverified." if may_have_submitted else "No game action was submitted."
+            self.event("command_blocked", **(error.as_dict() | {
+                "submitted": None if may_have_submitted else False, "next_command": command,
+                "hint": f"{submission} {error.hint} Run {command}.",
+            }))
             return False
         finally:
             events, self.command_events = self.command_events, None
@@ -416,9 +452,9 @@ class DebugSession:
                 if intent.execute:
                     # A single explicit intent: schema failure raises before submission.
                     # The real call retains every policy and Runtime gate.
-                    await self.call(intent.tool, intent.arguments, dry_run=True)
+                    await self.call(intent.tool, intent.arguments, dry_run=True, help_command=_command_help(line))
                 await self.call(intent.tool, intent.arguments, dry_run=intent.dry_run,
-                                changes=intent.changes, since=intent.since)
+                                changes=intent.changes, since=intent.since, help_command=_command_help(line))
         elif head == "verify" and parts == ["verify", "state"]:
             await self.verify_state()
         elif head in HELP and parts == [head, "--help"]:
@@ -453,7 +489,12 @@ class DebugSession:
             else:
                 raise CommandError("UNKNOWN_TOOL", f"Unknown tool: {parts[1]}")
         elif head == "pending" and len(parts) == 1:
-            self.event("pending", runtime=await self.runtime(), transport_unknown=self.transport_unknown)
+            runtime = await self.runtime()
+            requests = runtime.get("pending_requests", [])
+            command = requests[0]["next_command"] if requests else "turn status" if runtime["has_pending"] else None
+            if self.transport_unknown:
+                command = (requests[0].get("inspect_command", "turn status") if requests else "state overview")
+            self.event("pending", runtime=runtime, transport_unknown=self.transport_unknown, next_command=command)
         elif head == "state" and len(parts) == 2 and parts[1] in STATES:
             await self.call(STATES[parts[1]], {})
         elif head == "call" and len(parts) >= 2:

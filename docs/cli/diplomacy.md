@@ -20,7 +20,8 @@
 | `diplomacy action PLAYER_ID ACTION`、`diplomacy peace PLAYER_ID` | 代表团、友谊、谴责、宣战等原生行动；提议和平 |
 | `diplomacy alliance PLAYER_ID --type RESEARCH` | 按当前资格选择联盟类型 |
 | `trade pending`、`trade options PLAYER_ID` | 来约条款与 fingerprint；当前可交易内容／关系资格 |
-| `trade respond PLAYER_ID --accept` 或 `--reject` | 明确接受／拒绝当前已核验条款；两选一必填 |
+| `trade respond PLAYER_ID --accept --fingerprint FINGERPRINT` | 接受 `trade pending` 中已审阅的条款。指纹缺失或已变更时不发送，重新读取并审阅报价。 |
+| `trade respond PLAYER_ID --reject` | 显式拒绝当前来约。也可附上已审阅的 `--fingerprint` 绑定该报价。 |
 | `trade negotiate PLAYER_ID --fingerprint VALUE [--our-gold N] [--their-gpt N] [--mode inspect\|equalize]` | 编辑已有金币条款并原生试价／询问反提案，不成交 |
 | `trade propose PLAYER_ID [--offer-gold N] [--request-gold-per-turn N] [--mode test\|send]` | 显式交易预览或发送；全部物品选项见 `trade propose --help` |
 | `trade routes`、`trade destinations UNIT_ID` | 商路容量、活动路线、指定商人的合法目的地 |

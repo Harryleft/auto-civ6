@@ -15,7 +15,7 @@ from test_action_confirmation import Engine, no_dismiss
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--receipt", type=Path, required=True)
-parser.add_argument("--snapshot", choices=("ready", "pending", "changed-turn", "read-error", "popup-unknown", "decision"))
+parser.add_argument("--snapshot", choices=("ready", "pending", "changed-turn", "read-error", "slow-read", "popup-unknown", "decision"))
 args = parser.parse_args()
 game_state.ACTION_CONFIRM_TIMEOUT = .05
 game_state.ACTION_CONFIRM_INTERVAL = .001
@@ -54,6 +54,8 @@ if args.snapshot:
     async def overview(**kwargs):
         global overview_reads
         overview_reads += 1
+        if args.snapshot == "slow-read" and overview_reads == 1:
+            await asyncio.sleep(3)
         if args.snapshot == "read-error":
             raise ConnectionError("scripted transport unavailable")
         return GameOverview(turn=13 if args.snapshot == "changed-turn" and overview_reads >= 3 else 12,

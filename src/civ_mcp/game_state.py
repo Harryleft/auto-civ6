@@ -233,8 +233,56 @@ class GameState:
         """Tool and optional subcommand that may explicitly resume the request."""
         return self._actions.explicit_confirmation_entry
 
+    @property
+    def pending_recovery_facts(self) -> dict:
+        """Owner facts for the CLI's pending display. No game I/O."""
+        details = {}
+        action = self._actions.view
+        if action is not None:
+            kind, identifier = action.entity
+            command = "city list" if kind == "city" else "unit list"
+            if action.kind == "excavate":
+                command = f"unit excavate {identifier}"
+            elif action.kind == "choose_artifact" and action.intent is not None:
+                index, player = action.intent
+                command = f"unit choose-artifact {identifier} {index} {player}"
+            details["action"] = {"kind": action.kind, "entity": action.entity,
+                                 "acknowledged": action.acknowledged, "next_command": command}
+            if self.pending_action_confirmation_entry is not None:
+                details["action"]["message"] = (
+                    "The original action is unresolved. Use the listed original command only to confirm it.")
+        progress = self._turn_progress
+        if progress.pending:
+            last = progress.last_status
+            details["turn"] = {"from_turn": progress.from_turn, "submitted": progress.submission_confirmed,
+                               "phase": last.phase if last else "UNKNOWN"}
+        congress = self._congress_progress.request
+        if congress is not None:
+            details["congress"] = {"kind": congress.kind, "turn": congress.turn, "phase": congress.state}
+        diplomacy = self._diplomacy_progress
+        if diplomacy.incoming is not None:
+            attempt = diplomacy.incoming
+            command = "trade pending"
+            if attempt.action in {"ACCEPTED", "REJECTED"} and not diplomacy.scope_invalid:
+                response = "--accept" if attempt.action == "ACCEPTED" else "--reject"
+                command = f"trade respond {attempt.target} {response}"
+                if attempt.expected_fingerprint is not None:
+                    command += f" --fingerprint {attempt.expected_fingerprint}"
+            details["diplomacy"] = {"kind": attempt.action, "player_id": attempt.target,
+                                    "next_command": command, "inspect_command": "trade pending"}
+        elif diplomacy.trade is not None:
+            details["diplomacy"] = {"kind": "outgoing_trade", "player_id": diplomacy.trade.target,
+                                    "phase": diplomacy.trade.phase, "next_command": "trade pending"}
+        elif self._diplomacy_cleanup.pending and diplomacy.response is None:
+            details["diplomacy"] = {"kind": "diplomacy_cleanup", "next_command": "popup dismiss",
+                                    "inspect_command": "diplomacy pending"}
+        return details
+
     def explicit_action_confirmation_required(self) -> str:
-        return self._actions.unknown("repeat the identical request or explicitly confirm it; no new action submitted")
+        pending = self._actions.unknown("repeat the identical request or explicitly confirm it; no new action submitted")
+        return ResultText(str(pending) + " Run pending for the exact confirmation command.",
+                          kind="action", status="not_submitted", code="OUTCOME_UNKNOWN",
+                          data={"submitted": False, "blocked_by": "action", "next_command": "pending"})
 
     def _pending_unknown(self, reason: str = "confirmation deadline reached") -> str:
         return self._actions.unknown(reason)
@@ -1327,11 +1375,11 @@ class GameState:
         return context
 
     @_guard_pending_mutation
-    async def respond_to_deal(self, other_player_id: int, accept: bool) -> str:
-        owned = await self._diplomacy_progress.respond_counter(self, other_player_id, accept)
+    async def respond_to_deal(self, other_player_id: int, accept: bool, expected_fingerprint: str | None = None) -> str:
+        owned = await self._diplomacy_progress.respond_counter(self, other_player_id, accept, expected_fingerprint)
         if owned is not None:
             return owned
-        return await self._diplomacy_progress.respond_incoming(self, other_player_id, accept)
+        return await self._diplomacy_progress.respond_incoming(self, other_player_id, accept, expected_fingerprint)
 
     @_guard_pending_mutation
     async def negotiate_incoming_trade(self, other_player_id: int, expected_fingerprint: str, *, our_gold: int | None = None, their_gold: int | None = None, our_gpt: int | None = None, their_gpt: int | None = None, mode: str = "inspect") -> str:
@@ -2498,16 +2546,26 @@ class GameState:
     async def get_turn_status(self) -> str:
         """Read native phases without confirming or retiring pending advancement."""
         result = await self._turn_progress.get_status(self)
+        message = str(result)
         if self._diplomacy_progress.pending:
-            result += "\n" + self._diplomacy_progress.trade_summary()
+            message += "\n" + self._diplomacy_progress.trade_summary()
             diagnostic = await self._diplomacy_progress.diagnostics(self.conn)
             if diagnostic:
-                result += "\n" + diagnostic
+                message += "\n" + diagnostic
         if self._diplomacy_cleanup.pending:
-            result += "\ndiplomacy_cleanup: native callback outcome unknown; dismiss_popup only confirms its receipt; no callback or trade will be replayed."
+            message += "\ndiplomacy_cleanup: native callback outcome unknown. Run popup dismiss to confirm the original receipt."
         if self.popup_pending:
-            result += "\npopup_cleanup: " + self._popup_unknown
-        return result
+            message += "\npopup_cleanup: " + self._popup_unknown
+        if isinstance(result, ResultText):
+            facts = self.pending_recovery_facts
+            next_command = result.outcome["data"]["next_command"]
+            if self.popup_pending or self.save_pending or self.replacement_pending:
+                next_command = "pending"
+            elif self.diplomacy_pending or self.pending_action_summary:
+                next_command = (facts.get("diplomacy") or facts.get("action") or {}).get("next_command", "pending")
+            return ResultText(message, kind="query", status=result.outcome["status"], code=result.outcome["code"],
+                              data=result.outcome["data"] | {"next_command": next_command})
+        return message
 
     async def end_turn(self) -> str:
         """End the turn with snapshot-diff event detection."""
