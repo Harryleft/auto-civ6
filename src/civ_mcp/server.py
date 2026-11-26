@@ -19,7 +19,7 @@ from civ_mcp import narrate as nr
 from civ_mcp.connection import GameConnection, LuaError
 from civ_mcp.game_state import GameState
 from civ_mcp.logger import GameLogger
-from civ_mcp.snapshot import pending_facts, read_snapshot
+from civ_mcp.snapshot import pending_facts, pending_requests, read_snapshot
 from civ_mcp.results import ResultText, query_result, result_tool
 from civ_mcp.operations import operation, tool_annotations, validate_arguments
 
@@ -83,18 +83,31 @@ def _is_read_tool(tool_name: str) -> bool:
 
 
 async def _bounded_read(tool_name: str, fn: Callable[[], Awaitable[str]]) -> str:
-    """Cancel a read that exceeds the budget without confirming or replaying it."""
+    """Cancel an over-budget read without submitting a new game action."""
     try:
         async with asyncio.timeout(READ_TIMEOUT_SECONDS):
             return await fn()
     except TimeoutError:
         return ResultText(
             f"ERR:TOOL_TIMEOUT|{tool_name} exceeded the {READ_TIMEOUT_SECONDS:.0f}s read budget; "
-            "the read was cancelled without confirming or replaying anything. "
-            "Check that a game is loaded and the UI is not blocked (main menu, load, "
-            "or a modal dialog can stall reads), then retry the query.",
+            "the query did not return complete data. No new game action was submitted. "
+            "Run pending, then turn status if the game is paused or waiting, before retrying the query.",
             kind="query", status="unknown", code="TOOL_TIMEOUT",
+            data={"submitted": False, "next_command": "pending"},
         )
+
+
+def _pending_block(game, owner: str, detail: str | None = None) -> ResultText:
+    request, = pending_requests(game, {owner: True})
+    message = detail or request["message"]
+    if message.startswith("ERR:OUTCOME_UNKNOWN|"):
+        message = message.removeprefix("ERR:OUTCOME_UNKNOWN|")
+    command = request["next_command"]
+    return ResultText(
+        f"ERR:OUTCOME_UNKNOWN|{message} The requested new operation was not submitted. Run {command}.",
+        kind="action", status="not_submitted", code="OUTCOME_UNKNOWN",
+        data={"submitted": False, "blocked_by": owner, "next_command": command, "pending_request": request},
+    )
 
 
 async def _logged(
@@ -102,7 +115,7 @@ async def _logged(
     tool_name: str,
     params: dict[str, Any],
     fn: Callable[[], Awaitable[str]],
-    *, validation_error: str | None = None,
+    *, validation_error: str | None = None, confirmations: list[str] | None = None,
 ) -> str:
     """整体串行调用并记录结果；连接异常不会触发重启或重放。"""
     app = ctx.request_context.lifespan_context
@@ -123,38 +136,32 @@ async def _logged(
                 congress_blocked = await app.game.congress_gate()
             # Only these static readers bypass game-state access and pending gates.
             if validation_error is not None:
-                result = ResultText(validation_error, kind="action", status="not_submitted", code="INVALID_TOOL_ARGUMENT")
+                result = ResultText(validation_error, kind="action", status="not_submitted", code="INVALID_TOOL_ARGUMENT",
+                                    data={"submitted": False})
             elif not capability.game_io:
                 result = await fn()
             elif (
                 getattr(app.game, "popup_pending", False)
                 and not capability.allows_pending("popup")
             ):
-                result = ResultText("ERR:OUTCOME_UNKNOWN|Popup dismissal is unconfirmed; retain its original request, inspect read-only facts or use explicit protected checkpoint recovery.", kind="action", status="unknown", code="OUTCOME_UNKNOWN")
+                result = _pending_block(app.game, "popup")
             elif congress_blocked:
-                result = congress_blocked
+                result = _pending_block(app.game, "congress", congress_blocked) if app.game.congress_pending is True else congress_blocked
             elif (
                 (app.game.replacement_pending or app.game.save_pending)
                 and not capability.allows_pending("replacement")
             ):
-                result = (
-                    ResultText("ERR:OUTCOME_UNKNOWN|The requested save/load has not been verified. "
-                    "Read game state or explicitly restart_and_load a verified checkpoint "
-                    "before issuing gameplay actions.", kind="action", status="unknown", code="OUTCOME_UNKNOWN")
-                )
+                result = _pending_block(app.game, "replacement" if app.game.replacement_pending else "save")
             elif (
                 app.game.diplomacy_pending
                 and not capability.allows_pending("diplomacy")
             ):
-                result = ResultText("ERR:OUTCOME_UNKNOWN|Native diplomacy attempt is pending; confirm the original trade/response or use explicit recovery before gameplay.", kind="action", status="unknown", code="OUTCOME_UNKNOWN")
+                result = _pending_block(app.game, "diplomacy")
             elif (
                 app.game.turn_pending
                 and not capability.allows_pending("turn")
             ):
-                result = (
-                    ResultText("ERR:OUTCOME_UNKNOWN|The submitted end-turn is still pending. "
-                    "Use end_turn to confirm or resolve the reported diplomacy/trade blocker before gameplay actions.", kind="action", status="unknown", code="OUTCOME_UNKNOWN")
-                )
+                result = _pending_block(app.game, "turn")
             else:
                 entity = getattr(app.game, "pending_action_entity", None)
                 dependent = False
@@ -188,14 +195,29 @@ async def _logged(
                 ):
                     confirmation = await app.game.confirm_pending_action()
                     if app.game.pending_action_entity == entity:
-                        result = confirmation
+                        result = _pending_block(app.game, "action", confirmation)
                     else:
                         result = await execute_call()
                 else:
                     result = await execute_call()
-        except (LuaError, ValueError, OSError) as exc:
+        except (LuaError, ValueError, OSError, IndexError, TypeError) as exc:
+            if isinstance(exc, (IndexError, TypeError)) and confirmations is None:
+                raise
             result = ResultText(f"Error: {exc}", kind="query" if capability.readonly else "action",
-                                status="error", code="TOOL_REPORTED_ERROR")
+                                status="error", code="TOOL_REPORTED_ERROR",
+                                data={"submitted": False if capability.readonly else None, "next_command": "pending"})
+        if confirmations:
+            confirmation = confirmations[0]
+            receipt = (confirmation.outcome if isinstance(confirmation, ResultText)
+                       else {"kind": "action", "status": "confirmed"})
+            data = {"submitted": False, "action_confirmation": {**receipt, "message": str(confirmation)}}
+            message = result + "\n\nAction confirmation: " + confirmation
+            if isinstance(result, ResultText):
+                outcome = result.outcome
+                result = ResultText(message, kind=outcome["kind"], status=outcome["status"],
+                                    code=outcome["code"], data={**outcome["data"], **data})
+            else:
+                result = ResultText(message, kind="query", status="observed", data=data)
         ms = int((time.monotonic() - start) * 1000)
         log.info("%s(%s) %dms: %s", tool_name, _param_summary(params), ms, _result_summary(result))
         try:
@@ -228,7 +250,7 @@ async def get_runtime_status(ctx: Context) -> str:
             "connected": game.conn.is_connected, "pending": pending,
             "action": {"summary": game.pending_action_summary, "tool": game.pending_action_tool,
                        "entity": game.pending_action_entity},
-            "has_pending": any(pending.values()), "scope": "server_memory",
+            "has_pending": any(pending.values()), "pending_requests": pending_requests(game, pending), "scope": "server_memory",
         }, ensure_ascii=False)
 
 
@@ -486,9 +508,9 @@ async def get_units(ctx: Context) -> str:
     Consumed units (e.g. settlers that founded cities) are excluded.
     """
     gs = _get_game(ctx)
+    confirmations: list[str] = []
 
     async def _run():
-        confirmations = []
         units = await gs.get_units(on_confirmation=confirmations.append)
         try:
             threats = await gs.get_threat_scan()
@@ -500,11 +522,9 @@ async def get_units(ctx: Context) -> str:
         except Exception:
             pass
         text = nr.narrate_units(units, threats, trade_status)
-        if confirmations:
-            text += "\n\nAction confirmation: " + confirmations[0]
         return text
 
-    return await _logged(ctx, "get_units", {}, _run)
+    return await _logged(ctx, "get_units", {}, _run, confirmations=confirmations)
 
 
 @result_tool(mcp, annotations=tool_annotations("get_unit_formations"))
@@ -621,16 +641,14 @@ async def get_cities(ctx: Context) -> str:
     Cities losing loyalty show warnings with flip timers.
     """
     gs = _get_game(ctx)
+    confirmations: list[str] = []
 
     async def _run():
-        confirmations = []
         cities, distances = await gs.get_cities(on_confirmation=confirmations.append)
         text = nr.narrate_cities(cities, distances)
-        if confirmations:
-            text += "\n\nAction confirmation: " + confirmations[0]
         return text
 
-    return await _logged(ctx, "get_cities", {}, _run)
+    return await _logged(ctx, "get_cities", {}, _run, confirmations=confirmations)
 
 
 @result_tool(mcp, annotations=tool_annotations("get_city_production"))
@@ -1244,7 +1262,7 @@ async def get_trade_options(ctx: Context, other_player_id: int) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("respond_to_trade"))
-async def respond_to_trade(ctx: Context, other_player_id: int, accept: bool) -> str:
+async def respond_to_trade(ctx: Context, other_player_id: int, accept: bool, expected_fingerprint: str | None = None) -> str:
     """Accept/reject a verified incoming offer or the owned current outgoing counter.
 
     Rechecks the visible view, unique session, participants, and incoming data.
@@ -1255,16 +1273,18 @@ async def respond_to_trade(ctx: Context, other_player_id: int, accept: bool) -> 
     Args:
         other_player_id: The player ID of the civilization (from get_pending_trades)
         accept: True to accept the deal, False to reject it
+        expected_fingerprint: Reviewed fingerprint from trade pending, required for acceptance
 
     Read get_pending_trades first. Edited/rejected/unknown native terms cannot be
     finally accepted. Use negotiate_incoming_trade to test a current incoming offer.
     """
     gs = _get_game(ctx)
+    params = {"other_player_id": other_player_id, "accept": accept, "expected_fingerprint": expected_fingerprint}
+    issues = validate_arguments("respond_to_trade", params)
     return await _logged(
-        ctx,
-        "respond_to_trade",
-        {"other_player_id": other_player_id, "accept": accept},
-        lambda: gs.respond_to_deal(other_player_id, accept),
+        ctx, "respond_to_trade", params,
+        lambda: gs.respond_to_deal(other_player_id, accept, expected_fingerprint),
+        validation_error=issues[0]["message"] if issues else None,
     )
 
 

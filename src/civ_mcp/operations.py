@@ -6,6 +6,7 @@ pending behaviour from its name or confuse static validation with eligibility.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -241,6 +242,13 @@ def validate_arguments(tool: str, arguments: dict) -> list[dict]:
     ignored optional fields. No entity existence, native eligibility or pending
     request is read here. Issues use the same field paths as schema validation.
     """
+    if tool == "respond_to_trade":
+        fingerprint = arguments.get("expected_fingerprint")
+        if arguments.get("accept") is True or fingerprint is not None:
+            if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+                return [{"path": ["expected_fingerprint"], "rule": "fingerprint",
+                         "message": "No response was submitted. Run trade pending and pass its reviewed fingerprint to trade respond using --fingerprint."}]
+        return []
     actions = UNIT_ACTIONS if tool == "unit_action" else CITY_ACTIONS if tool == "city_action" else None
     if actions is None:
         return []

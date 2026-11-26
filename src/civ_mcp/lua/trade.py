@@ -747,8 +747,8 @@ if not ok or not isReady then print("INCOMING|NOT_READY"); return end
 
 
 def build_incoming_quote(scope: str, target: int, sid: int, *, final: bool = False) -> str:
-    kind = 'print("INCOMING_DEMAND|"..tostring(ms_bIsDemand))\n' if final else ""
-    return _incoming_guard(scope, target, sid, final=final) + kind + _fingerprint() + '''
+    return _incoming_guard(scope, target, sid, final=final) + _fingerprint() + '''
+print("INCOMING_DEMAND|"..tostring(ms_bIsDemand))
 local original=DealManager.GetWorkingDeal(DealDirection.INCOMING,me,target)
 local current=DealManager.GetWorkingDeal(DealDirection.OUTGOING,me,target)
 local a,b=fingerprint(original),fingerprint(current)

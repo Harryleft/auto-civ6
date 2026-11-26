@@ -239,6 +239,18 @@ def test_timeout_retains_process_and_only_allows_read_only_inspection(tmp_path):
     assert (evidence.path / "transport-unknown.json").is_file()
 
 
+def test_pure_query_rpc_timeout_does_not_block_next_write_or_exit(tmp_path):
+    status, state, events, engine, evidence = run_fake(tmp_path,
+        "state overview\npending\nunit move 0 22 9 --execute\nunit move 0 22 9 --execute\nquit\n",
+        timeout=2, scenario="slow-read")
+    failed = next(event for event in events if event["event"] == "tool_outcome_unknown")
+    assert failed["tool"] == "get_game_overview" and failed["status"] == "query_unavailable"
+    assert failed["submitted"] is False and failed["next_command"] == "pending"
+    assert state.get("transport_unknown") is None and not (evidence.path / "transport-unknown.json").exists()
+    assert not any(event.get("code") == "TRANSPORT_UNRESOLVED" for event in events)
+    assert engine["submissions"] == 1 and status == "PASS"
+
+
 def test_later_read_timeout_does_not_replace_original_unknown_intent(tmp_path):
     status, state, events, engine, evidence = run_fake(tmp_path,
         'call test_slow {}\ncall test_slow_read {}\npending\nquit --abandon\n', timeout=2)
@@ -304,6 +316,10 @@ def test_runtime_status_is_pure_and_preserves_all_existing_owner_facts():
         assert first == second
         assert first["pending"]["save"] and first["pending"]["replacement"]
         assert first["has_pending"] and not first["connected"]
+        assert [(entry["owner"], entry["next_command"], entry["submitted"])
+                for entry in first["pending_requests"]] == [
+                    ("replacement", "state overview", None), ("save", "save list", None),
+                ]
 
     asyncio.run(read_twice())
     assert engine.submissions == [] and engine.reads == [] and game.save_pending and game.replacement_pending
@@ -494,3 +510,14 @@ def test_actual_stdio_decision_anchor_survives_display_compaction(tmp_path, comp
     timing = json.loads((evidence.path / "turn-timing.json").read_text())
     assert timing["rounds"][0]["turn"] == 12
     assert timing["completed_turns"] == 0 and timing["command_count"] == 2
+
+
+def test_blocked_decision_and_pending_include_safe_named_commands(tmp_path):
+    _, _, events, engine, _ = run_fake(tmp_path, "state decision\npending\nquit --abandon\n", scenario="pending")
+    result = next(row for row in events if row["event"] == "tool_result")
+    assert result["disposition"]["status"] == "blocked"
+    assert result["disposition"]["submitted"] is False
+    assert result["disposition"]["next_command"] == "pending"
+    pending = next(row for row in events if row["event"] == "pending")
+    assert pending["next_command"] == "save list"
+    assert engine["submissions"] == 0

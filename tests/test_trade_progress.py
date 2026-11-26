@@ -400,7 +400,8 @@ def test_changed_counter_requires_explicit_accept_and_query_never_submits(quick_
     pending = asyncio.run(state.get_pending_deals())
     assert "COUNTER_OFFER" in pending.outgoing_summary
     assert list(conn.lua.globals().sent_actions.values()) == [9]
-    result = asyncio.run(state.respond_to_deal(1, True))
+    fingerprint = pending.outgoing_summary.rsplit("fingerprint=", 1)[1]
+    result = asyncio.run(state.respond_to_deal(1, True, fingerprint))
     assert "ACCEPTED|" in result and list(conn.lua.globals().sent_actions.values()) == [9, 1]
 
 
@@ -696,7 +697,9 @@ def test_inspect_refusal_is_evaluation_and_can_be_explicitly_declined(quick_trad
     assert state._diplomacy_progress.trade.phase=="COUNTER"
     assert conn.lua.eval('controls["/InGame/DiplomacyDealView"].hidden') is False
     assert list(conn.lua.globals().sent_actions.values())==[9]
-    assert "NOT_SUBMITTED" in asyncio.run(state.respond_to_deal(1,True))
+    pending = asyncio.run(state.get_pending_deals())
+    fingerprint = pending.outgoing_summary.rsplit("fingerprint=", 1)[1]
+    assert "NOT_SUBMITTED" in asyncio.run(state.respond_to_deal(1,True,fingerprint))
     assert "cleanup confirmed" in asyncio.run(state.respond_to_deal(1,False))
     assert list(conn.lua.globals().sent_actions.values())==[9]
     assert not state.diplomacy_pending

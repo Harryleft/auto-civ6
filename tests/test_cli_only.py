@@ -43,7 +43,8 @@ CASES = [
     ('trade routes', 'get_trade_routes', {}),
     ('trade destinations 42', 'get_trade_destinations', {'unit_id':42}),
     ('trade options 1', 'get_trade_options', {'other_player_id':1}),
-    ('trade respond 1 --accept --dry-run', 'respond_to_trade', {'other_player_id':1,'accept':True}),
+    ('trade respond 1 --accept --fingerprint ' + 'a' * 64 + ' --dry-run',
+     'respond_to_trade', {'other_player_id':1,'accept':True,'expected_fingerprint':'a' * 64}),
     ('trade respond 1 --reject --dry-run', 'respond_to_trade', {'other_player_id':1,'accept':False}),
     ('trade negotiate 1 --fingerprint abc --our-gold 20 --their-gpt 3 --mode equalize --dry-run', 'negotiate_incoming_trade', {'other_player_id':1,'expected_fingerprint':'abc','our_gold':20,'their_gpt':3,'mode':'equalize'}),
     ('spy list', 'get_spies', {}),
@@ -85,7 +86,7 @@ def test_complete_outgoing_deal_keeps_native_field_names_and_types():
     Draft202012Validator(server.mcp._tool_manager.get_tool(intent.tool).parameters).validate(args)
 
 
-@pytest.mark.parametrize('line', ['trade respond 1','trade respond 1 --accept --reject','trade negotiate 1',
+@pytest.mark.parametrize('line', ['trade respond 1','trade respond 1 --accept', 'trade respond 1 --accept --reject','trade negotiate 1',
     'diplomacy respond 1','city buy-tile 1 2','era choose bad','developer lua', 'congress votes'])
 def test_incomplete_intents_are_rejected_before_submission(line):
     with pytest.raises(CommandError):parse_command(line)

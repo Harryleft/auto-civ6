@@ -114,7 +114,7 @@ def test_legacy_wire_row_still_has_no_summary_and_keeps_action_hint():
     notification, = notifications
     assert notification.summary == "" and notification.is_action_required
     text = narrate_notifications(notifications)
-    assert "Choose research at (19,17)" in text and "set_research" in text
+    assert "Choose research at (19,17)" in text and "technology status" in text
 
 
 @pytest.mark.parametrize("notification_type,required", [

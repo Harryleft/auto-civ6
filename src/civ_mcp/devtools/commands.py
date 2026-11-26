@@ -474,6 +474,8 @@ def domain_parser(group: str):
         choice = response.add_mutually_exclusive_group(required=True)
         choice.add_argument("--accept", dest="accept", action="store_true")
         choice.add_argument("--reject", dest="accept", action="store_false")
+        response.add_argument("--fingerprint", dest="expected_fingerprint", default=argparse.SUPPRESS,
+                              help="Reviewed fingerprint from trade pending, required with --accept")
         negotiate = command("negotiate", "negotiate_incoming_trade", "Evaluate/edit existing incoming gold entries; never concludes a deal.")
         entity(negotiate, "other_player_id")
         negotiate.add_argument("--fingerprint", dest="expected_fingerprint", required=True)

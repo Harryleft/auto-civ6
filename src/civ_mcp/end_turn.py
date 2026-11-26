@@ -16,7 +16,7 @@ from civ_mcp.results import ResultText
 from civ_mcp.game_lifecycle import visible_information_popups
 from civ_mcp.lua.congress import build_congress_phase_query, parse_congress_phase
 from civ_mcp.lua.turn_readiness import build_turn_readiness_query
-from civ_mcp.lua.notifications import LUA_TURN_WORLD, build_turn_reopened_query
+from civ_mcp.lua.notifications import LUA_TURN_WORLD, build_turn_reopened_query, observe_end_turn_blocking
 
 class TurnContext(Protocol):
     """The deliberate collaboration used by turn advancement, not all GameState."""
@@ -297,9 +297,8 @@ print("{lq.SENTINEL}")
     if queued:
         lines.append("  - A diplomacy session is queued; inspect pending diplomacy.")
     lines.append(
-        "Use get_pending_diplomacy/respond_to_diplomacy or "
-        "get_pending_trades/respond_to_trade. Then call end_turn to confirm "
-        "the existing request; it will not be sent again."
+        "Run diplomacy pending for a dialogue or trade pending for an offer, then choose an explicit "
+        "response. After the interaction closes, run turn end to confirm the existing request."
     )
     return "\n".join(lines), False
 
@@ -313,51 +312,64 @@ async def _check_congress_phase(gs: TurnContext, *, pending: bool) -> str | None
     prefix = "Turn paused —" if pending else "Cannot end turn:"
     if stage == "UNKNOWN" or (not session and stage != "NONE") or receipt in ("VOTES_REQUESTED", "SUBMIT_REQUESTED", "FAILED", "STALE"):
         return (f"{prefix} World Congress phase/result unknown (turn {turn}, {stage}, {receipt}). "
-                "Use get_world_congress; do not repeat votes or the original end-turn request.")
+                "Run congress show to inspect the current stage. Keep the original vote and turn requests.")
     if stage in ("STAGE1", "STAGE2") and receipt == "NONE":
         return (f"{prefix} World Congress voting stage active (turn {turn}, {stage}); no local tool request recorded. "
-                "This is not proof that votes are absent. Use open_world_congress for a verified nonempty Intro, "
-                "then get_world_congress and queue_wc_votes "
-                "only for new explicit choices. Call end_turn afterward only to confirm "
-                "the existing request; it will not be sent again.")
+                "Start with congress show. Use congress open for a verified nonempty Intro, then "
+                "congress votes only for a new explicit vote plan. "
+                + ("Run turn end afterward to confirm the existing request." if pending
+                   else "Run turn end only after the active stage is resolved."))
     if not pending:
         return (f"{prefix} World Congress {stage}, local request {receipt}. "
                 "The congress stage is already processing; no ordinary end-turn request was sent.")
     return None
 
 
-async def _check_blockers(gs: TurnContext, turn: int) -> str | None:
-    """Check actual game prerequisites; never make strategy choices for the player."""
+def _turn_blocked(message: str, code: str, next_command: str, **facts) -> ResultText:
+    return ResultText(
+        f"{message} No end-turn request was sent. Run {next_command} before trying again.",
+        kind="action", status="not_submitted", code=code,
+        data={"submitted": False, "next_command": next_command, **facts},
+    )
+
+
+async def _check_blockers(gs: TurnContext, turn: int) -> ResultText | None:
+    """Check actual game prerequisites; leave all selections to the model."""
     sessions = await gs.get_diplomacy_sessions()
     if sessions.status != "NONE":
-        return "Cannot end turn: diplomacy encounter pending.\n" + nr.narrate_diplomacy_sessions(sessions)
+        return _turn_blocked("Cannot end turn: diplomacy must be inspected.\n" + nr.narrate_diplomacy_sessions(sessions),
+                             "TURN_DIPLOMACY_BLOCKED", "trade pending" if sessions.status == "INCOMING" else "diplomacy pending")
     deals = await gs.get_pending_deals()
     if deals.status != "NONE":
-        return "Cannot end turn: " + nr.narrate_pending_deals(deals)
+        return _turn_blocked("Cannot end turn: " + nr.narrate_pending_deals(deals),
+                             "TURN_TRADE_BLOCKED", "trade pending")
 
     congress = await _check_congress_phase(gs, pending=False)
     if congress:
-        return congress
+        return _turn_blocked(congress, "TURN_CONGRESS_BLOCKED", "congress show")
 
     lines = await gs.conn.execute_write(lq.build_end_turn_blocking_query())
-    # The parser's empty list is also used for malformed responses. Only an
-    # explicit NONE is evidence that no notifications block the turn.
-    if not any(line == "NONE" or line.startswith("BLOCKING|") for line in lines):
-        return "Cannot confirm end-turn blockers: game query returned no valid status. Read game state before retrying."
-    blockers = lq.parse_end_turn_blocking(lines)
-    if not blockers:
+    blockers = observe_end_turn_blocking(lines)
+    if not blockers.complete:
+        return _turn_blocked("Cannot confirm end-turn blockers: the native notification rows are incomplete or conflicting.",
+                             "TURN_BLOCKERS_UNVERIFIED", "turn status", problems=list(blockers.problems))
+    if not blockers.value:
         local = await read_local_readiness(gs, turn)
         if local.reason == "NONE":
             return None
-        return (f"Cannot end turn: NOT_SUBMITTED ({local.reason}); no end-turn request was sent. "
-                "Inspect the reported facts and make an explicit unit/city decision; no command was chosen automatically.\n"
-                + "\n".join(local.details))
-    result = ["Cannot end turn — resolve these blockers:"]
-    for blocking_type, message in blockers:
-        display = blocking_type.removeprefix("ENDTURN_BLOCKING_").replace("_", " ").title()
-        hint = lq.BLOCKING_TOOL_MAP.get(blocking_type, "Inspect the blocking notification")
-        result.append(f"  - {display}: {message} -> {hint}")
-    return "\n".join(result)
+        details = "\n".join(local.details)
+        command = lq.BLOCKING_TOOL_MAP.get(local.reason, "turn status")
+        return _turn_blocked(f"Cannot end turn: NOT_SUBMITTED ({local.reason}).\n{details}",
+                             local.reason, command)
+    entries = [
+        {"type": kind, "message": message, "next_command": lq.BLOCKING_TOOL_MAP.get(kind, "notifications show")}
+        for kind, message in blockers.value
+    ]
+    lines = ["Cannot end turn — resolve these blockers:"]
+    for entry in entries:
+        display = entry["type"].removeprefix("ENDTURN_BLOCKING_").replace("_", " ").title()
+        lines.append(f"  - {display}: {entry['message']} -> {entry['next_command']}")
+    return _turn_blocked("\n".join(lines), "TURN_BLOCKED", entries[0]["next_command"], blockers=entries)
 
 
 class TurnProgress:
@@ -379,6 +391,7 @@ class TurnProgress:
         self._scope_invalid = False
         self.world: WorldIdentity | None = None
         self.submitted_at: float | None = None
+        self.submission_confirmed: bool | None = None
         self.last_observed_at: float | None = None
         self.phase_changed_at: float | None = None
         self.last_status: TurnStatus | None = None
@@ -451,6 +464,7 @@ class TurnProgress:
         status = await read_turn_status(gs, world_observer=self._observe_worlds)
         self.observe(status)
         interactions = []
+        active = {}
         for name, probe in (
             ("diplomacy", lambda: _check_mid_turn_diplomacy(gs, "", self.from_turn)),
             ("congress", lambda: _check_congress_phase(gs, pending=self.pending)),
@@ -460,13 +474,33 @@ class TurnProgress:
                 value = await probe()
                 if name == "diplomacy":
                     value = value[0]
+                active[name] = bool(value)
                 if name == "information":
                     value = "visibility unknown" if value is None else ", ".join(value)
                 interactions.append(name + ": " + (value or "none"))
             except (OSError, TimeoutError, LuaError, ValueError) as exc:
                 self.read_failures += 1
                 interactions.append(name + ": read error: " + str(exc))
-        return self.describe(status) + "\n" + "\n".join(interactions)
+        if active.get("diplomacy"):
+            command = "diplomacy pending"
+        elif active.get("congress"):
+            command = "congress show"
+        elif active.get("information"):
+            command = "popup dismiss"
+        elif self.pending and self.scope_state(status) == "match":
+            command = "turn end"
+        elif status.local_readiness and status.phase == "LOCAL_ACTION_REQUIRED":
+            command = lq.BLOCKING_TOOL_MAP.get(status.local_readiness.reason, "notifications show")
+        elif status.phase == "LOCAL_READY":
+            command = "state decision"
+        else:
+            command = "pending"
+        return ResultText(
+            self.describe(status) + "\n" + "\n".join(interactions),
+            kind="query", status="unknown" if status.phase == "UNKNOWN" else "observed",
+            data={"submitted": False, "pending": self.pending, "phase": status.phase,
+                  "next_command": command},
+        )
 
     def invalidate_scope(self, identity: tuple[str, int] | None = None) -> None:
         """Invalidate against the request, never against a stale observation cache."""
@@ -495,7 +529,9 @@ class TurnProgress:
         nor a single pending flag can distinguish these cases.
         """
         return ResultText(message, kind="action", status=status, code=code,
-                          data={"pending": self.pending, "from_turn": self.from_turn, **facts})
+                          data={"pending": self.pending, "from_turn": self.from_turn,
+                                "submitted": False if status == "not_submitted" else self.submission_confirmed,
+                                "next_command": "turn status", **facts})
 
     async def _report_advance(self, gs: TurnContext, before: int, after: int) -> str:
         if self._scope_invalid:
@@ -509,7 +545,8 @@ class TurnProgress:
         except (OSError, TimeoutError, LuaError, ValueError):
             message = f"Turn {before} -> {after}\nPost-turn report unavailable; read game state to confirm changes."
         return ResultText(message, kind="action", status="confirmed",
-                          data={"from_turn": before, "to_turn": after})
+                          data={"from_turn": before, "to_turn": after, "submitted": True,
+                                "next_command": "state decision"})
 
     async def execute(self, gs: TurnContext) -> str:
         """Send at most one request and preserve uncertainty until advancement is seen."""
@@ -541,7 +578,7 @@ class TurnProgress:
                     return self._outcome("Cannot end turn: local player is not ready or readiness is unknown. Read game state before retrying.", status="not_submitted")
                 blocked = await _check_blockers(gs, turn_before)
                 if blocked:
-                    return self._outcome(blocked, status="not_submitted")
+                    return blocked
                 # A missing snapshot limits the report, but must not hide whether
                 # the request was sent. Store the baseline before writing it.
                 try:
@@ -583,17 +620,19 @@ class TurnProgress:
                         if reason != "ALREADY_SENT":
                             self.reset()
                             details = [row.split("|", 1)[1] for row in receipt if row.startswith("END_TURN_DETAIL|")]
-                            return self._outcome(f"Cannot end turn: NOT_SUBMITTED ({reason}); no end-turn request was sent. Read get_turn_status." + "".join("\n" + detail for detail in details), status="not_submitted")
+                            return self._outcome(f"Cannot end turn: NOT_SUBMITTED ({reason}); no end-turn request was sent. Run turn status." + "".join("\n" + detail for detail in details), status="not_submitted")
                         # The native UI has already sent complete. Preserve a
                         # monitor; its original submission time is unknown.
                         self.submitted_at = None
                     elif receipt != ["END_TURN|SUBMITTED"]:
                         return (self._outcome(f"End-turn result unknown (from turn {turn_before}): no authoritative submission receipt. "
-                                "The pending request is preserved; call end_turn only to confirm it.", status="unknown"))
+                                "The pending request is preserved; run turn end only to confirm it.", status="unknown"))
+                    else:
+                        self.submission_confirmed = True
                 except (OSError, TimeoutError, LuaError) as exc:
                     return (
                         self._outcome(f"End-turn result unknown (from turn {turn_before}): {exc}. "
-                        "The request may have executed. Read game state or call end_turn "
+                        "The request may have executed. Run turn status, then turn end "
                         "to confirm; it will not be sent again. Use explicit recovery if needed.", status="unknown")
                     )
         else:
@@ -675,21 +714,22 @@ class TurnProgress:
                                             f"ENDTURN_BLOCKING_UNITS: unit {unit} is ready. "
                                             "This attempt is confirmed and retired; choose a unit action, then request end_turn separately.",
                                             kind="action", status="confirmed", data={"reopened": True,
-                                                "from_turn": turn_before, "to_turn": turn_before})
+                                                "from_turn": turn_before, "to_turn": turn_before,
+                                                "submitted": True, "next_command": "unit list"})
                             except (OSError, TimeoutError, LuaError, ValueError):
                                 self.read_failures += 1
                         return (self._outcome("Turn paused — local action required while native turn completion remains unconfirmed. "
                                 + self.describe(status)
-                                + "\nThe existing request is preserved and was not resent. Inspect get_turn_status; use explicit recovery if completion cannot be confirmed.", status="pending"))
+                                + "\nThe existing request is preserved and was not resent. Run turn status; use explicit recovery if completion cannot be confirmed.", status="pending"))
                     if not advance_ready and time.monotonic() >= next_congress_probe:
                         next_congress_probe = time.monotonic() + CONGRESS_PROBE_SECONDS
                         try:
                             congress = await _check_congress_phase(gs, pending=True)
                             if congress:
-                                return self._outcome(congress, status="pending")
+                                return self._outcome(congress, status="pending", blocked_by="congress", next_command="congress show")
                         except ValueError:
                             return (self._outcome("End-turn result unknown: World Congress phase unavailable. "
-                                    "Use get_world_congress; the original request is preserved and was not resent.", status="unknown"))
+                                    "Run congress show; the original request is preserved and was not resent.", status="unknown"))
                         except (OSError, TimeoutError, LuaError):
                             reads_failed = True
                             self.read_failures += 1
@@ -700,7 +740,7 @@ class TurnProgress:
                         try:
                             message, _ = await _check_mid_turn_diplomacy(gs, "", turn_before)
                             if message:
-                                return self._outcome(message, status="pending")
+                                return self._outcome(message, status="pending", blocked_by="diplomacy", next_command="diplomacy pending")
                         except (OSError, TimeoutError, LuaError, ValueError):
                             reads_failed = True
                             self.read_failures += 1
@@ -714,12 +754,12 @@ class TurnProgress:
                                 if not diplomacy_checked:
                                     message, _ = await _check_mid_turn_diplomacy(gs, "", turn_before)
                                     if message:
-                                        return self._outcome(message, status="pending")
+                                        return self._outcome(message, status="pending", blocked_by="diplomacy", next_command="diplomacy pending")
                                 return (
                                     self._outcome(f"Turn paused — information popup visible: {', '.join(popups)} "
                                     f"(requested from turn {turn_before}, last observed turn {turn_after}). "
-                                    "Use dismiss_popup to close it explicitly, then call end_turn "
-                                    "to confirm the existing request; it will not be sent again.", status="pending")
+                                    "Run popup dismiss to close it, then turn end to confirm the existing request.",
+                                    status="pending", blocked_by="popup", next_command="popup dismiss")
                                 )
                             if popups is None:
                                 reads_failed = True
@@ -748,6 +788,6 @@ class TurnProgress:
         return (
             self._outcome(f"WAITING: end-turn result unconfirmed after {END_TURN_TIMEOUT_SECONDS:g}s "
             f"(requested from turn {turn_before}, last observed turn {turn_after})."
-            f"{detail} {self.describe(self.last_status or TurnStatus())}. Read get_turn_status, inspect diplomacy/popups, or use explicit recovery. "
+            f"{detail} {self.describe(self.last_status or TurnStatus())}. Run turn status to inspect diplomacy/popups, or use explicit recovery. "
             "The pending request is preserved; another end_turn call will only confirm it.", status="pending")
         )

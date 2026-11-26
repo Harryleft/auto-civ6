@@ -74,3 +74,27 @@ def test_mcp_registration_preserves_text_direct_calls_schema_and_outcome():
         assert result.content[0].text == "原文本 3"
         assert result.structuredContent["outcome"]["data"] == {"number": 3}
     asyncio.run(scenario())
+
+
+def test_disposition_explains_named_next_steps_for_blocked_queries_and_native_refusals():
+    from civ_mcp.results import command_disposition
+
+    blocked = query_result({"status": "blocked", "error": "Pending save", "next_command": "pending"})
+    query = response(str(blocked), kind="query", status="blocked", data=blocked.outcome["data"])
+    assert result_error("get_decision_context", query) is None
+    guidance = command_disposition("get_decision_context", {}, query.model_dump(mode="json"), None, readonly=True)
+    assert guidance["status"] == "blocked" and guidance["submitted"] is False
+    assert guidance["message"] == "Pending save" and guidance["next_command"] == "pending"
+
+    native = response("Error: MOVE_DEFERRED|First step is after this turn.", kind="action",
+                      status="not_submitted", code="MOVE_DEFERRED")
+    guidance = command_disposition("unit_action", {"unit_id": 8, "target_x": 19, "target_y": 16},
+                                   native.model_dump(mode="json"), result_error("unit_action", native), readonly=False)
+    assert guidance["submitted"] is False and guidance["next_command"] == "unit path 8 19 16"
+    assert "first movement step" in guidance["hint"] and "or wait" in guidance["hint"]
+
+    legacy = CallToolResult(content=[TextContent(type="text", text="Error: INVALID_RESEARCH|Unknown civic")])
+    error = result_error("set_research", legacy)
+    guidance = command_disposition("set_research", {"category": "civic"},
+                                   legacy.model_dump(mode="json"), error, readonly=False)
+    assert error["code"] == "INVALID_RESEARCH" and guidance["next_command"] == "civic status"

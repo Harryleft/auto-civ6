@@ -1108,12 +1108,12 @@ def narrate_tech_civics(tc: lq.TechCivicStatus) -> str:
 
 def narrate_pending_deals(context: lq.DiplomacyContext) -> str:
     if context.outgoing_summary:
-        return context.outgoing_summary + "\nCurrent owned outgoing counter: use respond_to_trade(accept=True/False) for an explicit decision."
+        return context.outgoing_summary + "\nReview this counteroffer, then use trade respond PLAYER_ID --accept --fingerprint FINGERPRINT --dry-run, or trade respond PLAYER_ID --reject --dry-run."
     if context.status == "UNKNOWN":
         return (f"Incoming proposal context UNKNOWN: {context.reason}. "
-                "Read get_pending_diplomacy again before responding.")
+                "Run diplomacy pending before responding.")
     if context.status == "DIALOGUE":
-        return "Diplomacy context DIALOGUE: current encounter is dialogue; use get_pending_diplomacy."
+        return "Diplomacy context DIALOGUE: the current encounter is a dialogue. Run diplomacy pending."
     if context.status == "NONE":
         return "No pending trade deals (NONE: no open diplomacy session)."
     deals = context.deals

@@ -101,7 +101,8 @@ async def read_context(game, include=(), city_ids=(), view="brief"):
               "identity": None, "checks": {}, "sections": {}}
     # Entity readers must not reconcile an original owner's pending request.
     if any(pending.values()):
-        result["error"] = "Pending operation exists; inspect and confirm its original request first."
+        result.update(error="Decision facts were not collected because the Runtime has a pending request. Run pending to see its recovery route.",
+                      submitted=False, next_command="pending")
         return result
     if view not in {"brief", "compact", "structured"}:
         raise ValueError("Decision view must be brief, compact or structured")

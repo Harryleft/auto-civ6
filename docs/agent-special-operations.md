@@ -40,7 +40,7 @@
 
 1. 主动交易前使用 `trade options PLAYER_ID` 核对双方可交易内容，比较物品、期限、持续收支和下一关键行动的资源需求。有限试价，明确本次预览或发送意图。
 2. `trade propose PLAYER_ID` 的预览和发送都须等待本次会话的原生响应；返回未确认时只核对原尝试，不据旧工作交易缓存或瞬时空态重开会话。AI 提出不同条款时，先比较实际代价，再明确选择；不把预览当作成交。
-3. 来约先用 `trade pending` 读取原生报价、当前编辑稿及 `fingerprint`。用 `trade negotiate PLAYER_ID --fingerprint VALUE` 明确调整已有金币／每回合金币条款并 `inspect`；`equalize` 请求对方反提案，可能改动其他条款。两者均不成交、不另开会话，回合推进请求未决时可处理其已核实来约；结果未知时重复只确认原尝试。再次出价前刷新指纹，最终决定用 `trade respond PLAYER_ID --accept` 或 `trade respond PLAYER_ID --reject`；编辑未评估、被拒或未知条款不能接受。缺失、重复或锁定的金币项不自动新增／删除。
+3. 来约先用 `trade pending` 读取原生报价、当前编辑稿及 `fingerprint`。用 `trade negotiate PLAYER_ID --fingerprint VALUE` 明确调整已有金币／每回合金币条款并 `inspect`；`equalize` 请求对方反提案，可能改动其他条款。两者均不成交、不另开会话，回合推进请求未决时可处理其已核实来约；结果未知时重复只确认原尝试。再次出价前刷新指纹，最终决定用 `trade respond PLAYER_ID --accept --fingerprint VALUE` 或 `trade respond PLAYER_ID --reject`；接受前核对审阅时的指纹。若报价变更，返回 `TRADE_QUOTE_CHANGED`，当前操作未提交。编辑未评估、被拒或未知的条款不能接受。缺失、重复或锁定的金币项不自动新增／删除。
 4. 交易结果确认后，读取 `diplomacy pending`，处理当前后续选项直至会话结束；界面残留按[外交界面清理](#外交界面清理)处理。
 
 来约中的协议名称使用当前原生条目名称或 SDK 对应的外交行动名称；无法解析时显示 `Unknown Agreement` 及原始 subtype／value，不能从通用 Agreement、期限或金币推定为讲和、通行权或结盟。期限与金额保留本案原生报价，静态规则的默认期限不能覆盖它。
