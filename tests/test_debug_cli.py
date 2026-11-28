@@ -97,7 +97,8 @@ raise SystemExit(main())
         text=True, encoding='utf-8')
 
 
-def run_fake(tmp_path, text, timeout=5, scenario=None, *, startup_delay=0, drop_reply=None, **options):
+def run_fake(tmp_path, text, timeout=5, scenario=None, *, startup_delay=0, drop_reply=None,
+             drop_occurrence=1, ack_fault=None, corrupt_delivery=None, **options):
     receipt = tmp_path / "engine.json"
     evidence = Evidence(ROOT, ["debug-test"], str(tmp_path / "evidence"))
     state, events = {}, []
@@ -124,16 +125,31 @@ runpy.run_path({str(fixture)!r},run_name="__main__")
         args=[str(fixture), "--receipt", str(receipt),
               *(["--snapshot", scenario] if scenario else [])], cwd=str(ROOT))
     class FixtureSession(ClientSession):
-        reply_dropped = False
+        matching_calls = 0
+        ack_interrupted = False
 
         async def call_tool(self, name, arguments=None, read_timeout_seconds=None,
                             progress_callback=None, *, meta=None):
+            interrupt_ack = name == "ack_runtime_result" and not self.ack_interrupted and ack_fault
+            if interrupt_ack:
+                self.ack_interrupted = True
+                if ack_fault == "before":
+                    raise TimeoutError("ack request never reached Runtime")
             result = await super().call_tool(name, arguments,
                 read_timeout_seconds=(timedelta(seconds=timeout) if read_timeout_seconds is None else read_timeout_seconds),
                 progress_callback=progress_callback, meta=meta)
-            if name == drop_reply and not self.reply_dropped:
-                self.reply_dropped = True
-                raise TimeoutError("entire RPC reply discarded after Runtime returned")
+            if name == drop_reply:
+                self.matching_calls += 1
+                if self.matching_calls == drop_occurrence:
+                    raise TimeoutError("entire RPC reply discarded after Runtime returned")
+            if interrupt_ack and ack_fault == "after":
+                raise TimeoutError("ack reply discarded after SQLite committed")
+            if name == "get_runtime_status" and corrupt_delivery is not None:
+                status = json.loads(result.content[0].text)
+                recovery = status.get("crash_recovery") or {}
+                if recovery.get("status") == "settled":
+                    corrupt_delivery(status, recovery["receipt"])
+                    result.content[0].text = json.dumps(status)
             return result
 
     # Bootstrap is setup, not the intentionally short tool RPC under test.

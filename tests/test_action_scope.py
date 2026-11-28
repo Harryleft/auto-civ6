@@ -235,3 +235,25 @@ def test_incomplete_native_confirmation_keeps_original_intent(row):
     assert "OUTCOME_UNKNOWN" in asyncio.run(state.confirm_pending_action(wait=False))
     assert state.pending_action_summary
     assert len(engine.operations) == 1
+
+
+def test_ambiguous_scope_cannot_mask_a_readable_change():
+    class ConflictingEngine(ScopeEngine):
+        async def execute_read(self, code):
+            rows = await super().execute_read(code)
+            if self.conflicting:
+                rows.append("ACTION_IDENTITY|CIVILIZATION_SUMERIA|719665280|69|0")
+            return rows
+
+    async def scenario():
+        engine = ConflictingEngine()
+        engine.ack_error = ConnectionError("lost acknowledgement")
+        engine.conflicting = True
+        state = current_state(engine)
+        assert (await invoke(state, "production")).outcome["status"] == "unknown"
+        assert (await state.confirm_pending_action(wait=False)).outcome["status"] == "unknown"
+        engine.conflicting = False
+        assert (await state.confirm_pending_action(wait=False)).outcome["status"] == "unknown"
+        assert state.pending_action_summary and len(engine.operations) == 1
+
+    asyncio.run(scenario())

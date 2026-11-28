@@ -39,6 +39,35 @@ def test_malformed_outcome_cannot_fall_back_to_successful_prose():
     assert confirmed_advance(result.model_dump(mode="json")) is None
 
 
+def test_json_container_as_outcome_kind_is_rejected_without_raising():
+    result = response("Turn 8 -> 9\n", kind=[], status="confirmed", data={"from_turn": 8, "to_turn": 9})
+    assert result_error("end_turn", result)["code"] == "INVALID_DOMAIN_RESULT"
+    assert confirmed_advance(result.model_dump(mode="json")) is None
+
+
+def test_unhashable_legacy_status_does_not_hide_a_reported_error():
+    result = CallToolResult(content=[TextContent(type="text", text='{"status": [], "error": "invalid"}'),
+                                     TextContent(type="text", text="ERR:OUTCOME_UNKNOWN")])
+    assert result_error("end_turn", result)["code"] == "OUTCOME_UNKNOWN"
+
+
+def test_timing_refuses_unknown_queries_and_contradictory_or_invalid_advances():
+    groups = [
+        (observed_turn, [response("Turn 9 |", kind="query", status="unknown", data={"turn": 9}),
+                         CallToolResult(content=[TextContent(type="text", text="Turn 9 |")], isError=True)]),
+        (confirmed_advance, [response("Turn 8 -> 9\n", kind="action", status="confirmed", code="OUTCOME_UNKNOWN",
+                                     data={"from_turn": 8, "to_turn": 9}),
+                             response("Turn 8 -> 9\n", kind="action", status="confirmed",
+                                      data={"from_turn": -1, "to_turn": 9}),
+                             response("Turn 8 -> 9\n", kind="action", status="confirmed",
+                                      data={"from_turn": 8, "to_turn": 9}).model_copy(update={"isError": True}),
+                             CallToolResult(content=[TextContent(type="text", text="Turn 8 -> 9\n")], isError=True)]),
+    ]
+    for parse, results in groups:
+        for result in results:
+            assert parse(result.model_dump(mode="json")) is None
+
+
 def test_query_uncertainty_does_not_change_legacy_error_signalling():
     for payload in ({"status": "unknown", "report": "unknown facts"},
                     {"status": "unknown", "error": "native read failed"}):

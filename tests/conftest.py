@@ -1,9 +1,16 @@
-"""Opt-in fixtures for offline tests; no live game or runtime defaults are changed."""
+"""Fixtures for offline tests; never use an active controller's journal."""
 from pathlib import Path
 import subprocess
 import sys
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def isolated_runtime_journal(monkeypatch, tmp_path):
+    from civ_mcp import server
+
+    monkeypatch.setattr(server, "runtime_directory", lambda: tmp_path / "runtime-journal")
 
 
 @pytest.fixture(scope='session')

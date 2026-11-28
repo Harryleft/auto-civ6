@@ -218,7 +218,7 @@ def test_public_catalog_marks_all_pure_queries_read_only():
 
 @pytest.mark.parametrize('method,args', [
     ('run_lua', ('intrusion=true', 'ingame')), ('kill_game', ()), ('launch_game', ()),
-    ('open_world_congress', ()), ('queue_wc_votes', ([],)),
+    ('open_world_congress', ()), ('queue_wc_votes', ('[]',)),
     ('save_game', ('pending',)), ('load_game_save', ('checkpoint',)),
     ('set_research', ('TECH_POTTERY',)), ('send_diplomatic_action', (1, 'DENOUNCE')),
 ])

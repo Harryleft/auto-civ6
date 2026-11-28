@@ -128,7 +128,8 @@ if q and q.token=="{token}" then
   local intro=ContextPtr:LookUpControl("/InGame/WorldCongressIntro")
   local popup=ContextPtr:LookUpControl("/InGame/WorldCongressPopup")
   if turn~=q.turn or stage~=q.stage then state="STALE"
-  elseif popup and intro and popup:IsVisible() and not intro:IsVisible() then state="OPENED" end
+  elseif popup and intro and popup:IsVisible() and not intro:IsVisible() then state="OPENED"
+  else state="REQUESTED" end
  elseif q.state=="CONTINUE_REQUESTED" and q.continued and turn<=q.turn+1
    and ((q.stage=="STAGE1" and (stage=="STAGE2" or stage=="RESOLUTION"))
     or (q.stage=="STAGE2" and stage=="RESOLUTION") or (not session and stage=="NONE")) then
@@ -532,16 +533,9 @@ def parse_world_congress_response(lines: list[str]) -> WorldCongressStatus:
     return status
 
 
-def build_register_wc_voter(votes: list[dict] | None = None, *, token: str | None = None) -> str:
-    """Register an ordered, complete native-stage resolution/proposal plan.
-
-    Resolution entries retain hash/option/target/votes. Proposal entries use
-    proposal_key/option/votes, with 1=up and 2=down. Votes are maxima; reserve
-    all first-vote costs, then allocate extras in input order under one budget.
-    An empty plan consents only to a verified native stage with no choices.
-    """
+def encode_vote_preferences(votes: list[dict]) -> str:
+    """Validate the complete ballot and encode its ordered native preferences."""
     import json
-    import uuid
 
     if not isinstance(votes, list):
         raise ValueError("World Congress votes must be a list of explicit preferences.")
@@ -574,8 +568,20 @@ def build_register_wc_voter(votes: list[dict] | None = None, *, token: str | Non
             raise ValueError("Each resolution hash or proposal key must appear only once.")
         seen.add((kind, key))
         entries.append(f'{{kind="{kind}", key={json.dumps(key, ensure_ascii=False)}, o={o}, v={n}{details}}}')
-    prefs_lua = "{" + ", ".join(entries) + "}"
+    return "{" + ", ".join(entries) + "}"
 
+
+def build_register_wc_voter(votes: list[dict] | None = None, *, token: str | None = None) -> str:
+    """Register an ordered, complete native-stage resolution/proposal plan.
+
+    Resolution entries retain hash/option/target/votes. Proposal entries use
+    proposal_key/option/votes, with 1=up and 2=down. Votes are maxima; reserve
+    all first-vote costs, then allocate extras in input order under one budget.
+    An empty plan consents only to a verified native stage with no choices.
+    """
+    import uuid
+
+    prefs_lua = encode_vote_preferences(votes)
     token = token or uuid.uuid4().hex
     return f"""
 local me = Game.GetLocalPlayer()
@@ -787,7 +793,11 @@ local function handler(eventPlayer)
     print("OK:WC_STAGE_CONTINUE_REQUESTED|stage:" .. q.stage .. "|token:" .. q.token .. "|allocation:" .. q.summary)
 end
 q.handler = function(eventPlayer)
+    -- Native callbacks can nest during validation, before the vote latch is set.
+    if q.running then return end
+    q.running = true
     local ok, err = pcall(handler, eventPlayer)
+    q.running = false
     if not ok then
         if q.state == "REGISTERED" then q.state = "FAILED"; cleanup() end
         print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|" .. q.state .. "|" .. tostring(err))

@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sqlite3
 import time
+from contextvars import ContextVar
 from uuid import uuid4
 from dataclasses import dataclass, field
 from typing import Callable
@@ -18,6 +20,13 @@ from civ_mcp import lua as lq
 from civ_mcp.lua._helpers import native_civilization, native_game_identity, native_integer
 from civ_mcp.connection import GameConnection, LuaError
 from civ_mcp.results import ResultText
+from civ_mcp.submission import complete_submission, continue_submission, enter_submission, observe_submission
+from civ_mcp.native_action_recovery import NativePurchaseWitness
+from civ_mcp.crash_effects import NativeEffectWitness
+
+# Bind a single native action to the currently executing CLI write. Direct
+# GameState callers and read-only confirmations have no dispatch context.
+bind_live_action: ContextVar[Callable[[str, str], None] | None] = ContextVar("bind_live_action", default=None)
 
 
 @dataclass(frozen=True)
@@ -41,6 +50,8 @@ class _ActionEvidence:
     prepare_confirmation: Callable[[str, list[str]], str | None] | None = None
     invalidates_scope: Callable[[list[str]], bool] | None = None
     probe_without_ack: bool = True
+    ack_proves_submission: bool = True
+    completes_journal_request: bool = True
 
 
 @dataclass(frozen=True)
@@ -83,6 +94,7 @@ class ActionPlan:
     submit_context: str = "write"
     gamecore_query: str | None = None
     continuation: ActionContinuation | None = None
+    recovery: NativePurchaseWitness | NativeEffectWitness | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "details", MappingProxyType(dict(self.details)))
@@ -96,6 +108,7 @@ class PendingActionView:
     intent: tuple | None
     acknowledged: bool
     request_id: str
+    submitted: bool | None
 
 
 @dataclass
@@ -111,6 +124,7 @@ class _PendingAction:
     owner: int | None = None
     details: dict = field(default_factory=dict)
     observed: list[str] = field(default_factory=list)
+    scope_confirmable: bool = False
     confirmed: str | None = None
     intent: tuple | None = None
     evidence: _ActionEvidence | None = None
@@ -122,6 +136,14 @@ class _PendingAction:
     gamecore_query: str | None = None
     continuation: ActionContinuation | None = None
     request_id: str = field(default_factory=lambda: uuid4().hex)
+    journal_id: int | None = None
+    recovery: NativePurchaseWitness | NativeEffectWitness | None = None
+
+    @property
+    def submitted(self) -> bool | None:
+        if self.acknowledged and (self.evidence is None or self.evidence.ack_proves_submission):
+            return True
+        return None
 
 
 @dataclass(frozen=True)
@@ -214,17 +236,29 @@ def _native_refusal_code(receipt: str) -> str | None:
     return None
 
 
+def preparation_refusal(lines: list[str]) -> ResultText:
+    """Interpret a refused or incomplete native read before the target action."""
+    receipt = _submission_receipt(lines)
+    code = _native_refusal_code(receipt) if receipt else None
+    message = (f"Error: {receipt[4:]}" if code else
+               "Error: ACTION_PREPARATION_FAILED|Native preparation facts missing or ambiguous.")
+    return ResultText(message, kind="action", status="not_submitted",
+                      code=code or "ACTION_PREPARATION_FAILED", data={"submitted": False})
+
+
 class ActionLifecycle:
     def __init__(self, connection: GameConnection):
         self.conn = connection
         self.pending: _PendingAction | None = None
         self.last_confirmation: ResultText | None = None
+        self.record_native_action = None
 
     @property
     def view(self) -> PendingActionView | None:
         pending = self.pending
         return (PendingActionView(pending.kind, pending.entity, pending.owner, pending.intent,
-                                  pending.acknowledged, pending.request_id) if pending is not None else None)
+                                  pending.acknowledged, pending.request_id, pending.submitted)
+                if pending is not None else None)
 
     @property
     def tool(self) -> str | None:
@@ -277,7 +311,15 @@ class ActionLifecycle:
             scope = await self.prepare_scope(known_identity())
         if isinstance(scope, str):
             return scope
-        prepared = await prepare(scope)
+        # Domain preparation only reads facts and builds the plan. Earlier
+        # preflight may dismiss a popup, and submit may already mutate the
+        # game. Neither belongs inside this zero-submission boundary.
+        try:
+            prepared = await prepare(scope)
+        except (OSError, LuaError, ValueError, IndexError, KeyError, TypeError) as exc:
+            return ResultText(f"Error: ACTION_PREPARATION_FAILED|{exc}", kind="action",
+                              status="not_submitted", code="ACTION_PREPARATION_FAILED",
+                              data={"action": intent.kind, "submitted": False})
         if isinstance(prepared, str):
             return prepared
         plan, code = prepared
@@ -285,7 +327,7 @@ class ActionLifecycle:
             plan.kind, plan.entity, plan.query, context=plan.context, success=plan.success,
             identity=scope.identity, turn=scope.turn, owner=scope.owner, details=dict(plan.details),
             intent=plan.intent, evidence=plan.evidence, submit_context=plan.submit_context,
-            gamecore_query=plan.gamecore_query, continuation=plan.continuation,
+            gamecore_query=plan.gamecore_query, continuation=plan.continuation, recovery=plan.recovery,
         )
         result = await self.submit(pending, scope, code, intent, timeout=timeout, interval=interval)
         result = await self._continue(pending, result, timeout=timeout, interval=interval)
@@ -298,13 +340,15 @@ class ActionLifecycle:
         for _ in range(continuation.steps):
             if self.pending is not pending or pending.details.get("scope_invalid"):
                 return result
-            if not continuation.ready(pending.observed):
+            if not pending.scope_confirmable or not continuation.ready(pending.observed):
                 return result
             try:
+                continue_submission(pending.journal_id)
                 await self.conn.execute_write(continuation.code)
             except (OSError, TimeoutError, LuaError) as exc:
-                return self.unknown(f"{continuation.label} continuation acknowledgement unavailable: {exc}")
-            result = await self.confirm(timeout=timeout, interval=interval)
+                return pending.confirmed or self._unknown_pending(
+                    pending, f"{continuation.label} continuation acknowledgement unavailable: {exc}")
+            result = await self._confirm(pending, wait=True, timeout=timeout, interval=interval)
         return result
 
     def matches(self, kind: str, entity: tuple[str, int], *, intent: tuple | None = None, **details) -> bool:
@@ -330,12 +374,27 @@ class ActionLifecycle:
         evidence = pending.evidence
         if evidence is None:
             raise RuntimeError("Action submission requires receipt evidence")
+        try:
+            if pending.recovery is not None and self.record_native_action is not None:
+                self.record_native_action(pending.recovery, pending.request_id, scope)
+            elif pending.kind == "purchase_tile" and getattr(pending.recovery, "journal_id", None) is not None:
+                raise ValueError("Missing tile purchase journal writer")
+            elif pending.recovery is None and (bind := bind_live_action.get()) is not None:
+                bind(evidence.tool, pending.request_id)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            return ResultText(f"ERR:NOT_SUBMITTED|Native readback witness could not be recorded: {exc}",
+                              kind="action", status="not_submitted", code="NOT_SUBMITTED",
+                              data={"submitted": False})
+        pending.journal_id = enter_submission()
         self.pending = pending
         try:
             execute = self.conn.execute_read if pending.submit_context == "read" else self.conn.execute_write
             lines = await execute(scope.guard(code))
         except (OSError, TimeoutError, LuaError) as exc:
-            return pending.confirmed or self.unknown(f"submission acknowledgement unavailable: {exc}")
+            return pending.confirmed or self._unknown_pending(pending, f"submission acknowledgement unavailable: {exc}")
+        retired = self._retired_result(pending)
+        if retired is not None:
+            return retired
         receipt = _submission_receipt(lines)
         acknowledged = receipt is not None and receipt.startswith("OK:") and receipt[3:].startswith(evidence.accepted)
         if acknowledged:
@@ -361,6 +420,8 @@ class ActionLifecycle:
                 refused = len(lines) == 1 and (receipt == _SCOPE_REFUSAL or receipt.startswith(evidence.refused))
             if refused:
                 if self.pending is pending:
+                    if evidence.completes_journal_request:
+                        complete_submission(pending.journal_id)
                     self.pending = None
                 return ResultText(_action_result([receipt]), kind="action", status="not_submitted", code=code,
                                   data={"action": pending.kind, "entity": list(pending.entity), "noop": noop})
@@ -409,7 +470,11 @@ class ActionLifecycle:
                 raise ValueError("world changed; read the current game before acting")
             return scope
         except (OSError, TimeoutError, LuaError, ValueError) as exc:
-            return f"Error: ACTION_SCOPE_UNAVAILABLE|{exc}; no action submitted."
+            # A compound command may already have attempted popup dismissal.
+            # The dispatcher has the evidence needed to classify the whole call.
+            return ResultText(f"Error: ACTION_SCOPE_UNAVAILABLE|{exc}; no action submitted.",
+                              kind="action", status="error", code="ACTION_SCOPE_UNAVAILABLE",
+                              data={"submitted": None})
 
     def observe_identity(self, civilization: str, seed: str) -> tuple[str, int]:
         """Only a valid native identity can invalidate a retained request."""
@@ -440,21 +505,41 @@ class ActionLifecycle:
                     pending.details["scope_invalid"] = True
         return known
 
+    def observe_scope_rows(self, rows: list[list[str]]) -> bool:
+        """Latch valid mismatches even if the response cannot confirm a request."""
+        complete = len(rows) == 1
+        for row in rows:
+            if len(row) != 5 or not self.observe_scope(*row[1:]):
+                complete = False
+        return complete
+
     def unknown(self, reason: str = "confirmation deadline reached", *, new_operation_blocked: bool = False) -> str:
         pending = self.pending
         if pending is None:
             return ResultText("CONFIRMED|No pending action", kind="action", status="confirmed")
+        return self._unknown_pending(pending, reason, new_operation_blocked=new_operation_blocked)
+
+    @staticmethod
+    def _unknown_pending(pending: _PendingAction, reason: str, *, new_operation_blocked: bool = False) -> str:
         observed = "; ".join(pending.observed) or "no confirmed observation"
         guidance = (pending.evidence.guidance if pending.evidence is not None
                     else "Run pending for the original confirmation route. Do not resubmit. ")
-        submitted = True if pending.acknowledged else None
-        return ResultText(f"ERR:OUTCOME_UNKNOWN|{self.summary}|{reason}|observed:{observed}. "
+        submitted = pending.submitted
+        summary = f"{pending.kind} {pending.entity[0]}:{pending.entity[1]} {pending.details}"
+        return ResultText(f"ERR:OUTCOME_UNKNOWN|{summary}|{reason}|observed:{observed}. "
                           f"{guidance}Explicit recovery is available if confirmation remains impossible.",
                           kind="action", status="not_submitted" if new_operation_blocked else "unknown", code="OUTCOME_UNKNOWN",
                           data={"action": pending.kind, "entity": list(pending.entity),
                                 "request_id": pending.request_id, "acknowledged": pending.acknowledged,
                                 "submitted": False if new_operation_blocked else submitted,
                                 "original_submitted": submitted})
+
+    def _retired_result(self, pending: _PendingAction) -> str | None:
+        if pending.confirmed is not None:
+            return pending.confirmed
+        if self.pending is not pending:
+            return self._unknown_pending(pending, "the original request no longer owns this readback")
+        return None
 
     async def confirm(self, *, wait: bool = True, timeout: float = 5.0, interval: float = 0.15) -> str:
         """Only observe a previously submitted action; never replay its mutation.
@@ -465,6 +550,7 @@ class ActionLifecycle:
         pending = self.pending
         if pending is None:
             return ResultText("CONFIRMED|No pending action", kind="action", status="confirmed")
+        observe_submission(pending.journal_id)
         return await self._confirm(pending, wait=wait, timeout=timeout, interval=interval)
 
     async def _confirm(self, pending: _PendingAction, *, wait: bool, timeout: float, interval: float) -> str:
@@ -472,32 +558,50 @@ class ActionLifecycle:
         try:
             async with asyncio.timeout(timeout):
                 while True:
-                    if pending.confirmed is not None:
-                        return pending.confirmed
+                    retired = self._retired_result(pending)
+                    if retired is not None:
+                        return retired
+                    pending.scope_confirmable = False
                     execute = self.conn.execute_write if pending.context == "write" else self.conn.execute_read
                     identity_probe = ""
                     if pending.identity is not None:
                         identity_probe = _scope_probe("ACTION_IDENTITY", bound_owner=pending.owner)
-                    pending.observed = await execute(identity_probe + pending.query)
+                    rows = await execute(identity_probe + pending.query)
+                    retired = self._retired_result(pending)
+                    if retired is not None:
+                        return retired
+                    pending.observed = rows
                     if pending.gamecore_query is not None:
                         # Consume readable scope history before another await
                         # or overwriting this response. This never interprets
                         # completion or retires the pending owner.
-                        self._observe_probe_scopes(pending.observed)
+                        self.observe_scope_rows(_identity_rows(pending.observed))
                         core_rows = await self.conn.execute_read(pending.gamecore_query)
+                        retired = self._retired_result(pending)
+                        if retired is not None:
+                            return retired
                         # The original InGame witness is re-read after the core
                         # getters. No partial or lost intermediate response can
                         # retire the owner or authorize another submission.
-                        pending.observed = await execute(identity_probe + pending.query)
-                        self._observe_probe_scopes(pending.observed)
+                        rows = await execute(identity_probe + pending.query)
+                        retired = self._retired_result(pending)
+                        if retired is not None:
+                            return retired
+                        pending.observed = rows
+                        self.observe_scope_rows(_identity_rows(pending.observed))
                         pending.observed += core_rows
                     confirmed = self._confirmed_action(pending)
                     if confirmed is not None:
+                        data = {"action": pending.kind, "entity": list(pending.entity),
+                                "request_id": pending.request_id, "submitted": True}
+                        if isinstance(confirmed, ResultText) and confirmed.outcome["data"].get("noop") is True:
+                            data.update(submitted=False, noop=True)
                         confirmed = ResultText(confirmed, kind="action", status="confirmed",
-                                               data={"action": pending.kind, "entity": list(pending.entity),
-                                                     "request_id": pending.request_id, "submitted": True})
+                                               data=data)
                         pending.confirmed = confirmed
                         if self.pending is pending:
+                            if pending.evidence is not None and pending.evidence.completes_journal_request:
+                                complete_submission(pending.journal_id)
                             self.last_confirmation = confirmed
                             self.pending = None
                         return confirmed
@@ -505,31 +609,25 @@ class ActionLifecycle:
                         return self.unknown()
                     await asyncio.sleep(min(interval, max(0, deadline - time.monotonic())))
         except (OSError, TimeoutError, LuaError, ValueError) as exc:
-            return pending.confirmed or self.unknown(f"confirmation unavailable: {exc}")
-
-    def _observe_probe_scopes(self, lines: list[str]) -> None:
-        for line in lines:
-            row = line.split("|")
-            if len(row) == 5 and row[0] == "ACTION_IDENTITY":
-                self.observe_scope(*row[1:])
+            return pending.confirmed or self._unknown_pending(pending, f"confirmation unavailable: {exc}")
 
     def _confirmed_action(self, pending: _PendingAction) -> str | None:
         if (pending.evidence is not None and pending.evidence.invalidates_scope is not None
                 and pending.evidence.invalidates_scope(pending.observed)):
             pending.details["scope_invalid"] = True
         scoped = pending.identity is not None
-        if scoped and pending.details.get("scope_invalid"):
-            return None
-        if pending.identity is not None:
-            rows = [line.split("|") for line in pending.observed if line.startswith("ACTION_IDENTITY|")]
-            if len(rows) != 1 or len(rows[0]) != 5:
-                return None
-            complete = self.observe_scope(*rows[0][1:])
-            if not complete or pending.details.get("scope_invalid"):
+        if scoped:
+            complete = self.observe_scope_rows(_identity_rows(pending.observed))
+            pending.scope_confirmable = complete and not pending.details.get("scope_invalid", False)
+            if not pending.scope_confirmable:
                 return None
         if pending.evidence is not None:
             return pending.evidence.confirm(pending.observed, pending.success)
         return None
+
+
+def _identity_rows(lines: list[str]) -> list[list[str]]:
+    return [line.split("|") for line in lines if line.startswith("ACTION_IDENTITY|")]
 
 
 def _action_result(lines: list[str]) -> str:

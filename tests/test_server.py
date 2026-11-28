@@ -734,15 +734,18 @@ class TestSetPolicies:
         assert text.startswith("Error: no valid assignments")
         assert gs.calls == []
 
-    def test_a_non_numeric_slot_is_mapped_to_an_error_string(self):
-        """int() raises ValueError inside _run; _logged maps it to 'Error: ...'."""
-        ctx = make_ctx()
+    def test_a_non_numeric_slot_is_mapped_to_an_error_string(self, tmp_path):
+        from civ_mcp.runtime_journal import RuntimeJournal
+
+        journal = RuntimeJournal(tmp_path)
+        ctx = make_ctx(journal=journal)
 
         async def go():
             return await server.set_policies(ctx, "abc=POLICY_AGOGE")
 
         text = run(go())
-        assert text.startswith("Error:")
+        assert text.startswith("Error:") and text.outcome["data"]["submitted"] is False
+        assert not journal.path.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -763,12 +766,7 @@ class TestQueueWcVotes:
         assert gs.last_args("queue_wc_votes") == (votes,)
 
     def test_invalid_json_returns_an_error_string(self):
-        """Malformed votes JSON comes back as "Error: ...".
-
-        json.loads runs inside the `_logged` wrapper, so a malformed payload
-        is mapped to the same "Error: ..." string every other validation
-        failure produces instead of raising to the MCP framework.
-        """
+        """Reject malformed ballots before game dispatch."""
         ctx = make_ctx()
 
         async def go():
@@ -1019,7 +1017,8 @@ def isolated_server(monkeypatch, tmp_path):
     from civ_mcp import checkpoints
     from pathlib import Path
     monkeypatch.setattr(checkpoints, "CHECKPOINT_DIR", tmp_path / "records")
-    assert checkpoints.begin_baseline_run() is None
+    monkeypatch.setitem(checkpoints._BASELINES, "test_origin", ("0" * 64, ("rome", 4242, 1)))
+    assert checkpoints.begin_baseline_run("test_origin") is None
     class SaveBoundary:
         async def execute_write(self, code, timeout=None):
             if "Network.SaveGame" in code:
@@ -1376,6 +1375,19 @@ class TestSaveTools:
         assert gs.conn.load_calls == []
         assert gs.conn.disconnect_calls == 0
 
+    @pytest.mark.parametrize("tool", ["restart_and_load", "reload_game_save"])
+    def test_recovery_and_reload_reject_original_before_leaving_game(self, tool, tmp_path):
+        from pathlib import Path
+        ctx, gs = self.prepare_menu_load()
+        name = "benchmark_turn_1"
+        filename = name + ".Civ6Save"
+        source = Path(__file__).resolve().parents[1] / "fixtures" / "saves" / filename
+        (tmp_path / filename).write_bytes(source.read_bytes())
+        result = run(getattr(server, tool)(ctx, name))
+        assert "UNREGISTERED_CHECKPOINT" in result
+        assert gs.conn.disconnect_calls == 0 and not gs.conn.state_calls
+        assert not gs.replacement_pending
+
     def test_verified_checkpoint_recovery_preserves_run_ownership(self):
         from civ_mcp import checkpoints
         ctx, gs = self.prepare_menu_load()
@@ -1561,6 +1573,98 @@ class TestLifecycleTools:
         assert events == ["kill", "launch"]
         assert len(gs.conn.load_calls) == 1
 
+    @pytest.mark.parametrize(("when", "loads"), [("startup", 0), ("metadata", 0), ("after_load", 1)])
+    def test_cold_restart_binds_original_file_even_if_replacement_has_same_world(
+            self, tmp_path, monkeypatch, when, loads):
+        from civ_mcp import checkpoints
+
+        ctx, gs = TestSaveTools().prepare_real_menu_load()
+        def replace_file_and_record():
+            (tmp_path / "MySave.Civ6Save").write_bytes(b"other checkpoint with the same identity and turn")
+            checkpoints.mark_complete("MySave")
+            assert checkpoints.record_checkpoint("MySave", ("rome", 4242), 12) is None
+
+        async def stop():
+            return game_launcher.ProcessResult(True, "stopped")
+
+        async def launch():
+            if when == "startup":
+                replace_file_and_record()
+            return game_launcher.ProcessResult(True, "launched")
+
+        execute = gs.conn.execute_in_state
+        async def native(index, code, timeout=5.0):
+            result = await execute(index, code, timeout)
+            if ((when == "metadata" and "MCP_SAVE_QUERY_STATUS" in code)
+                    or (when == "after_load" and "Network.LoadGame" in code)):
+                replace_file_and_record()
+            return result
+
+        monkeypatch.setattr(game_launcher, "stop_game", stop)
+        monkeypatch.setattr(game_launcher, "start_game", launch)
+        gs.conn.execute_in_state = native
+        result = run(server.restart_and_load(ctx, "MySave"))
+        assert "OUTCOME_UNKNOWN" in result and "changed" in result
+        assert gs.replacement_pending and len(gs.conn.load_calls) == loads
+
+    @pytest.mark.parametrize("cancel_at", ["stop", "start", "load"])
+    def test_cold_restart_cancellation_holds_replacement_and_retires_only_stopped_owner(
+            self, monkeypatch, cancel_at):
+        from civ_mcp.game_state import _PendingAction
+
+        ctx, gs = TestSaveTools().prepare_real_menu_load()
+        original = gs._actions
+        original.pending = _PendingAction("move", ("unit", 7), "probe")
+
+        async def stop():
+            assert gs.replacement_pending and original.pending is not None
+            if cancel_at == "stop":
+                raise asyncio.CancelledError
+            return game_launcher.ProcessResult(True, "stopped")
+
+        async def launch():
+            assert gs.replacement_pending and original.pending is None
+            if cancel_at == "start":
+                raise asyncio.CancelledError
+            return game_launcher.ProcessResult(True, "launched")
+
+        execute = gs.conn.execute_in_state
+        async def native(index, code, timeout=5.0):
+            result = await execute(index, code, timeout)
+            if "Network.LoadGame" in code:
+                assert cancel_at == "load"
+                raise asyncio.CancelledError
+            return result
+
+        monkeypatch.setattr(game_launcher, "stop_game", stop)
+        monkeypatch.setattr(game_launcher, "start_game", launch)
+        gs.conn.execute_in_state = native
+        with pytest.raises(asyncio.CancelledError):
+            run(server.restart_and_load(ctx, "MySave"))
+        assert gs.replacement_pending
+        assert (original.pending is not None) is (cancel_at == "stop")
+        assert run(server.set_research(ctx, "TECH_MINING")).startswith("ERR:OUTCOME_UNKNOWN")
+        assert len(gs.conn.load_calls) == (1 if cancel_at == "load" else 0)
+
+    def test_held_replacement_does_not_poll_old_congress_from_gameplay(self, monkeypatch):
+        from civ_mcp.congress import CongressRequest
+
+        ctx, gs = TestSaveTools().prepare_real_menu_load()
+        request = CongressRequest("votes", "old", "[]", ("0", "CIVILIZATION_ROME", "4242"), 12, "STAGE1")
+        gs._congress_progress.request = request
+        gs._pending_load = True
+        reads = []
+
+        async def old_congress():
+            reads.append(1)
+            return None
+
+        monkeypatch.setattr(gs, "congress_gate", old_congress)
+        assert run(server.set_research(ctx, "TECH_MINING")).startswith("ERR:OUTCOME_UNKNOWN")
+        assert run(gs.save_game("other")).startswith("ERR:OUTCOME_UNKNOWN")
+        assert gs._congress_progress.request is request
+        assert reads == []
+
     def test_failed_launch_does_not_load(self, monkeypatch):
         ctx, gs = TestSaveTools().prepare_real_menu_load()
 
@@ -1604,6 +1708,7 @@ class TestMcpProtocol:
         from civ_mcp.logger import GameLogger
 
         conn = FakeConn()
+        conn.is_connected = True
 
         async def read(query, timeout=None):
             conn.read_queries.append(query)
@@ -1628,7 +1733,9 @@ class TestMcpProtocol:
                     assert initialization.serverInfo.name == "Civilization VI"
                     tools = (await session.list_tools()).tools
                     names = {tool.name for tool in tools}
-                    assert len(names) == 98
+                    assert len(names) == 101 and "restart_run" in names
+                    ack_schema = next(tool.inputSchema for tool in tools if tool.name == "ack_runtime_result")
+                    assert ack_schema["required"] == ["receipt_id"]
                     assert {"search_research", "get_public_report", "get_unit_formations", "set_unit_formation", "get_combat_preview"} <= names
                     assert {"get_artifact_choices", "choose_artifact"} <= names
                     artifact_choices = next(tool for tool in tools if tool.name == "get_artifact_choices")
@@ -1656,6 +1763,8 @@ class TestMcpProtocol:
                     assert negotiation["properties"]["mode"]["default"] == "inspect"
                     unavailable = await session.call_tool("negotiate_incoming_trade", {"other_player_id": 1, "expected_fingerprint": "unverified"})
                     assert not unavailable.isError and "unknown" in unavailable.content[0].text.lower()
+                    assert unavailable.content[0].text.startswith("ERR:NOT_SUBMITTED")
+                    await session.call_tool("ack_runtime_result", {"receipt_id": unavailable.structuredContent["runtime_receipt"]})
                     assert "get_turn_status" in names
                     status_tool = next(tool for tool in tools if tool.name == "get_turn_status")
                     assert status_tool.annotations.readOnlyHint is True
@@ -1666,11 +1775,18 @@ class TestMcpProtocol:
                     assert save_schema["required"] == ["save_name"]
                     rejected = await session.call_tool("save_game", {"save_name": "a/b"})
                     assert rejected.content[0].text.startswith("Error:")
+                    if "runtime_receipt" in (rejected.structuredContent or {}):
+                        await session.call_tool("ack_runtime_result", {"receipt_id": rejected.structuredContent["runtime_receipt"]})
                     schema = next(tool.inputSchema for tool in tools if tool.name == "end_turn")
                     assert schema.get("properties", {}) == {}
                     result = await session.call_tool("run_lua", {"code": "print(42)"})
                     assert not result.isError
                     assert result.content[0].text == "42"
+                    receipt_id = result.structuredContent["runtime_receipt"]
+                    delivery = json.loads((await session.call_tool("get_runtime_status", {})).content[0].text)
+                    assert delivery["crash_recovery"]["receipt"]["journal_id"] == receipt_id
+                    ack = await session.call_tool("ack_runtime_result", {"receipt_id": receipt_id})
+                    assert ack.structuredContent["outcome"]["data"]["acknowledged"] == receipt_id
                     invalid = await session.call_tool("unit_action", {"unit_id": 7, "action": "dance"})
                     assert "Error: Unknown action" in invalid.content[0].text
                 tasks.cancel_scope.cancel()

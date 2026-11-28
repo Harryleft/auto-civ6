@@ -20,6 +20,7 @@ CASES = [
     ('game launch --dry-run', 'launch_game', {}),
     ('game stop --dry-run', 'kill_game', {}),
     ('game recover checkpoint --dry-run', 'restart_and_load', {'save_name':'checkpoint'}),
+    ('game restart-run benchmark_turn_1 --dry-run', 'restart_run', {'baseline':'benchmark_turn_1', 'abandon_current_run':True}),
     ('save load-index 2 --dry-run', 'load_save', {'save_index':2}),
     ('save menu-load checkpoint --dry-run', 'load_save_from_menu', {'save_name':'checkpoint'}),
     ('map settle 42', 'get_settle_advisor', {'unit_id':42}),
@@ -64,7 +65,7 @@ def test_new_named_commands_match_actual_public_contract(line, tool, arguments):
 
 
 def test_every_base_mcp_tool_has_a_named_cli_entry():
-    mapped=set()
+    mapped={"ack_runtime_result", "probe_runtime_action"}  # The two named pending subcommands.
     for group in GROUPS:
         for action in domain_parser(group)._actions:
             if isinstance(action,argparse._SubParsersAction):

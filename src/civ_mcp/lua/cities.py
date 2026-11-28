@@ -284,7 +284,7 @@ local q = {{token="{witness_token}", owner=me, cityId=pCity:GetID(),
 __civmcpCityAttack = q
 q.handler = function(cityOwnerID, cityID, districtOwnerID, districtID, commandType, iData1)
     pcall(function()
-        if __civmcpCityAttack ~= q or q.closed or q.started then return end
+        if __civmcpCityAttack ~= q or q.entered ~= true or q.closed or q.started then return end
         if cityOwnerID ~= q.owner or cityID ~= q.cityId
             or districtOwnerID ~= q.districtOwner or districtID ~= q.districtId
             or commandType ~= q.command then return end
@@ -361,7 +361,9 @@ if not canAttack then
     {_bail("ERR:CANNOT_ATTACK|City cannot attack this target (unknown reason)")}
 end
 {witness}
-CityManager.RequestCommand(pCity, CityCommandTypes.RANGE_ATTACK, params)
+{"q.entered = true" if witness_token is not None else ""}
+{"q.returned = " if witness_token is not None else ""}CityManager.RequestCommand(pCity, CityCommandTypes.RANGE_ATTACK, params){" ~= false" if witness_token is not None else ""}
+{('if not q.returned then ' + _bail("ERR:OUTCOME_UNKNOWN|Native city attack returned false after entry.") + ' end') if witness_token else ""}
 print("OK:CITY_RANGE_ATTACK|" .. Locale.Lookup(pCity:GetName()) .. " -> " .. eName .. "@{target_x},{target_y}|pre_hp:" .. eHP .. "/" .. enemy:GetMaxDamage() .. targetTag)
 print("{SENTINEL}")
 """

@@ -15,11 +15,22 @@ from civ_mcp.narrate import narrate_test_trade
 from civ_mcp.connection import LuaError
 from civ_mcp.lua import trade as native
 from civ_mcp.results import ResultText
+from civ_mcp.submission import complete_submission, continue_submission, enter_submission, observe_submission
 
 # A native selection click can emit its follow-up statement a moment later,
 # so confirmation polls briefly instead of judging on the first frame.
 RESPONSE_CONFIRM_SECONDS = 2.0
 RESPONSE_POLL_SECONDS = 0.15
+
+
+def _single_status(rows: list[str], *prefixes: str) -> str | None:
+    statuses = [row for row in rows if row.startswith(prefixes)]
+    return statuses[0] if len(statuses) == 1 else None
+
+
+def diplomacy_refusal(reason: str, *, code: str = "NOT_SUBMITTED", next_command: str = "trade pending") -> ResultText:
+    return ResultText(f"ERR:{code}|{reason}", kind="action", status="not_submitted", code=code,
+                      data={"submitted": False, "next_command": next_command})
 
 
 class DiplomacyProgress:
@@ -30,6 +41,7 @@ class DiplomacyProgress:
         self.observer_scope: str | None = None
         self.trade = None
         self.incoming = None
+        self.response_journal_id: int | None = None
         self.response: tuple[str, int, int, int] | None = None
 
     @property
@@ -159,21 +171,25 @@ class DiplomacyProgress:
                 return self.trade_summary()
             return await self.confirm_incoming(gs)
         if self.trade is not None or self.response is not None or gs.save_pending or gs.replacement_pending or gs.pending_action_summary or gs._diplomacy_cleanup.pending:
-            return "ERR:NOT_SUBMITTED|Another action, save, replacement or diplomacy attempt is pending."
+            return diplomacy_refusal("Another action, save, replacement or diplomacy attempt is pending.")
         if mode not in ("inspect", "equalize") or not isinstance(fingerprint, str) or not fingerprint:
-            return "ERR:NOT_SUBMITTED|A current fingerprint and inspect/equalize mode are required."
+            return diplomacy_refusal("A current fingerprint and inspect/equalize mode are required.")
         if any(type(value) is not int or value < 1 or value > 2147483647 for value in edits.values()):
-            return "ERR:NOT_SUBMITTED|Gold amounts must be positive integers."
-        context = await gs.get_pending_deals()
+            return diplomacy_refusal("Gold amounts must be positive integers.")
+        try:
+            context = await gs.get_pending_deals()
+        except (OSError, LuaError):
+            return diplomacy_refusal("Current incoming negotiation is unknown; no evaluation sent.")
         if context.status != "INCOMING" or len(context.sessions) != 1 or context.sessions[0].other_player_id != target:
-            return "ERR:NOT_SUBMITTED|No verified current incoming negotiation for this target."
+            return diplomacy_refusal("No verified current incoming negotiation for this target.")
         sid = context.sessions[0].session_id
         quote = await self.incoming_quote(gs.conn, sid, target)
         if quote is None or quote["fingerprint"] != fingerprint:
-            return "ERR:NOT_SUBMITTED|Quote changed or is unknown; read current incoming terms again."
+            return diplomacy_refusal("Quote changed or is unknown; read current incoming terms again.")
         if not gs.allows_incoming_trade_world(quote["scope"]):
-            return "ERR:NOT_SUBMITTED|Pending end-turn world is changed or unbound; no incoming evaluation submitted."
+            return diplomacy_refusal("Pending end-turn world is changed or unbound; no incoming evaluation submitted.")
         attempt = IncomingAttempt(uuid.uuid4().hex, target, sid, quote["scope"], mode.upper())
+        attempt.journal_id = enter_submission()
         self.incoming = attempt
         try:
             armed = await _named(gs.conn, "DiplomacyActionView", native.build_incoming_arm(self.nonce, attempt.token, target, sid, attempt.action))
@@ -181,22 +197,27 @@ class DiplomacyProgress:
                 return self.trade_summary()
             arm_status = [row for row in armed if row.startswith("INCOMING|")]
             if arm_status == ["INCOMING|NOT_ARMED"]:
+                complete_submission(attempt.journal_id)
                 self.incoming = None
-                return "ERR:NOT_SUBMITTED|Native session could not be armed."
+                return diplomacy_refusal("Native session could not be armed.")
             if arm_status != ["INCOMING|ARMED"]:
                 return self.trade_summary()
             if not gs.allows_incoming_trade_world(attempt.scope):
                 return self.trade_summary()
+            continue_submission(attempt.journal_id)
             rows = await _named(gs.conn, "DiplomacyDealView", native.build_incoming_send(attempt.scope, target, sid, attempt.token, quote["original"], quote["current"], quote["phase"], edits, attempt.action))
             if not self._incoming_world_allowed(gs, rows):
                 return self.trade_summary()
-            if any(row.startswith("INCOMING|NOT_SUBMITTED|") for row in rows) or "INCOMING|NOT_READY" in rows:
+            status = _single_status(rows, "INCOMING|", "INCOMING_FINAL|")
+            if status is not None and (status.startswith("INCOMING|NOT_SUBMITTED|") or status == "INCOMING|NOT_READY"):
+                continue_submission(attempt.journal_id)
                 finished = await _named(gs.conn, "DiplomacyActionView", native.build_incoming_finish(self.nonce, attempt.token, zero=True))
                 if not self._incoming_world_allowed(gs, finished):
                     return self.trade_summary()
-                if "INCOMING_FINISH|CONFIRMED" in finished:
+                if _single_status(finished, "INCOMING_FINISH|") == "INCOMING_FINISH|CONFIRMED":
+                    complete_submission(attempt.journal_id)
                     self.incoming = None
-                    return "ERR:NOT_SUBMITTED|Native guard rejected the unchanged quote/amount; no evaluation sent. " + " ".join(rows)
+                    return diplomacy_refusal("Native guard rejected the unchanged quote/amount; no evaluation sent. " + " ".join(rows))
         except (OSError, TimeoutError, LuaError):
             return self.trade_summary()
         return await self.confirm_incoming(gs)
@@ -205,6 +226,7 @@ class DiplomacyProgress:
         attempt = self.incoming
         if attempt is None or self.scope_invalid or not gs.allows_incoming_trade_world(attempt.scope):
             return self.trade_summary()
+        observe_submission(attempt.journal_id)
         if attempt.action in ("ACCEPTED", "REJECTED"):
             return await self.confirm_incoming_final(gs)
         try:
@@ -213,16 +235,19 @@ class DiplomacyProgress:
                     receipt = await _named(gs.conn, "DiplomacyDealView", native.build_incoming_receipt(attempt.scope, attempt.target, attempt.sid, attempt.token))
                     if not self._incoming_world_allowed(gs, receipt):
                         return self.trade_summary()
-                    if "INCOMING_RECEIPT|ZERO" in receipt:
+                    status = _single_status(receipt, "INCOMING_RECEIPT|")
+                    if status == "INCOMING_RECEIPT|ZERO":
                         # The DealView retained proof that editing was rolled
                         # back before SendWorkingDeal, even if its reply was lost.
+                        continue_submission(attempt.journal_id)
                         finished = await _named(gs.conn, "DiplomacyActionView", native.build_incoming_finish(self.nonce, attempt.token, zero=True))
-                        if not self._incoming_world_allowed(gs, finished) or "INCOMING_FINISH|CONFIRMED" not in finished:
+                        if not self._incoming_world_allowed(gs, finished) or _single_status(finished, "INCOMING_FINISH|") != "INCOMING_FINISH|CONFIRMED":
                             return self.trade_summary()
+                        complete_submission(attempt.journal_id)
                         self.incoming = None
                         return "ERR:NOT_SUBMITTED|Native edit was rejected and the original draft restored; no evaluation sent."
                     proposals = [row.split("|", 1)[1] for row in receipt if row.startswith("INCOMING_PROPOSAL|")]
-                    if "INCOMING_RECEIPT|SENT" not in receipt or len(proposals) != 1:
+                    if status != "INCOMING_RECEIPT|SENT" or len(proposals) != 1:
                         return self.trade_summary()
                     rows = await _named(gs.conn, "DiplomacyActionView", native.build_trade_response(self.nonce, attempt.token, incoming=True))
                     if not self._incoming_world_allowed(gs, rows):
@@ -250,9 +275,11 @@ class DiplomacyProgress:
                         outcome = "WILLING"
                     else:
                         return self.trade_summary()
+                    continue_submission(attempt.journal_id)
                     finished = await _named(gs.conn, "DiplomacyActionView", native.build_incoming_finish(self.nonce, attempt.token))
-                    if not self._incoming_world_allowed(gs, finished) or "INCOMING_FINISH|CONFIRMED" not in finished:
+                    if not self._incoming_world_allowed(gs, finished) or _single_status(finished, "INCOMING_FINISH|") != "INCOMING_FINISH|CONFIRMED":
                         return self.trade_summary()
+                    complete_submission(attempt.journal_id)
                     self.incoming = None
                     parsed = lq.parse_test_trade_response(rows)
                     parsed.rejected = outcome == "REJECTED"
@@ -282,18 +309,24 @@ class DiplomacyProgress:
             return result
         choices, seq = await self.choices(conn, sid, target)
         if choices is None or seq is None:
-            return "ERR:OUTCOME_UNKNOWN|Current native diplomacy choices UNKNOWN; no response submitted."
+            return diplomacy_refusal("Current native diplomacy choices UNKNOWN; no response submitted.",
+                                     next_command="diplomacy pending")
         keys = [choice.key for choice in choices]
         key = "CHOICE_" + response.upper()
         if key not in keys:
-            return f"ERR:NOT_AVAILABLE|{key} is not a current native choice; no response submitted. Choices: {', '.join(keys)}"
+            return diplomacy_refusal(f"{key} is not a current native choice; no response submitted. Choices: {', '.join(keys)}",
+                                     code="NOT_AVAILABLE", next_command="diplomacy pending")
         token = uuid.uuid4().hex
+        source = native.build_native_response(self.nonce, token, sid, target, seq, key)
+        self.response_journal_id = enter_submission()
         self.response = (token, sid, target, seq)
         try:
-            rows = await conn.execute_in_named_state("DiplomacyActionView", native.build_native_response(self.nonce, token, sid, target, seq, key))
-            if any(row.startswith("DIPLO_RESPONSE|NOT_SUBMITTED|") for row in rows):
+            rows = await conn.execute_in_named_state("DiplomacyActionView", source)
+            if rows in (["DIPLO_RESPONSE|NOT_SUBMITTED|STATEMENT_CHANGED"], ["DIPLO_RESPONSE|NOT_SUBMITTED|NOT_AVAILABLE"]):
+                complete_submission(self.response_journal_id)
                 self.response = None
-                return "ERR:NOT_AVAILABLE|Native statement changed; no response submitted."
+                return diplomacy_refusal("Native statement changed; no response submitted.",
+                                         code="NOT_AVAILABLE", next_command="diplomacy pending")
         except (OSError, TimeoutError, LuaError):
             return "ERR:OUTCOME_UNKNOWN|Diplomacy response outcome unknown; repeat only confirms it."
         return await self.confirm_response(conn)
@@ -301,6 +334,7 @@ class DiplomacyProgress:
     async def confirm_response(self, conn) -> str:
         if self.scope_invalid:
             return "ERR:OUTCOME_UNKNOWN|Diplomacy belongs to a changed world; explicit recovery required."
+        observe_submission(self.response_journal_id)
         token, sid, target, seq = self.response
         deadline = time.monotonic() + RESPONSE_CONFIRM_SECONDS
         while True:
@@ -308,6 +342,7 @@ class DiplomacyProgress:
                 rows = await conn.execute_in_named_state(
                     "DiplomacyActionView", native.build_response_query(self.nonce, token, sid, target, seq))
                 if rows == ["DIPLO_RESPONSE|CLOSED"]:
+                    complete_submission(self.response_journal_id)
                     self.response = None
                     result = "OK:RESPONDED|SESSION_CLOSED"
                     if self.trade is not None:
@@ -319,6 +354,7 @@ class DiplomacyProgress:
                                    "Native trade cleanup is still pending and gameplay remains blocked.")
                     return result
                 if rows == ["DIPLO_RESPONSE|CONTINUES"]:
+                    complete_submission(self.response_journal_id)
                     self.response = None
                     return "OK:RESPONDED|SESSION_CONTINUES; inspect current native choices."
             except (OSError, TimeoutError, LuaError):
@@ -385,18 +421,20 @@ class DiplomacyProgress:
             return "No new trade submitted; confirming previous native cleanup.\n" + cleanup.message
         if self.trade is None:
             if gs.turn_pending or gs.save_pending or gs.replacement_pending or gs.pending_action_summary:
-                return "ERR:OUTCOME_UNKNOWN|An action/save/load/end-turn is pending; no trade submitted."
+                return diplomacy_refusal("An action/save/load/end-turn is pending; no trade submitted.", next_command="pending")
             if not await self.ensure_observer(gs.conn):
-                return "ERR:OUTCOME_UNKNOWN|Native statement observer unavailable; no trade submitted."
+                return diplomacy_refusal("Native statement observer unavailable; no trade submitted.")
             attempt = TradeAttempt(uuid.uuid4().hex, target, preview, [dict(row) for row in offer], [dict(row) for row in request])
+            attempt.journal_id = enter_submission()
             self.trade = attempt
             try:
                 # EQUALIZE previews also require an AI response. Human seats
                 # cannot answer that evaluation; reject before opening a session.
                 rows = await _named(gs.conn, "DiplomacyActionView", native.build_trade_open(self.nonce, attempt.token, target, ai_only=True))
-                if any(row.startswith("TRADE|NOT_SUBMITTED|") for row in rows):
+                if len(rows) == 1 and rows[0].startswith("TRADE|NOT_SUBMITTED|"):
+                    complete_submission(attempt.journal_id)
                     self.trade = None
-                    return "ERR:NOT_SUBMITTED|" + " ".join(rows)
+                    return diplomacy_refusal(" ".join(rows))
             except (OSError, TimeoutError, LuaError):
                 return self.trade_summary()
         return await self.resume_trade(gs)
@@ -407,6 +445,7 @@ class DiplomacyProgress:
         attempt = self.trade
         if attempt is None:
             return "No trade attempt pending."
+        observe_submission(attempt.journal_id)
         try:
             async with asyncio.timeout(TRADE_CONFIRM_SECONDS):
                 deadline = time.monotonic() + TRADE_CONFIRM_SECONDS
@@ -414,7 +453,7 @@ class DiplomacyProgress:
                     if attempt.phase == "OPEN_ENTERED":
                         rows = await _named(gs.conn, "DiplomacyActionView", native.build_trade_session(self.nonce, attempt.token))
                         bound = [row for row in rows if row.startswith("TRADE_SESSION|BOUND|")]
-                        if not bound:
+                        if len(bound) != 1 or len(rows) != 1:
                             await asyncio.sleep(TRADE_POLL_SECONDS)
                             continue
                         attempt.sid = int(bound[0].split("|")[2])
@@ -423,18 +462,22 @@ class DiplomacyProgress:
                             await asyncio.sleep(TRADE_POLL_SECONDS)
                             continue
                         action = "EQUALIZE" if attempt.preview else "INSPECT"
+                        continue_submission(attempt.journal_id)
                         armed = await _named(gs.conn, "DiplomacyActionView", native.build_trade_arm_action(self.nonce, attempt.token, action))
                         if armed != ["TRADE|ARMED"]:
                             return self.trade_summary()
                         attempt.phase = "TERMS_ENTERED"
+                        continue_submission(attempt.journal_id)
                         rows = await _named(gs.conn, "DiplomacyDealView", native.build_trade_send(self.observer_scope, attempt.target, attempt.sid, attempt.token, attempt.offer, attempt.request, action))
-                        if any(row.startswith("TRADE|NOT_SUBMITTED|") or row == "TRADE_DEAL|NOT_READY" for row in rows):
+                        if len(rows) == 1 and (rows[0].startswith("TRADE|NOT_SUBMITTED|") or rows[0] == "TRADE_DEAL|NOT_READY"):
                             attempt.phase = "OPEN_ENTERED"  # Native final guard proved zero term submission.
                             return self.trade_summary()
                     if attempt.phase == "TERMS_ENTERED":
                         rows = await _named(gs.conn, "DiplomacyDealView", native.build_trade_deal_receipt(self.observer_scope, attempt.token))
                         originals = [row.split("|", 1)[1] for row in rows if row.startswith("TRADE_ORIGINAL|")]
                         failures = [row.split("|", 2)[2] for row in rows if row.startswith("TRADE_PREPARE|NOT_SUBMITTED|")]
+                        if len(originals) > 1 or len(failures) > 1 or "TRADE_RECEIPT|UNKNOWN" in rows:
+                            return self.trade_summary()
                         if failures:
                             attempt.result = "ERR:NOT_SUBMITTED|" + failures[0] + "; no proposal or equalize was sent."
                             attempt.phase = "PREPARE_EXIT_READY"
@@ -487,17 +530,20 @@ class DiplomacyProgress:
                             attempt.phase = "ACCEPT_READY"
                     if attempt.phase in ("ACCEPT_READY", "ACCEPT_ENTERED"):
                         if attempt.phase == "ACCEPT_READY":
+                            continue_submission(attempt.journal_id)
                             armed = await _named(gs.conn, "DiplomacyActionView", native.build_trade_arm_action(self.nonce, attempt.token, "ACCEPTED"))
                             if armed != ["TRADE|ARMED"]:
                                 return self.trade_summary()
                             attempt.phase = "ACCEPT_ENTERED"
+                            continue_submission(attempt.journal_id)
                             rows = await _named(gs.conn, "DiplomacyDealView", native.build_trade_accept(self.observer_scope, attempt.target, attempt.sid, attempt.token, attempt.counter))
-                            if any(row.startswith("TRADE_ACCEPT|NOT_SUBMITTED|") or row == "TRADE_DEAL|NOT_READY" for row in rows):
+                            if len(rows) == 1 and (rows[0].startswith("TRADE_ACCEPT|NOT_SUBMITTED|") or rows[0] == "TRADE_DEAL|NOT_READY"):
                                 attempt.phase = "ACCEPT_NOT_SUBMITTED"
                         if attempt.phase != "ACCEPT_NOT_SUBMITTED":
                             attempt.phase = "ACCEPT_WAIT"  # Even a lost callback reply only observes its statement.
                             continue
                     if attempt.phase == "ACCEPT_NOT_SUBMITTED":
+                        continue_submission(attempt.journal_id)
                         rows = await _named(gs.conn, "DiplomacyActionView", native.build_trade_restore_evaluation(self.nonce, attempt.token))
                         if rows != ["TRADE|EVALUATION_RESTORED"]:
                             return self.trade_summary()
@@ -511,8 +557,9 @@ class DiplomacyProgress:
                                 return self.trade_summary()
                         attempt.phase = "EXIT_ENTERED"
                         builder = native.build_trade_abort_prepare if exit_phase == "PREPARE_EXIT_READY" else native.build_trade_close_preview
+                        continue_submission(attempt.journal_id)
                         rows = await _named(gs.conn, "DiplomacyDealView", builder(self.observer_scope, attempt.target, attempt.sid, attempt.token))
-                        if "TRADE_DEAL|NOT_READY" in rows or "TRADE_EXIT|NOT_SUBMITTED" in rows:
+                        if rows in (["TRADE_DEAL|NOT_READY"], ["TRADE_EXIT|NOT_SUBMITTED"]):
                             attempt.phase = exit_phase
                             return self.trade_summary()
                     if attempt.phase in ("EXIT_ENTERED", "DIALOGUE", "COUNTER"):
@@ -528,13 +575,15 @@ class DiplomacyProgress:
                             continue
                         attempt.phase = "CLEANUP"
                     if attempt.phase == "CLEANUP":
-                        cleanup = await gs._diplomacy_cleanup.close(gs.conn)
+                        cleanup = await gs._diplomacy_cleanup.close(gs.conn, journal_id=attempt.journal_id)
                         if cleanup.status != "confirmed":
                             return (attempt.result or "") + "\n" + cleanup.message
+                        continue_submission(attempt.journal_id)
                         rows = await _named(gs.conn, "DiplomacyActionView", native.build_trade_finish(self.nonce, attempt.token))
                         if rows != ["TRADE_FINISH|CONFIRMED"]:
                             return self.trade_summary()
                         result = (attempt.result or "Native trade session closed.") + "\n" + cleanup.message
+                        complete_submission(attempt.journal_id)
                         self.trade = None
                         return result
         except (OSError, TimeoutError, LuaError, ValueError, IndexError):
@@ -556,10 +605,13 @@ class DiplomacyProgress:
                 return await self.confirm_incoming_final(gs)
             return self.trade_summary()
         if self.scope_invalid or self.trade is not None or self.response is not None or gs.save_pending or gs.replacement_pending or gs.pending_action_summary or gs._diplomacy_cleanup.pending:
-            return "ERR:NOT_SUBMITTED|Another action or diplomacy attempt is pending."
-        context = await gs.get_pending_deals()
+            return diplomacy_refusal("Another action or diplomacy attempt is pending.", next_command="pending")
+        try:
+            context = await gs.get_pending_deals()
+        except (OSError, LuaError) as exc:
+            return diplomacy_refusal(f"Current incoming negotiation could not be read: {exc}; no response submitted.")
         if context.status != "INCOMING" or len(context.sessions) != 1 or context.sessions[0].other_player_id != target:
-            return f"ERR:NOT_SUBMITTED|{context.status}: {context.reason}; no verified incoming negotiation for this target."
+            return diplomacy_refusal(f"{context.status}: {context.reason}; no verified incoming negotiation for this target.")
         sid = context.sessions[0].session_id
         quote = await self.incoming_quote(gs.conn, sid, target, final=True)
         if quote is None or not gs.allows_incoming_trade_world(quote["scope"]):
@@ -574,6 +626,7 @@ class DiplomacyProgress:
             uuid.uuid4().hex, target, sid, quote["scope"], action, demand=quote["demand"],
             original=quote["original"], current=quote["current"], expected_fingerprint=expected_fingerprint,
         )
+        attempt.journal_id = enter_submission()
         self.incoming = attempt
         try:
             rows = await _named(gs.conn, "DiplomacyActionView", native.build_incoming_arm(self.nonce, attempt.token, target, sid, action))
@@ -581,16 +634,21 @@ class DiplomacyProgress:
                 return self.trade_summary()
             statuses = [row for row in rows if row.startswith("INCOMING|")]
             if statuses == ["INCOMING|NOT_ARMED"]:
+                complete_submission(attempt.journal_id)
                 self.incoming = None
-                return "ERR:NOT_SUBMITTED|Original incoming session could not be armed."
+                return diplomacy_refusal("Original incoming session could not be armed.")
             if statuses != ["INCOMING|ARMED"]:
                 return self.trade_summary()
+            continue_submission(attempt.journal_id)
             rows = await _named(gs.conn, "DiplomacyDealView", native.build_incoming_final_send(attempt.scope, target, sid, attempt.token, quote["original"], quote["current"], accept, demand=attempt.demand))
             if not self._incoming_world_allowed(gs, rows):
                 return self.trade_summary()
-            if any(row.startswith("INCOMING|NOT_SUBMITTED|") for row in rows) or "INCOMING|NOT_READY" in rows:
+            status = _single_status(rows, "INCOMING|", "INCOMING_FINAL|")
+            if status is not None and (status.startswith("INCOMING|NOT_SUBMITTED|") or status == "INCOMING|NOT_READY"):
+                continue_submission(attempt.journal_id)
                 finished = await _named(gs.conn, "DiplomacyActionView", native.build_incoming_finish(self.nonce, attempt.token, zero=True))
-                if self._incoming_world_allowed(gs, finished) and "INCOMING_FINISH|CONFIRMED" in finished:
+                if self._incoming_world_allowed(gs, finished) and _single_status(finished, "INCOMING_FINISH|") == "INCOMING_FINISH|CONFIRMED":
+                    complete_submission(attempt.journal_id)
                     self.incoming = None
                     return _trade_response_refusal("TRADE_QUOTE_CHANGED", "The incoming quote changed before response.")
         except (OSError, TimeoutError, LuaError):
@@ -601,16 +659,19 @@ class DiplomacyProgress:
         attempt = self.incoming
         if attempt is None or self.scope_invalid or not gs.allows_incoming_trade_world(attempt.scope):
             return self.trade_summary()
+        observe_submission(attempt.journal_id)
         try:
             async with asyncio.timeout(TRADE_CONFIRM_SECONDS):
                 while True:
                     receipt = await _named(gs.conn, "DiplomacyDealView", native.build_incoming_final_receipt(attempt.scope, attempt.target, attempt.sid, attempt.token, attempt.action, original=attempt.original, current=attempt.current, demand=attempt.demand))
-                    if not self._incoming_world_allowed(gs, receipt) or "INCOMING_FINAL_RECEIPT|ENTERED" not in receipt:
+                    if (not self._incoming_world_allowed(gs, receipt)
+                            or _single_status(receipt, "INCOMING_FINAL_RECEIPT|") != "INCOMING_FINAL_RECEIPT|ENTERED"):
                         return self.trade_summary()
                     rows = await _named(gs.conn, "DiplomacyActionView", native.build_incoming_final_confirmation(self.nonce, attempt.token, attempt.action, demand=attempt.demand))
                     if not self._incoming_world_allowed(gs, rows):
                         return self.trade_summary()
-                    if "INCOMING_FINAL|CONFIRMED" in rows:
+                    if _single_status(rows, "INCOMING_FINAL|") == "INCOMING_FINAL|CONFIRMED":
+                        complete_submission(attempt.journal_id)
                         self.incoming = None
                         return ResultText(
                             f"DEAL_{attempt.action}|Native final response confirmed for player {attempt.target}.",
@@ -664,10 +725,8 @@ def _terms_fingerprint(terms) -> str:
 
 
 def _trade_response_refusal(code: str, reason: str) -> ResultText:
-    return ResultText(
-        f"ERR:{code}|{reason} No response was submitted. Run trade pending to review the current terms.",
-        kind="action", status="not_submitted", code=code, data={"submitted": False, "next_command": "trade pending"},
-    )
+    return diplomacy_refusal(f"{reason} No response was submitted. Run trade pending to review the current terms.",
+                             code=code)
 
 
 
@@ -682,6 +741,7 @@ class IncomingAttempt:
     original: str | None = None
     current: str | None = None
     expected_fingerprint: str | None = None
+    journal_id: int | None = None
 
 
 @dataclass
@@ -696,6 +756,7 @@ class TradeAttempt:
     original: str | None = None
     counter: str | None = None
     result: str | None = None
+    journal_id: int | None = None
 
 
 TRADE_CONFIRM_SECONDS = 5.0

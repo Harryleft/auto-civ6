@@ -18,7 +18,7 @@ async def verify_session(debug, *, expected_turn=None, expected_civilization=Non
               "status": "BLOCKED", "scope": "live_readonly", "errors": []}
     try:
         runtime = await debug.runtime()
-        if runtime["has_pending"] or runtime.get("shared_pending") or debug.transport_unknown:
+        if runtime["has_pending"] or runtime.get("shared_pending") or runtime.get("crash_recovery") or debug.transport_unknown:
             raise CommandError("VERIFY_PENDING", "State verification requires no unresolved requests in this MCP session",
                 hint="Use pending and the original confirmation tool; verification will not confirm or clear the request.")
         from civ_mcp.results import result_error

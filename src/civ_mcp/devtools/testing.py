@@ -11,7 +11,8 @@ from civ_mcp.devtools.evidence import CommandError, Evidence
 
 
 DOMAINS = {
-    "runtime": ("test_runtime_lint.py", "test_runtime_invariants.py", "test_p1_recovery.py", "test_anomaly_regressions.py"),
+    "runtime": ("test_runtime_lint.py", "test_runtime_invariants.py", "test_p1_recovery.py", "test_anomaly_regressions.py",
+                "test_runtime_crash_recovery.py", "test_native_action_recovery.py", "test_crash_gameplay_effects.py"),
     "debug": ("test_debug_cli.py", "test_short_help.py", "test_session_commands.py", "test_frequent_commands.py", "test_cli_only.py", "test_server.py", "test_read_timeout.py", "test_return_to_main_menu.py", "test_decision_context.py", "test_city_yields.py"),
     "knowledge": ("test_knowledge_mcp.py", "test_knowledge_stdio.py", "test_knowledge_brief.py"),
     "actions": ("test_action_confirmation.py", "test_pending_dispatch.py", "test_item_purchase_confirmation.py", "test_purchase_quotes.py"),

@@ -228,7 +228,8 @@ def test_overwrite_fault_across_process_restart_and_recovery_cli(
     async def in_menu(conn):
         return True
 
-    async def load_from_menu(conn, name):
+    async def load_from_menu(conn, name, *, verify_target):
+        assert verify_target()
         load_attempts.append(name)
         return game_lifecycle.NativeTransition("submitted", "fixture menu submitted")
 

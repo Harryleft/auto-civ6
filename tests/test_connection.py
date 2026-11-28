@@ -16,7 +16,7 @@ import pytest
 
 from civ_mcp import tuner_client
 from civ_mcp.connection import GameConnection, LuaError, _parse_output
-from fake_tuner import frame, make_connection, run
+from fake_tuner import FakeWriter, frame, make_connection, make_reader, run
 
 TAG = tuner_client.TAG_COMMAND
 
@@ -64,6 +64,26 @@ class TestStateDiscovery:
 
         conn, _ = run(go())
         assert conn.ingame_index == 0
+
+    def test_conflicting_numeric_context_cannot_dispatch_a_game_block(self, monkeypatch):
+        async def go():
+            writer = FakeWriter()
+
+            async def connect(*args):
+                return make_reader(), writer
+
+            async def handshake(*args):
+                return "APP:Civ6", ["0", "GameCore_Tuner", "0", "FrontEnd", "1", "InGame"]
+
+            monkeypatch.setattr(tuner_client, "connect", connect)
+            monkeypatch.setattr(tuner_client, "handshake", handshake)
+            conn = GameConnection()
+            with pytest.raises(ConnectionError, match="conflicting Lua context"):
+                await conn.execute_read("print('this block must not be sent')", timeout=0.1)
+            assert writer.chunks == []
+            assert not conn.is_connected and conn.lua_states == {}
+
+        run(go())
 
     def test_resyncs_past_an_entry_that_is_not_an_index(self, monkeypatch):
         """A malformed entry must not shift every following index by one."""

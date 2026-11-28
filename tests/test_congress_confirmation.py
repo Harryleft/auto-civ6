@@ -367,3 +367,33 @@ def test_missing_open_context_is_known_zero_submission_and_does_not_leave_a_gate
     conn.lua.execute('ContextPtr.LookUpControl=old_lookup')
     assert 'WC_VOTING_OPEN' in asyncio.run(state.open_world_congress())
     assert conn.opens == ['open']
+
+
+def test_invalid_ballot_and_unreadable_scope_leave_next_vote_available(tmp_path):
+    from civ_mcp.devtools.commands import parse_command
+    from civ_mcp.devtools.evidence import CommandError
+    from civ_mcp.runtime_journal import RuntimeJournal
+
+    conn, state, ctx = setup()
+    journal = RuntimeJournal(tmp_path)
+    app_of(ctx).journal = journal
+    try:
+        for invalid in ("not-json", '[{"option":1}]'):
+            with pytest.raises(CommandError):
+                parse_command(f"congress votes '{invalid}' --dry-run")
+            refused = asyncio.run(server.queue_wc_votes(ctx, invalid))
+            assert refused.outcome["data"]["submitted"] is False
+            assert not journal.path.exists()
+
+        conn.fail_read = True
+        refused = asyncio.run(server.queue_wc_votes(ctx, json.dumps(PLAN)))
+        assert refused.outcome["status"] == "not_submitted"
+        assert journal.requests() == [] and not state.congress_pending
+        assert conn.lua.eval("requests") == 0
+        asyncio.run(server.ack_runtime_result(ctx, refused.runtime_receipt))
+
+        conn.fail_read = False
+        asyncio.run(server.queue_wc_votes(ctx, json.dumps(PLAN)))
+        assert state.congress_pending and conn.lua.eval("requests") > 0
+    finally:
+        journal.close()

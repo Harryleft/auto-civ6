@@ -264,6 +264,95 @@ class TestSaveGame:
         assert result.startswith("ERR:OUTCOME_UNKNOWN")
         assert checkpoints.expected_checkpoint("checkpoint") is None
 
+    @pytest.mark.parametrize("relation", ["case", "hardlink"])
+    @pytest.mark.parametrize("outcome", ["unknown", "refused", "confirmed"])
+    def test_overwrite_disarms_all_legacy_spellings_before_save(self, relation, outcome):
+        from civ_mcp.game_state import GameState
+        directory = Path(game_launcher.SINGLE_SAVE_DIR)
+        original = directory / "Round21.Civ6Save"
+        original.write_bytes(b"old checkpoint")
+        alias = directory / ("round21.Civ6Save" if relation == "case" else "Alternate.Civ6Save")
+        if relation == "case" and not alias.exists():
+            pytest.skip("case-sensitive save directory")
+        if relation == "hardlink":
+            alias.hardlink_to(original)
+        assert original.samefile(alias)
+        other = directory / "Independent.Civ6Save"
+        other.write_bytes(original.read_bytes())
+        identity = ("sumeria", 719665280)
+        for path in (alias, original, other):
+            checkpoints.mark_complete(path.stem)
+            assert checkpoints.record_checkpoint(path.stem, identity, 21) is None
+        def native(code):
+            assert checkpoints.expected_checkpoint(original.stem) is None
+            assert checkpoints.expected_checkpoint(alias.stem) is None
+            assert checkpoints.expected_checkpoint(other.stem) == (*identity, 21)
+            if outcome == "refused":
+                return ["MCP_SAVE_TERMINAL"]
+            if outcome == "confirmed":
+                alias.write_bytes(b"new checkpoint")
+            return ["MCP_SAVE|true"]
+        conn = FakeConn(on_write=native)
+        result = run(gl.save_game_result(conn, alias.stem))
+        assert sum("Network.SaveGame" in code for code in conn.writes) == 1
+        if outcome == "refused":
+            assert result.status == "not_submitted"
+            assert checkpoints.expected_checkpoint(alias.stem) == (*identity, 21)
+            assert checkpoints.expected_checkpoint(original.stem) == (*identity, 21)
+        else:
+            assert result.status == outcome
+            if outcome == "confirmed":
+                assert checkpoints.record_checkpoint(alias.stem, identity, 22) is None
+                assert checkpoints.expected_checkpoint(alias.stem) == (*identity, 22)
+            # FakeConn has no disconnect method. An unsafe recovery cannot pass unnoticed.
+            recovery = run(GameState(conn).restart_and_load(original.stem))
+            assert recovery.outcome["status"] == "not_submitted"
+            assert original.stem not in checkpoints.registered_names()
+
+    @pytest.mark.parametrize("link", ["symlink", "hardlink"])
+    @pytest.mark.parametrize("destination", ["original", "outside"])
+    def test_save_cannot_follow_an_alias_to_a_protected_target(self, link, destination, tmp_path):
+        directory = Path(game_launcher.SINGLE_SAVE_DIR)
+        target = directory / "benchmark_turn_1.Civ6Save" if destination == "original" else tmp_path / "outside.Civ6Save"
+        target.write_bytes(b"preserved")
+        alias = directory / "ordinary.Civ6Save"
+        if link == "hardlink":
+            alias.hardlink_to(target)
+        else:
+            try:
+                alias.symlink_to(target)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 1314:
+                    pytest.skip("creating symlinks requires Windows developer mode")
+                raise
+        conn = FakeConn()
+        refusal = run(gl.save_game_result(conn, alias.stem))
+        assert refusal.status == "not_submitted" and refusal.submitted is False
+        assert conn.writes == [] and target.read_bytes() == b"preserved"
+
+    def test_failed_second_alias_removal_rolls_back_before_native_save(self, monkeypatch):
+        directory = Path(game_launcher.SINGLE_SAVE_DIR)
+        original, alias = (directory / name for name in ("first.Civ6Save", "second.Civ6Save"))
+        original.write_bytes(b"completed checkpoint")
+        alias.hardlink_to(original)
+        for name in (original.stem, alias.stem):
+            checkpoints.mark_complete(name)
+            assert checkpoints.record_checkpoint(name, ("sumeria", 719665280), 21) is None
+        removed = []
+        unlink = Path.unlink
+        def fail_second(path):
+            if removed:
+                raise PermissionError("cannot remove second registration")
+            unlink(path)
+            removed.append(path)
+        monkeypatch.setattr(Path, "unlink", fail_second)
+        conn = FakeConn()
+        result = run(gl.save_game_result(conn, alias.stem))
+        assert result.status == "not_submitted" and result.code == "CHECKPOINT_RECORD_UNWRITABLE"
+        assert len(removed) == 1 and conn.writes == []
+        for name in (original.stem, alias.stem):
+            assert checkpoints.expected_checkpoint(name) == ("sumeria", 719665280, 21)
+
     def test_only_exact_archived_baseline_has_trusted_original_identity(self):
         archived = Path(__file__).resolve().parents[1] / "fixtures/saves/benchmark_turn_1.Civ6Save"
         target = Path(game_launcher.SINGLE_SAVE_DIR) / archived.name
@@ -1085,6 +1174,108 @@ class TestExecuteLua:
             return await gl.execute_lua(FakeConn(), "x = 1")
 
         assert run(go()) == "(no output)"
+
+
+def test_repeated_save_extension_is_refused_before_native_io():
+    conn = FakeConn(lua_states={24: "MainMenu"})
+    name = "checkpoint.Civ6Save.Civ6Save"
+
+    saved = run(gl.save_game_result(conn, name))
+    loaded = run(gl.load_save_from_frontend_result(conn, name))
+
+    assert saved.status == loaded.status == "not_submitted"
+    assert "suffix" in saved.message and "suffix" in loaded.message
+    assert conn.writes == conn.state_calls == []
+
+
+def test_save_whose_digest_changes_stays_unconfirmed(monkeypatch):
+    def native_write(_):
+        (Path(game_launcher.SINGLE_SAVE_DIR) / "fresh.Civ6Save").write_bytes(b"example")
+        return ["MCP_SAVE|true"]
+
+    def unstable(_):
+        raise ValueError("Checkpoint changed while reading or is empty")
+
+    monkeypatch.setattr(checkpoints, "_digest", unstable)
+    conn = FakeConn(on_write=native_write)
+    result = run(gl.save_game_result(conn, "fresh"))
+
+    assert result.status == "unknown"
+    assert result.submitted is True
+    assert "changed while reading" in result.message
+    assert sum("Network.SaveGame(gf)" in code for code in conn.writes) == 1
+
+
+def test_superseded_save_query_cannot_close_the_current_query():
+    from lupa.lua51 import LuaError, LuaRuntime
+
+    conn = menu_conn(on_state=frontend_ok)
+    run(gl.load_save_from_frontend_result(conn, "old"))
+    run(gl.load_save_from_frontend_result(conn, "current"))
+    queries = [code for _, code in conn.state_calls if "MCP_SAVE_QUERY_START" in code]
+    lua = LuaRuntime()
+    lua.execute("""
+        function print() end
+        callbacks = {}
+        closed = 0
+        LuaEvents = {FileListQueryResults = {
+            Add = function(callback) table.insert(callbacks, callback) end,
+            Remove = function() end
+        }}
+        UI = {
+            QuerySaveGameList = function() return 7 end,
+            CloseFileListQuery = function() closed = closed + 1 end
+        }
+        SaveLocations = {LOCAL_STORAGE = 1}
+        SaveTypes = {SINGLE_PLAYER = 1}
+        SaveLocationOptions = {NORMAL = 1, AUTOSAVE = 2, QUICKSAVE = 4, LOAD_METADATA = 8}
+        SaveFileTypes = {GAME_STATE = 1}
+    """)
+    for code in queries:
+        lua.execute(code)
+    lua.execute('callbacks[1]({{Name="current.Civ6Save"}}, 7)')
+    assert lua.globals().closed == 0
+    assert not lua.globals().__civmcpSaveQuery.done
+    with pytest.raises(LuaError):
+        lua.execute('callbacks[2]({{Name="current.Civ6Save"}, 19}, 7)')
+    assert lua.globals().__civmcpSaveQuery.count == 0
+    lua.execute('callbacks[2]({{Name="current.Civ6Save"}}, 7)')
+    assert lua.globals().closed == 1
+    assert lua.globals().__civmcpSaveQuery.done
+    lua.execute('callbacks[2]({{Name="current.Civ6Save"}}, 7)')
+    assert lua.globals().closed == 1
+    assert lua.globals().__civmcpSaveQuery.count == 1
+
+
+def test_old_descriptor_of_same_name_cannot_authorize_a_new_load_attempt():
+    from lupa.lua51 import LuaRuntime
+
+    old = menu_conn(on_state=frontend_ok)
+    new = menu_conn(on_state=frontend_ok)
+    run(gl.load_save_from_frontend_result(old, "checkpoint"))
+    run(gl.load_save_from_frontend_result(new, "checkpoint"))
+    lua = LuaRuntime()
+    rows = []
+    lua.globals().print = rows.append
+    lua.execute("""
+        calls = 0
+        LuaEvents = {FileListQueryResults={Add=function() end, Remove=function() end}}
+        UI = {QuerySaveGameList=function() return 7 end, IsInFrontEnd=function() return true end}
+        Network = {LoadGame=function() calls=calls+1 end}
+        Automation = {SetAutoStartEnabled=function() end}
+        ServerType={SERVER_TYPE_NONE=0}
+        SaveLocations={LOCAL_STORAGE=1}; SaveTypes={SINGLE_PLAYER=1}
+        SaveLocationOptions={NORMAL=1,AUTOSAVE=2,QUICKSAVE=4,LOAD_METADATA=8}
+        SaveFileTypes={GAME_STATE=1}
+    """)
+    lua.execute(next(code for _, code in old.state_calls if "MCP_SAVE_QUERY_START" in code))
+    lua.execute("__civmcpSaveQuery.done=true; __civmcpSaveQuery.count=1; __civmcpSaveQuery.save={}")
+    rows.clear()
+    lua.execute(next(code for _, code in new.state_calls if "MCP_SAVE_QUERY_STATUS" in code))
+    assert rows == ["MCP_SAVE_QUERY|PENDING", "---END---"]
+    lua.execute(new.load_calls[0][1])
+    assert rows[-2:] == ["MCP_FRONTEND_LOAD|false", "---END---"]
+    assert lua.globals().calls == 0
 
 
 def test_missing_popup_state_refreshes_once_without_guessing_indexes():

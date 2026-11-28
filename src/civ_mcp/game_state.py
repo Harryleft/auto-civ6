@@ -16,6 +16,7 @@ from functools import wraps
 
 from civ_mcp.actions import (
     ActionLifecycle, ActionIntent, ActionPlan, ActionContinuation, _ActionScope, _ActionEvidence, _PendingAction, _action_result, _scope_probe,
+    preparation_refusal,
 )
 from civ_mcp import lua as lq
 from civ_mcp.lua import cities, contribution, espionage, map as map_queries, pillage, religion_defense, units
@@ -24,8 +25,10 @@ from civ_mcp.lua.combat_evidence import CombatEvidence
 from civ_mcp.lua.movement_evidence import MovementEvidence
 from civ_mcp.lua.units import observe_units_response
 from civ_mcp.connection import GameConnection, LuaError
+from civ_mcp.checkpoints import CheckpointSource
 from civ_mcp.results import ResultText
-from civ_mcp.operations import operation
+from civ_mcp.submission import audited_observation, begin_preparation, complete_submission, current_journal_id, enter_submission
+from civ_mcp.gate import Gate
 from civ_mcp.end_turn import TurnProgress
 from civ_mcp.narrate import (
     narrate_combat_estimate,
@@ -59,6 +62,10 @@ def _unregistered_checkpoint_message(save_name: str, refusal: str) -> str:
         f"Registered checkpoints for this run: {listed}."
     )
 
+
+def _checkpoint_refusal(message: str, code: str) -> ResultText:
+    return ResultText(message, kind="action", status="not_submitted", code=code, data={"submitted": False})
+
 ACTION_CONFIRM_TIMEOUT = 5.0
 ACTION_CONFIRM_INTERVAL = 0.15
 VICTORY_REPORT_TIMEOUT = 5.0
@@ -71,6 +78,29 @@ def _action_presentation(result: str, message: str) -> str:
     return message
 
 
+# Only these reviewed methods delegate every mutation to an explicit native
+# boundary. A newly guarded legacy method remains conservative until reviewed.
+_AUDITED_GAME_METHODS = frozenset({
+    "activate_great_person", "alert_unit", "appoint_governor", "assign_governor", "attack_unit",
+    "automate_explore", "build_route", "cancel_unit_move", "change_government",
+    "change_unit_formation", "choose_artifact", "choose_dedication", "choose_pantheon",
+    "city_attack", "close_diplomacy_session", "condemn_heretic", "delete_unit",
+    "diplomacy_respond", "excavate_unit", "execute_lua", "form_alliance", "fortify_unit",
+    "found_city", "found_religion", "heal_unit", "improve_tile", "kill_game", "launch_game",
+    "launch_inquisition", "load_game_save", "load_save", "make_trade_route", "move_unit",
+    "negotiate_incoming_trade", "open_world_congress", "patronize_great_person", "pillage_unit",
+    "promote_governor", "promote_unit", "propose_peace", "propose_trade", "purchase_item",
+    "purchase_tile", "queue_wc_votes", "rebase_unit", "recruit_great_person",
+    "reject_great_person", "religious_attack", "reload_game_save", "remove_feature",
+    "remove_heresy", "remove_improvement", "repair_improvement", "resolve_city_capture",
+    "respond_to_deal", "return_to_main_menu", "sacrifice_builder_charges",
+    "send_diplomatic_action", "send_envoy", "set_city_focus", "set_city_production", "set_civic",
+    "set_policies", "set_research", "skip_remaining_units", "skip_unit", "sleep_unit",
+    "spread_religion", "spy_escape", "spy_mission", "spy_travel", "submit_congress",
+    "teleport_to_city", "test_trade", "upgrade_unit", "vote_world_congress",
+})
+
+
 def _guard_pending_mutation(method):
     """Keep direct callers behind the same pending gates as MCP.
 
@@ -81,28 +111,18 @@ def _guard_pending_mutation(method):
     @wraps(method)
     async def guarded(self, *args, **kwargs):
         name = method.__name__
-        if self.popup_pending:
-            return self._popup_unknown
         if name == "send_diplomatic_action":
             action = kwargs.get("action", args[1] if len(args) > 1 else None)
             if isinstance(action, str) and action.upper() == "OPEN_BORDERS":
                 name = "propose_trade"  # This alias resumes the same trade owner.
-        if self.replacement_pending or self.save_pending:
-            return "ERR:OUTCOME_UNKNOWN|Load or save completion is not confirmed; inspect or recover before gameplay."
-        if self.diplomacy_pending and not operation(name).allows_pending("diplomacy"):
-            return "ERR:OUTCOME_UNKNOWN|Native diplomacy attempt is pending; confirm its original request or use explicit recovery."
-        if self.turn_pending and not operation(name).allows_pending("turn"):
-            return "ERR:OUTCOME_UNKNOWN|End-turn outcome is pending; confirm end_turn before gameplay."
-        if self.congress_pending and not operation(name).allows_pending("congress"):
-            blocked = await self.congress_gate()
-            if blocked:
-                return blocked
-        # Owners must match the intent before a generic gate can retire it.
-        # This applies equally to the original movement/production protocols.
-        if self._actions.view is not None and self._actions.entrypoint != name:
-            blocked = await self._action_gate()
-            if blocked:
-                return blocked
+        with audited_observation():
+            blocked = await Gate(self).check(name, direct=True)
+        if blocked:
+            return blocked
+        if method.__name__ in _AUDITED_GAME_METHODS:
+            begin_preparation()
+        else:
+            enter_submission(external=True)
         return await method(self, *args, **kwargs)
     return guarded
 
@@ -112,7 +132,10 @@ class GameState:
 
     def __init__(self, connection: GameConnection):
         self.conn = connection
+        self.record_native_action = None
         self._pending_load = False
+        self.hotseat_handoff_journal_id: int | None = None
+        self._replacement_journal_id: int | None = None
         self.reset_session()
 
     def _clear_world_caches(self) -> None:
@@ -129,6 +152,8 @@ class GameState:
         self._save_attempt: dict | None = None
         self._popup_unknown: str | None = None
         # Replacement survives all cache/identity resets until verified.
+        if hasattr(self, "_actions"):
+            self._actions.pending = None
         self._actions = ActionLifecycle(self.conn)
         self._turn_progress = TurnProgress()
         from civ_mcp.game_lifecycle import DiplomacyViewCleanup, PopupAttempt
@@ -138,6 +163,55 @@ class GameState:
         self._diplomacy_progress = DiplomacyProgress()
         from civ_mcp.congress import CongressProgress
         self._congress_progress = CongressProgress()
+
+    @property
+    def owned_journal_ids(self) -> set[int]:
+        diplomacy = self._diplomacy_progress
+        owners = (
+            self._actions.pending, self._congress_progress.request,
+            self._turn_progress if self.turn_pending else None,
+            self._popup_attempt if self.popup_pending else None,
+            self._diplomacy_cleanup if self._diplomacy_cleanup.pending else None,
+            diplomacy.trade, diplomacy.incoming,
+        )
+        ids = {owner.journal_id for owner in owners if owner is not None}
+        if diplomacy.response is not None:
+            ids.add(diplomacy.response_journal_id)
+        if self.save_pending and self._save_attempt is not None:
+            ids.add(self._save_attempt.get("journal_id"))
+        ids.add(self.hotseat_handoff_journal_id)
+        if self.replacement_pending:
+            ids.add(self._replacement_journal_id)
+        return {identifier for identifier in ids if identifier is not None}
+
+    def release_unsubmitted(self, journal_id: int) -> None:
+        """Drop only latches installed by a dispatch proven to have sent nothing."""
+        actions = self._actions
+        if actions.pending is not None and actions.pending.journal_id == journal_id:
+            actions.pending = None
+        turn = self._turn_progress
+        if turn.pending and turn.journal_id == journal_id:
+            turn.reset()
+        congress = self._congress_progress
+        if congress.request is not None and congress.request.journal_id == journal_id:
+            congress.request = None
+        diplomacy = self._diplomacy_progress
+        if diplomacy.response_journal_id == journal_id:
+            diplomacy.response = None
+        if diplomacy.incoming is not None and diplomacy.incoming.journal_id == journal_id:
+            diplomacy.incoming = None
+        if diplomacy.trade is not None and diplomacy.trade.journal_id == journal_id:
+            diplomacy.trade = None
+        if self._diplomacy_cleanup.journal_id == journal_id:
+            self._diplomacy_cleanup.token = None
+        if self._popup_attempt.journal_id == journal_id:
+            self._popup_unknown = None
+            self._popup_attempt.token = None
+        if self._save_attempt is not None and self._save_attempt.get("journal_id") == journal_id:
+            self._pending_save = False
+            self._save_attempt = None
+        if self._replacement_journal_id == journal_id:
+            self._pending_load = False
 
     @property
     def congress_pending(self) -> bool:
@@ -220,6 +294,10 @@ class GameState:
         return {**receipt.outcome, "message": str(receipt)} if receipt is not None else None
 
     @property
+    def pending_action_entrypoint(self) -> str | None:
+        return self._actions.entrypoint
+
+    @property
     def pending_action_entity(self) -> tuple[str, int] | None:
         return self._actions.entity
 
@@ -245,10 +323,13 @@ class GameState:
     def pending_recovery_facts(self) -> dict:
         """Owner facts for the CLI's pending display. No game I/O."""
         details = {}
+        if self.replacement_pending:
+            details["replacement"] = {"journal_id": self._replacement_journal_id}
         if self.popup_pending:
             can_read_receipt = self._popup_attempt.token is not None and not self._popup_attempt.scope_invalid
             command = "popup dismiss" if can_read_receipt and not (self.replacement_pending or self.save_pending) else "save list"
-            details["popup"] = {"request_id": self._popup_attempt.token, "next_command": command}
+            details["popup"] = {"request_id": self._popup_attempt.token, "next_command": command,
+                                "journal_id": self._popup_attempt.journal_id}
         if self.save_pending and self._save_attempt is not None:
             details["save"] = self._save_attempt
         action = self._actions.view
@@ -260,20 +341,20 @@ class GameState:
             elif action.kind == "choose_artifact" and action.intent is not None:
                 index, player = action.intent
                 command = f"unit choose-artifact {identifier} {index} {player}"
-            details["action"] = {"kind": action.kind, "entity": action.entity,
+            details["action"] = {"journal_id": self._actions.pending.journal_id, "kind": action.kind, "entity": action.entity,
                                  "request_id": action.request_id, "acknowledged": action.acknowledged,
-                                 "submitted": True if action.acknowledged else None, "next_command": command}
+                                 "submitted": action.submitted, "next_command": command}
             if self.pending_action_confirmation_entry is not None:
                 details["action"]["message"] = (
                     "The original action is unresolved. Use the listed original command only to confirm it.")
         progress = self._turn_progress
         if progress.pending:
             last = progress.last_status
-            details["turn"] = {"from_turn": progress.from_turn, "submitted": progress.submission_confirmed,
+            details["turn"] = {"journal_id": progress.journal_id, "from_turn": progress.from_turn, "submitted": progress.submission_confirmed,
                                "phase": last.phase if last else "UNKNOWN"}
         congress = self._congress_progress.request
         if congress is not None:
-            details["congress"] = {"kind": congress.kind, "turn": congress.turn, "phase": congress.state}
+            details["congress"] = {"journal_id": congress.journal_id, "kind": congress.kind, "turn": congress.turn, "phase": congress.state}
         diplomacy = self._diplomacy_progress
         if diplomacy.incoming is not None:
             attempt = diplomacy.incoming
@@ -283,14 +364,17 @@ class GameState:
                 command = f"trade respond {attempt.target} {response}"
                 if attempt.expected_fingerprint is not None:
                     command += f" --fingerprint {attempt.expected_fingerprint}"
-            details["diplomacy"] = {"kind": attempt.action, "player_id": attempt.target,
+            details["diplomacy"] = {"journal_id": attempt.journal_id, "kind": attempt.action, "player_id": attempt.target,
                                     "next_command": command, "inspect_command": "trade pending"}
         elif diplomacy.trade is not None:
-            details["diplomacy"] = {"kind": "outgoing_trade", "player_id": diplomacy.trade.target,
+            details["diplomacy"] = {"journal_id": diplomacy.trade.journal_id, "kind": "outgoing_trade", "player_id": diplomacy.trade.target,
                                     "phase": diplomacy.trade.phase, "next_command": "trade pending"}
         elif self._diplomacy_cleanup.pending and diplomacy.response is None:
-            details["diplomacy"] = {"kind": "diplomacy_cleanup", "next_command": "popup dismiss",
+            details["diplomacy"] = {"journal_id": self._diplomacy_cleanup.journal_id, "kind": "diplomacy_cleanup", "next_command": "popup dismiss",
                                     "inspect_command": "diplomacy pending"}
+        if diplomacy.response is not None:
+            details.setdefault("diplomacy", {"kind": "response", "journal_id": diplomacy.response_journal_id})
+            details["diplomacy"]["response_journal_id"] = diplomacy.response_journal_id
         return details
 
     def explicit_action_confirmation_required(self) -> str:
@@ -303,10 +387,12 @@ class GameState:
         return self._actions.unknown(reason, new_operation_blocked=True)
 
     async def confirm_pending_action(self, *, wait: bool = True) -> str:
-        return await self._actions.confirm(wait=wait, timeout=ACTION_CONFIRM_TIMEOUT,
-                                           interval=ACTION_CONFIRM_INTERVAL)
+        with audited_observation():
+            return await self._actions.confirm(wait=wait, timeout=ACTION_CONFIRM_TIMEOUT,
+                                               interval=ACTION_CONFIRM_INTERVAL)
 
     async def _execute_action(self, intent, prepare, **domain_options) -> str:
+        self._actions.record_native_action = self.record_native_action
         return await self._actions.execute(
             intent, prepare, gate=self._action_gate, known_identity=lambda: self._game_identity,
             timeout=ACTION_CONFIRM_TIMEOUT, interval=ACTION_CONFIRM_INTERVAL, **domain_options,
@@ -315,11 +401,11 @@ class GameState:
     async def _action_gate(self, entity: tuple[str, int] | None = None) -> str | None:
         if self.popup_pending:
             return self._popup_unknown
+        if self._pending_load or self._pending_save:
+            return "ERR:OUTCOME_UNKNOWN|Load or save completion is not confirmed; inspect or recover before gameplay."
         blocked = await self.congress_gate()
         if blocked:
             return blocked
-        if self._pending_load or self._pending_save:
-            return "ERR:OUTCOME_UNKNOWN|Load or save completion is not confirmed; inspect or recover before gameplay."
         if self._diplomacy_progress.pending:
             return self._diplomacy_progress.trade_summary()
         if self._diplomacy_cleanup.pending:
@@ -349,9 +435,9 @@ class GameState:
         lines = await self.conn.execute_write(code)
         scopes = [line.split("|") for line in lines if line.startswith("GAME_SCOPE|")]
         if scopes:
+            self._actions.observe_scope_rows(scopes)
             if len(scopes) != 1 or len(scopes[0]) != 5:
                 raise ValueError("missing or ambiguous native scope")
-            self._actions.observe_scope(*scopes[0][1:])
         rows = [line.split("|") for line in lines if line.startswith("GAMESEED|")]
         if not rows:
             return ("unknown", 0)
@@ -612,6 +698,8 @@ class GameState:
 
         async def prepare(scope):
             nonlocal movement_scope
+            from civ_mcp.crash_effects import NativeEffectWitness
+
             movement_scope = scope
             evidence = MovementEvidence(unit_index, scope.owner, scope.identity, scope.turn,
                                         details["witness_token"], details["target"])
@@ -634,6 +722,7 @@ class GameState:
                     witness_token=details["witness_token"],
                 ),
                 context="write", details=details,
+                recovery=NativeEffectWitness("move", (unit_index, target_x, target_y), details["witness_token"]),
                 success=f"MOVING_TO|{target_x},{target_y}",
                 evidence=_ActionEvidence(
                     "unit_action", "move_unit", ("MOVING_TO|", "CAPTURE_MOVE|"), None, evidence.confirm,
@@ -792,6 +881,8 @@ class GameState:
                     log.debug("Combat estimate unavailable", exc_info=True)
 
         async def prepare(scope):
+            from civ_mcp.crash_effects import NativeEffectWitness
+
             city_token = uuid.uuid4().hex if entity[0] == "city" else None
             siege_token = uuid.uuid4().hex if entity[0] == "unit" else None
             evidence = CombatEvidence(entity, scope.owner, scope.identity, scope.turn,
@@ -801,6 +892,8 @@ class GameState:
                 lq.build_city_attack_followup(entity[1], target_x, target_y, city_token) if city_token else
                 lq.build_attack_followup_query(target_x, target_y, entity[1], siege_token=siege_token),
                 context="write",
+                recovery=NativeEffectWitness("city_attack" if city_token else "attack",
+                                             (entity[1], target_x, target_y), city_token or siege_token),
                 details={"target": (target_x, target_y), "city_witness_token": city_token,
                          "siege_witness_token": siege_token},
                 success=f"CITY_RANGE_ATTACK|city:{entity[1]} -> {target_x},{target_y}" if city_token else "",
@@ -940,7 +1033,7 @@ class GameState:
             lines = await self.conn.execute_write(lq.build_pillage_preflight(unit_id))
             rows = [row.split("|") for row in lines if row.startswith("PILLAGE_PREPARED|")]
             if len(rows) != 1 or len(rows[0]) != 5:
-                return _action_result(lines)
+                return preparation_refusal(lines)
             _, full_id, x, y, fingerprint = rows[0]
             if (not all(re.fullmatch(r"\d+", value) for value in (full_id, x, y))
                     or not re.fullmatch(r"[-\d,]+(?:;(?:improvement|district|building):\d+:(?:true|false))+", fingerprint)):
@@ -965,6 +1058,8 @@ class GameState:
     async def _set_unit_readiness(
         self, unit_index: int, kind: str, *, scope: _ActionScope | None = None,
     ) -> str:
+        batch_member = scope is not None
+
         async def prepare(scope):
             token = uuid.uuid4().hex
             plan = ActionPlan(
@@ -975,6 +1070,8 @@ class GameState:
                     "unit_action", "skip_unit" if kind == "skip" else "fortify_unit",
                     ("READINESS_REQUESTED|",), None,
                     lambda rows, _: units.confirm_unit_readiness(rows, kind, unit_index, scope.owner, token),
+                    # A single unit receipt cannot certify the whole skip batch.
+                    completes_journal_request=not batch_member,
                     noops=("OK:NOT_READY", "OK:ALREADY_WAITING"),
                     legacy_terminal=("OK:SKIPPED",) if kind == "skip" else ("OK:FORTIFIED", "OK:SLEEPING"),
                 ),
@@ -996,9 +1093,8 @@ class GameState:
             lines = await self.conn.execute_write(scope.guard(lq.build_skip_remaining_units()))
         except (OSError, TimeoutError, LuaError) as exc:
             return f"Error: READINESS_UNKNOWN|Candidate query failed: {exc}; no units submitted"
-        result = _action_result(lines)
-        if result != "READY_UNITS":
-            return result
+        if _action_result(lines) != "READY_UNITS":
+            return preparation_refusal(lines)
         try:
             candidates = [int(row.split("|", 1)[1]) for row in lines if row.startswith("READY_UNIT|")]
             if len(candidates) != len(set(candidates)) or any(uid < 0 for uid in candidates):
@@ -1025,6 +1121,7 @@ class GameState:
                                   data={"action": "skip_remaining_units", "completed_units": completed,
                                         "stopped_unit": unit_id, "results": outcomes})
             completed.append(unit_id)
+        complete_submission(current_journal_id())
         return ResultText(f"SKIPPED|{len(candidates)} candidates checked" + ("\n" + "\n".join(results) if results else ""),
                           kind="action", status="confirmed",
                           data={"action": "skip_remaining_units", "completed_units": completed, "results": outcomes})
@@ -1178,7 +1275,7 @@ class GameState:
             lines = await self.conn.execute_write(lq.build_contribution_preflight(unit_id))
             rows = [row.split("|") for row in lines if row.startswith("CONTRIBUTION_PREPARED|")]
             if len(rows) != 1 or len(rows[0]) != 2:
-                return _action_result(lines)
+                return preparation_refusal(lines)
             fingerprint = rows[0][1]
             if not re.fullmatch(r"[-\d.,]+", fingerprint):
                 return "Error: CONTRIBUTION_TARGET_UNKNOWN|No command submitted."
@@ -1246,10 +1343,13 @@ class GameState:
             return "Error: INVALID_PURCHASE|Only UNIT/BUILDING and YIELD_GOLD/YIELD_FAITH are supported."
         entity, intent = ("city", city_id), (item_type, item_name, yield_type)
         async def prepare(scope):
+            from civ_mcp.native_action_recovery import NativePurchaseWitness
+
             token = uuid.uuid4().hex
             plan = ActionPlan(
                 "purchase_item", entity, lq.build_item_purchase_query(city_id, item_type, item_name, yield_type, token),
                 context="write",
+                recovery=NativePurchaseWitness("purchase_item", (city_id, item_type, item_name, yield_type), token),
                 details={"item": item_name, "currency": yield_type, "witness_token": token}, intent=intent,
                 evidence=_ActionEvidence(
                     tool="purchase_item", entrypoint="purchase_item", accepted=("ITEM_PURCHASE_REQUESTED|",),
@@ -1336,12 +1436,22 @@ class GameState:
 
     @_guard_pending_mutation
     async def diplomacy_respond(self, other_player_id: int, response: str) -> str:
-        sessions = await self.get_diplomacy_sessions()
+        from civ_mcp.diplomacy import diplomacy_refusal
+        try:
+            sessions = await self.get_diplomacy_sessions()
+        except (OSError, LuaError) as exc:
+            if self._diplomacy_progress.response is not None:
+                return self._diplomacy_progress.trade_summary()
+            return diplomacy_refusal(f"Current dialogue could not be read: {exc}; no response submitted.",
+                                     next_command="diplomacy pending")
         if self._diplomacy_progress.response is not None:
             return await self._diplomacy_progress.confirm_response(self.conn)
         candidates = [item for item in sessions.sessions if item.other_player_id == other_player_id]
         if sessions.status != "DIALOGUE" or len(candidates) != 1:
-            return "ERR:OUTCOME_UNKNOWN|Current dialogue is not verified; no response submitted."
+            return diplomacy_refusal(f"No verified current dialogue with player {other_player_id} "
+                                     f"({sessions.status}: {sessions.reason}); no response submitted.",
+                                     code="NO_DIALOGUE" if sessions.status == "NONE" else "DIALOGUE_TARGET_UNKNOWN",
+                                     next_command="diplomacy pending")
         return await self._diplomacy_progress.respond(self.conn, candidates[0].session_id, other_player_id, response)
 
     @_guard_pending_mutation
@@ -1449,6 +1559,7 @@ class GameState:
                     tool="set_policies", entrypoint="set_policies", accepted=("POLICY_PLAN_REQUESTED|",),
                     refused="ERR:POLICY_PLAN_REFUSED|",
                     confirm=lambda rows, _: lq.parse_policy_confirmation(rows, token),
+                    ack_proves_submission=False,
                     guidance="Repeat set_policies with the original assignments to confirm or continue its unstarted stage. ",
                 ),
                 continuation=ActionContinuation(
@@ -1660,6 +1771,7 @@ class GameState:
                 evidence=_ActionEvidence(
                     tool=kind, entrypoint=kind, accepted=("RELIGION_PLAN_REQUESTED|",), refused="ERR:RELIGION_PLAN_REFUSED|",
                     confirm=lambda rows, _: lq.parse_religion_confirmation(rows, kind, token),
+                    ack_proves_submission=False,
                     guidance="Repeat the original pantheon choice to confirm only. ",
                 ),
             )
@@ -1691,6 +1803,7 @@ class GameState:
                 evidence=_ActionEvidence(
                     tool=kind, entrypoint=kind, accepted=("RELIGION_PLAN_REQUESTED|",), refused="ERR:RELIGION_PLAN_REFUSED|",
                     confirm=lambda rows, _: lq.parse_religion_confirmation(rows, kind, token),
+                    ack_proves_submission=False,
                     guidance="Repeat found_religion with the original religion and both beliefs to confirm or continue only its unstarted stage. ",
                 ),
                 continuation=ActionContinuation(
@@ -1791,15 +1904,18 @@ class GameState:
         return lq.parse_purchasable_tiles_response(lines)
 
     @_guard_pending_mutation
-    async def purchase_tile(self, city_id: int, x: int, y: int) -> str:
-        if any(type(value) is not int or value < 0 for value in (city_id, x, y)):
+    async def purchase_tile(self, city_id: int, x: int, y: int, *, journal_id: int | None = None) -> str:
+        if any(type(value) is not int or not 0 <= value <= 0xffffffff for value in (city_id, x, y)):
             return "Error: INVALID_TILE_PURCHASE|Expected a full city ID and nonnegative integer coordinates."
         entity, intent = ("city", city_id), (x, y)
         async def prepare(scope):
+            from civ_mcp.native_action_recovery import NativePurchaseWitness
+
             token = uuid.uuid4().hex
             plan = ActionPlan(
                 "purchase_tile", entity, lq.build_tile_purchase_query(city_id, x, y, token),
                 context="write",
+                recovery=NativePurchaseWitness("purchase_tile", (city_id, x, y), token, journal_id),
                 details={"target": (x, y), "witness_token": token}, intent=intent,
                 evidence=_ActionEvidence(
                     tool="purchase_tile", entrypoint="purchase_tile", accepted=("TILE_PURCHASE_REQUESTED|",), refused="ERR:TILE_PURCHASE_REFUSED|",
@@ -2595,6 +2711,7 @@ class GameState:
 
     async def end_turn(self) -> str:
         """End the turn with snapshot-diff event detection."""
+        begin_preparation()
         if self.popup_pending:
             return self._popup_unknown
         if getattr(self, "pending_action_confirmation_entry", None) is not None:
@@ -2618,6 +2735,7 @@ class GameState:
 
     async def dismiss_popup(self) -> str:
         """Dismiss any blocking popup or UI overlay."""
+        begin_preparation()
         from civ_mcp.game_lifecycle import dismiss_popup_result
 
         if self.replacement_pending or self.save_pending:
@@ -2636,6 +2754,7 @@ class GameState:
                           "next_command": "save list", "request_id": self._popup_attempt.token,
                           "popup_confirmation": receipt},
                 )
+            complete_submission(self._popup_attempt.journal_id)
             self._popup_unknown = None
             command = "turn end" if self.turn_pending else "state overview"
             return ResultText(
@@ -2656,6 +2775,7 @@ class GameState:
             return "ERR:OUTCOME_UNKNOWN|" + cleanup.message
         # 锁存后只允许按原生 token 核对。界面消失不单独证明回调执行。
         self._popup_attempt.token = None
+        self._popup_attempt.journal_id = None
         self._popup_unknown = (
             "ERR:OUTCOME_UNKNOWN|Popup dismissal completion is unconfirmed; "
             "the original submission is unverified."
@@ -2670,6 +2790,7 @@ class GameState:
             self._popup_unknown += f" Original failure: {exc}"
         else:
             if result.status != "unknown":
+                complete_submission(self._popup_attempt.journal_id)
                 self._popup_unknown = None
                 return result.message
             if self._diplomacy_cleanup.pending:
@@ -2700,32 +2821,41 @@ class GameState:
 
     async def save_game(self, save_name: str) -> str:
         """Save a confirmed active turn without resetting the current session."""
+        begin_preparation()
+        from civ_mcp import checkpoints
         from civ_mcp.game_lifecycle import _validate_save_name, save_game_result
 
         error = _validate_save_name(save_name)
         if error:
-            return error
+            return _checkpoint_refusal(error, "INVALID_TOOL_ARGUMENT")
         blocked = await self._action_gate()
         if blocked:
             return blocked
         if self.turn_pending:
             return "Error: End-turn outcome is pending; confirm it before saving."
-        if await self.check_game_over() is not None:
-            return "Error: GAME_OVER|Saving is unavailable at the confirmed terminal boundary; no save submitted. Keep the last confirmed checkpoint and terminal evidence."
-        identity = await self.get_game_identity()
-        before = await self.get_game_overview()
+        try:
+            if await self.check_game_over() is not None:
+                return _checkpoint_refusal("Error: GAME_OVER|Saving is unavailable at the confirmed terminal boundary; no save submitted. Keep the last confirmed checkpoint and terminal evidence.", "GAME_OVER")
+            identity = await self.get_game_identity()
+            before = await self.get_game_overview()
+        except (OSError, LuaError, ValueError, IndexError, TypeError) as exc:
+            return _checkpoint_refusal(f"Error: Saved-turn preflight failed: {exc}; no save submitted.", "SAVE_STATE_UNAVAILABLE")
         if identity == ("unknown", 0) or before.turn <= 0:
-            return "Error: Current game identity and turn must be confirmed before saving."
+            return _checkpoint_refusal("Error: Current game identity and turn must be confirmed before saving.", "SAVE_STATE_UNAVAILABLE")
+        run_id = checkpoints.current_run_for(identity)
+        if run_id is None:
+            return _checkpoint_refusal("Error: Current game does not match a verified baseline run; no save submitted.", "CHECKPOINT_RUN_MISMATCH")
         # Install the barrier before the first possible native submission. It
         # survives cancellation, including cancellation during post-save reads.
         self._pending_save = True
-        self._save_attempt = {"name": save_name, "submitted": None}
+        self._save_attempt = {"name": save_name, "submitted": None, "journal_id": current_journal_id()}
         saved = await save_game_result(self.conn, save_name)
         self._save_attempt["submitted"] = True if saved.status == "confirmed" else saved.submitted
         result = saved.message
         if saved.status != "confirmed":
             if saved.status == "not_submitted":
                 self._pending_save = False
+                complete_submission(self._save_attempt["journal_id"])
                 self._save_attempt = None
             if saved.code is not None:
                 return ResultText(result, kind="action", status=saved.status, code=saved.code,
@@ -2740,15 +2870,15 @@ class GameState:
             if after_identity != identity or after.turn != before.turn:
                 error = "Game or turn changed during saving."
             else:
-                from civ_mcp.checkpoints import record_checkpoint, score_evidence
-
-                error = record_checkpoint(save_name, identity, after.turn, score_evidence(before))
+                error = checkpoints.record_checkpoint(save_name, identity, after.turn, checkpoints.score_evidence(before),
+                                                      expected_run_id=run_id)
         if error:
             detail = error.removeprefix("ERR:OUTCOME_UNKNOWN|")
             return ResultText(f"ERR:OUTCOME_UNKNOWN|{result} {detail} Run save list for verified recovery choices.",
                               kind="action", status="unknown", code="OUTCOME_UNKNOWN",
                               data={"name": save_name, "submitted": True, "next_command": "save list"})
         self._pending_save = False
+        complete_submission(self._save_attempt["journal_id"])
         self._save_attempt = None
         return ResultText(f"{result} Civilization {identity[0]}, seed {identity[1]}, turn {after.turn}.",
                           kind="action", status="confirmed", data={"name": save_name, "submitted": True,
@@ -2790,12 +2920,14 @@ class GameState:
         """Explicit process stop; clear state only when shutdown is confirmed."""
         from civ_mcp import game_launcher, game_lifecycle
 
+        self._replacement_journal_id = enter_submission(external=True)
         self._pending_load = True
         await self.conn.disconnect()
         result = await game_launcher.stop_game()
         if result.confirmed:
             self.reset_session()
             game_lifecycle.clear_save_listing()
+            complete_submission(self._replacement_journal_id)
             self._pending_load = False
         return result.message
 
@@ -2808,14 +2940,17 @@ class GameState:
         """
         from civ_mcp import game_lifecycle
 
+        self._replacement_journal_id = current_journal_id()
         self._pending_load = True
         result = await game_lifecycle.return_to_main_menu_result(self.conn)
         if result.status == "confirmed":
             self.reset_session()
             game_lifecycle.clear_save_listing()
+            complete_submission(self._replacement_journal_id)
             self._pending_load = False
             return "MAIN_MENU|Native main menu confirmed; no save or load was submitted."
         if result.status == "not_submitted":
+            complete_submission(self._replacement_journal_id)
             self._pending_load = False
             return f"Error: {result.message}"
         self._pending_load = True
@@ -2826,19 +2961,45 @@ class GameState:
     async def launch_game(self) -> str:
         from civ_mcp import game_launcher
 
+        enter_submission(external=True)
         return (await game_launcher.start_game()).message
 
     async def restart_and_load(self, save_name: str | None = None) -> str:
         """Explicit cold recovery; retains the gate across process replacement."""
-        from civ_mcp import checkpoints, game_launcher, game_lifecycle
+        from civ_mcp import checkpoints, game_lifecycle
 
+        begin_preparation()
         if not save_name:
-            return "Error: Provide an explicit confirmed checkpoint save_name; autosave guessing is disabled."
+            return _checkpoint_refusal("Error: Provide an explicit confirmed checkpoint save_name; autosave guessing is disabled.", "INVALID_TOOL_ARGUMENT")
         error = game_lifecycle._validate_save_name(save_name)
         if error:
-            return error
-        if checkpoints.expected_checkpoint(save_name) is None:
-            return _unregistered_checkpoint_message(save_name, "no restart performed")
+            return _checkpoint_refusal(error, "INVALID_TOOL_ARGUMENT")
+        source = checkpoints.verified_checkpoint(save_name, allow_baseline=False)
+        run = checkpoints.current_run()
+        if source is None or run is None or not source.run_id or source.run_id != run.run_id:
+            message = _unregistered_checkpoint_message(save_name, "no restart performed")
+            if checkpoints.is_original_baseline_name(save_name):
+                message += " To abandon this run, obtain explicit authorization and use game restart-run BASELINE --execute."
+            return _checkpoint_refusal(message, "UNREGISTERED_CHECKPOINT")
+        return await self._cold_load(save_name, source, restart_run=False)
+
+    async def restart_run(self, baseline: str, *, abandon_current_run: bool) -> str:
+        """Start a distinct run from pinned original bytes after explicit abandonment."""
+        from civ_mcp import checkpoints, game_lifecycle
+        begin_preparation()
+        if abandon_current_run is not True:
+            return _checkpoint_refusal("Error: Explicit authorization to abandon the current run is required.", "ABANDON_RUN_REQUIRED")
+        error = game_lifecycle._validate_save_name(baseline)
+        if error:
+            return _checkpoint_refusal(error, "INVALID_TOOL_ARGUMENT")
+        source = checkpoints.verified_checkpoint(baseline)
+        if source is None or source.run_id is not None:
+            return _checkpoint_refusal("Error: restart-run requires a verified original baseline; no restart performed.", "UNVERIFIED_BASELINE")
+        return await self._cold_load(baseline, source, restart_run=True)
+
+    async def _cold_load(self, save_name: str, source: CheckpointSource, *, restart_run: bool) -> str:
+        from civ_mcp import game_launcher, game_lifecycle
+        self._replacement_journal_id = enter_submission(external=True)
         self._pending_load = True
         await self.conn.disconnect()
         stopped = await game_launcher.stop_game()
@@ -2849,11 +3010,14 @@ class GameState:
         started = await game_launcher.start_game()
         if not started.confirmed:
             return f"Error: {stopped.message} | {started.message}"
-        loaded = await self._replace_save(save_name, recovering=True)
+        loaded = await self._replace_save(save_name, recovering=True, recovery_source=source, restart_run=restart_run)
+        if isinstance(loaded, ResultText):
+            return loaded.append(f" | {stopped.message} | {started.message}")
         return f"{loaded} | {stopped.message} | {started.message}"
 
     async def _replace_save(self, save_name: str, *, return_to_menu: bool = False, recovering: bool = False,
-                            source_run_id: str | None = None, expected_sha256: str | None = None) -> str:
+                            source_run_id: str | None = None, expected_sha256: str | None = None,
+                            recovery_source: CheckpointSource | None = None, restart_run: bool = False) -> str:
         """同一个连接负责加载与验证；确认窗口内不重复发送加载命令。"""
         from civ_mcp import checkpoints, game_lifecycle
         from civ_mcp.narrate import narrate_score_comparison
@@ -2872,18 +3036,20 @@ class GameState:
         if historical and (not source_run_id or not expected_sha256):
             return 'Error: Historical loading requires both source_run_id and expected_sha256; no load sent.'
 
-        def target_identity():
+        def target_checkpoint():
             if not historical:
-                return checkpoints.expected_checkpoint(save_name)
+                return checkpoints.verified_checkpoint(save_name, allow_baseline=restart_run or not (return_to_menu or recovering))
             record = checkpoints.archived_checkpoint(save_name, source_run_id, expected_sha256)
-            return None if record is None else (record['civilization'], record['seed'], record['turn'])
+            return None if record is None else CheckpointSource.from_record(record)
 
         source_record = checkpoints.archived_checkpoint(save_name, source_run_id, expected_sha256) if historical else None
-        expected = ((source_record['civilization'], source_record['seed'], source_record['turn']) if source_record else None) if historical else target_identity()
-        if expected is None:
+        expected_source = ((CheckpointSource.from_record(source_record) if source_record else None)
+                           if historical else recovery_source or target_checkpoint())
+        if expected_source is None:
             if historical:
                 return 'Error: HISTORICAL_CHECKPOINT_UNVERIFIED|Source run, registered identity or SHA-256 does not match; no load sent. Preserve the source and inspect its original checkpoint record.'
             return _unregistered_checkpoint_message(save_name, "no load sent")
+        expected = expected_source.identity
         saved_score = source_record['score'] if historical else checkpoints.expected_score(save_name)
         submitted = False
         replacing = recovering
@@ -2892,6 +3058,7 @@ class GameState:
                 if return_to_menu:
                     # Install the barrier before ExitToMainMenu can be submitted.
                     # The helper only releases it when native code proves no exit ran.
+                    self._replacement_journal_id = current_journal_id()
                     self._pending_load = True
                     replacing = True
                     menu = await game_lifecycle.return_to_main_menu_result(self.conn)
@@ -2910,19 +3077,25 @@ class GameState:
                         frontend = await game_lifecycle.is_in_frontend(self.conn)
                         if frontend is False:
                             message = "A game is loaded; return to the main menu first."
-                            return ("ERR:OUTCOME_UNKNOWN|" if replacing else "Error: ") + message
+                            if replacing:
+                                return "ERR:OUTCOME_UNKNOWN|" + message
+                            return _checkpoint_refusal("Error: " + message, "MAIN_MENU_REQUIRED")
                         if frontend is True and "MainMenu" in self.conn.lua_states.values():
                             break
                     except (OSError, LuaError, ValueError):
                         pass
                     await asyncio.sleep(2)
-                if target_identity() != expected:
-                    prefix = "ERR:OUTCOME_UNKNOWN|" if replacing else "Error: "
-                    return prefix + "Checkpoint file changed before load; no load sent."
+                if target_checkpoint() != expected_source:
+                    message = "Checkpoint file changed before load; no load sent."
+                    if replacing:
+                        return "ERR:OUTCOME_UNKNOWN|" + message
+                    return _checkpoint_refusal("Error: " + message, "CHECKPOINT_CHANGED")
+                self._replacement_journal_id = current_journal_id()
                 self._pending_load = True
                 # A cancelled transport may already have dispatched the native load.
                 submitted = True
-                result = await game_lifecycle.load_save_from_frontend_result(self.conn, save_name)
+                result = await game_lifecycle.load_save_from_frontend_result(
+                    self.conn, save_name, verify_target=lambda: target_checkpoint() == expected_source)
                 submitted = result.status in {"submitted", "unknown"}
                 if not submitted:
                     self._pending_load = replacing
@@ -2949,8 +3122,9 @@ class GameState:
                                 final_turn, final_ready = await read_turn_state(self)
                                 if final_identity != identity or final_turn != ov.turn or final_ready is not True:
                                     raise ValueError("Loaded state changed or became unreadable during snapshot confirmation")
-                                if target_identity() != expected:
+                                if target_checkpoint() != expected_source:
                                     return "ERR:OUTCOME_UNKNOWN|Checkpoint file changed during load; recovery not verified."
+                                result_data = {"checkpoint_verified": True, "save_name": save_name, "turn": ov.turn}
                                 if historical:
                                     ownership_error = checkpoints.begin_archived_run(save_name, source_run_id, expected_sha256)
                                     if ownership_error:
@@ -2959,9 +3133,20 @@ class GameState:
                                     ownership_error = checkpoints.begin_baseline_run(save_name)
                                     if ownership_error:
                                         return ownership_error
+                                    if restart_run:
+                                        run = checkpoints.current_run()
+                                        if run is None or run.baseline_sha256 != expected_source.sha256 or run.identity != identity:
+                                            return "ERR:OUTCOME_UNKNOWN|The new run marker could not be verified."
+                                        result_data = {"run_restarted": True, "run_id": run.run_id,
+                                                       "save_name": save_name, "turn": ov.turn, "baseline_sha256": run.baseline_sha256}
+                                complete_submission(self._replacement_journal_id)
                                 self._pending_load = False
                                 score_comparison = narrate_score_comparison(saved_score, checkpoints.score_evidence(ov))
-                                return f"Loaded {save_name}: {identity[0]}, seed {identity[1]}, turn {ov.turn}.\n{score_comparison}"
+                                return ResultText(
+                                    f"Loaded {save_name}: {identity[0]}, seed {identity[1]}, turn {ov.turn}.\n{score_comparison}",
+                                    kind="action", status="confirmed",
+                                    data=result_data,
+                                )
                     except (OSError, LuaError, ValueError):
                         self._pending_load = True
                     await asyncio.sleep(2)
@@ -2974,7 +3159,9 @@ class GameState:
                 self._pending_load = True
             await self.conn.disconnect()
             if not submitted and not replacing:
-                return "Error: MainMenu was not ready within 180 seconds; no load command was sent."
+                return _checkpoint_refusal(
+                    f"Error: MainMenu was not ready within {LOAD_TIMEOUT:g} seconds; no load command was sent.",
+                    "MAIN_MENU_UNAVAILABLE")
             return "ERR:OUTCOME_UNKNOWN|Session replacement was not confirmed within 180 seconds. Use explicit restart_and_load for fault recovery."
 
     @_guard_pending_mutation

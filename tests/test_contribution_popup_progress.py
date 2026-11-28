@@ -1,6 +1,7 @@
 """Pending contributions can release native popup holds through real MCP dispatch."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 
 import anyio
@@ -13,6 +14,8 @@ from test_royal_contribution import ContributionConn
 
 
 class PopupContributionConn(ContributionConn):
+    is_connected = True
+
     def __init__(self):
         super().__init__()
         self.lua_states = {11: "ProjectBuiltPopup"}
@@ -84,6 +87,18 @@ def memory_client(monkeypatch, tmp_path):
     return client
 
 
+async def acknowledge_popup(session, closed):
+    # A completed popup has its own delivery while the contribution stays pending.
+    receipt_id = closed.structuredContent["runtime_receipt"]
+    snapshot = await session.call_tool("get_runtime_status", {})
+    assert not snapshot.isError, snapshot.content
+    status = json.loads(snapshot.content[0].text)
+    assert [row["tool"] for row in status["crash_recovery"]["receipt"]["requests"]] == ["dismiss_popup"]
+    assert status["pending"]["action"]
+    ack = await session.call_tool("ack_runtime_result", {"receipt_id": receipt_id})
+    assert not ack.isError
+
+
 def test_explicit_popup_close_preserves_pending_contribution_until_original_evidence(memory_client):
     async def scenario():
         conn = PopupContributionConn()
@@ -95,6 +110,7 @@ def test_explicit_popup_close_preserves_pending_contribution_until_original_evid
             closed = await session.call_tool("dismiss_popup", {})
             assert conn.lua.eval('popup_closes') == 1
             assert "Dismissed: ProjectBuiltPopup" in closed.content[0].text
+            await acknowledge_popup(session, closed)
             assert "SACRIFICED" not in closed.content[0].text
             assert conn.lua.eval('__civmcpContribution.token') == token
             still_pending = await session.call_tool("unit_action", original)
@@ -118,6 +134,7 @@ def test_popup_release_delivers_the_queued_command_without_resubmission(memory_c
             assert conn.lua.eval('builder.charges') == 6
             closed = await session.call_tool("dismiss_popup", {})
             assert "Dismissed: ProjectBuiltPopup" in closed.content[0].text
+            await acknowledge_popup(session, closed)
             assert "SACRIFICED" not in closed.content[0].text
             assert conn.lua.eval('popup_closes') == 1
             confirmed = await session.call_tool("unit_action", original)

@@ -511,8 +511,8 @@ end
 {visibility}
 {witness}
 {"q.entered = true" if witness_token is not None else ""}
-UnitManager.RequestOperation(unit, UnitOperationTypes.MOVE_TO, params)
-{"q.returned = true" if witness_token is not None else ""}
+{"q.returned = " if witness_token is not None else ""}UnitManager.RequestOperation(unit, UnitOperationTypes.MOVE_TO, params){" ~= false" if witness_token is not None else ""}
+{('if not q.returned then ' + _bail("ERR:OUTCOME_UNKNOWN|Native movement returned false after entry.") + ' end') if witness_token else ""}
 local tag = hasHostile and "OK:CAPTURE_MOVE|" or "OK:MOVING_TO|"
 print(tag .. {target_x} .. "," .. {target_y} .. "|from:" .. fromX .. "," .. fromY)
 print("{SENTINEL}")
@@ -846,8 +846,18 @@ end
 
 
 def build_attack_unit(unit_index: int, target_x: int, target_y: int, *, siege_token: str | None = None) -> str:
+    from civ_mcp.lua.crash_effects import UNIT_ATTACK_WITNESS
     from civ_mcp.lua.siege import build_city_attack_branch
     city_branch = build_city_attack_branch(unit_index, target_x, target_y, siege_token) if siege_token else ""
+    attack_witness = UNIT_ATTACK_WITNESS if siege_token else ""
+
+    def send(operation):
+        if siege_token:
+            refused = _bail("ERR:OUTCOME_UNKNOWN|Native attack returned false after entry.")
+            return (f'if not trackedAttack("{siege_token}",me,unit,enemy,{target_x},{target_y},'
+                    f'UnitOperationTypes.{operation},params) then {refused} end')
+        return f'UnitManager.RequestOperation(unit, UnitOperationTypes.{operation}, params)'
+
     return f"""
 {_lua_get_unit(unit_index)}
 {_LUA_ATTACK_VISIBILITY}
@@ -914,6 +924,7 @@ end
 local params = {{}}
 params[UnitOperationTypes.PARAM_X] = {target_x}
 params[UnitOperationTypes.PARAM_Y] = {target_y}
+{attack_witness}
 if isRanged then
     if unit:GetMovesRemaining() <= 0 then
         {_bail("ERR:NO_MOVES|Unit has no movement points for ranged attack. Ranged attacks require movement. Move and attack on separate turns, or attack before moving.")}
@@ -927,7 +938,7 @@ if isRanged then
     -- GetOperationTargets returns empty for some valid targets (naval units, etc.)
     local canRanged = UnitManager.CanStartOperation(unit, UnitOperationTypes.RANGE_ATTACK, nil, params)
     if canRanged then
-        UnitManager.RequestOperation(unit, UnitOperationTypes.RANGE_ATTACK, params)
+        {send("RANGE_ATTACK")}
         print("OK:RANGE_ATTACK|target:" .. enemyName .. " at ({target_x},{target_y})|pre_hp:" .. enemyHP .. "/" .. enemyMaxHP .. "|your HP:" .. myHP .. "|range:" .. rng .. " dist:" .. dist .. beforeTag)
         print("{SENTINEL}"); return
     else
@@ -945,7 +956,7 @@ if isAir then
     if not UnitManager.CanStartOperation(unit, UnitOperationTypes.AIR_ATTACK, nil, params) then
         {_bail("ERR:AIR_ATTACK_BLOCKED|Native air target unavailable")}
     end
-    UnitManager.RequestOperation(unit, UnitOperationTypes.AIR_ATTACK, params)
+    {send("AIR_ATTACK")}
     print("OK:AIR_ATTACK|target:" .. enemyName .. " at ({target_x},{target_y})|pre_hp:" .. enemyHP .. "/" .. enemyMaxHP .. "|bomber HP:" .. myHP .. "|range:" .. rng .. " dist:" .. dist .. beforeTag)
 else
     local myCS = unitInfo and unitInfo.Combat or 0
@@ -954,7 +965,7 @@ else
     if code then
         {_bail_lua('"ERR:" .. code .. "|" .. reason')}
     end
-    UnitManager.RequestOperation(unit, UnitOperationTypes.MOVE_TO, params)
+    {send("MOVE_TO")}
     print("OK:MELEE_ATTACK|target:" .. enemyName .. " at ({target_x},{target_y})|pre_hp:" .. enemyHP .. "/" .. enemyMaxHP .. "|your HP:" .. myHP .. " CS:" .. myCS .. beforeTag)
 end
 print("{SENTINEL}")

@@ -12,7 +12,14 @@ from dataclasses import dataclass
 
 from civ_mcp.actions import _action_result
 from civ_mcp.connection import LuaError
+from civ_mcp.results import ResultText
+from civ_mcp.submission import complete_submission, enter_submission, observe_submission
+from civ_mcp.lua._helpers import native_game_identity, native_integer
 from civ_mcp.lua.congress import build_congress_receipt, build_congress_scope_guard, build_open_world_congress, build_register_wc_voter, build_hotseat_congress_handoff
+
+
+_FOLLOWING_STAGES = {"STAGE1": {"STAGE2", "RESOLUTION", "NONE"}, "STAGE2": {"RESOLUTION", "NONE"}}
+_STAGES = _FOLLOWING_STAGES.keys() | {"NONE", "RESOLUTION", "UNKNOWN"}
 
 
 @dataclass
@@ -22,8 +29,10 @@ class CongressRequest:
     intent: str
     world: tuple[str, str, str]
     turn: int
+    stage: str
     state: str = "UNKNOWN"
     invalidated: bool = False
+    journal_id: int | None = None
 
 
 class CongressProgress:
@@ -52,34 +61,55 @@ class CongressProgress:
         if len(scopes) != 1 or len(scopes[0]) != 6:
             raise ValueError('Congress world scope unavailable')
         _, owner, civ, seed, turn, stage = scopes[0]
-        int(owner); int(seed)
-        return (owner, civ, seed), int(turn), stage
+        _, seed_number = native_game_identity(civ, seed)
+        if stage not in _STAGES:
+            raise ValueError('Congress stage unavailable')
+        player = native_integer(owner, minimum=0, maximum=63)
+        return (str(player), civ, str(seed_number)), native_integer(turn, minimum=0), stage
 
     async def confirm(self, conn) -> str:
         q = self.request
         if q is None:
             return "NO_CHANGE|No pending Congress request."
+        observe_submission(q.journal_id)
         if q.invalidated:
             return self.unknown()
         # A failed fresh read must not authorize end_turn using old REGISTERED data.
         q.state = 'UNKNOWN'
         try:
             rows = await conn.execute_write(build_congress_receipt(q.kind, q.token))
-            world, _, _ = self.scope(rows)
+            scopes = [row for row in rows if row.startswith('WC_SCOPE|')]
+            for row in scopes:
+                try:
+                    observed_world, observed_turn, _ = self.scope([row])
+                except ValueError:
+                    continue
+                if observed_world != q.world or observed_turn < q.turn:
+                    q.invalidated = True
+                    return self.unknown()
+            _, now, current_stage = self.scope(scopes)
             receipts = [row.split('|') for row in rows if row.startswith('WC_RECEIPT|')]
-            if world != q.world:
-                q.invalidated = True
-                return self.unknown()
             if len(receipts) != 1 or len(receipts[0]) != 6 or receipts[0][1] != q.token:
                 return self.unknown()
             _, _, state, stage, turn, allocation = receipts[0]
-            if int(turn) != q.turn:
+            if native_integer(turn, minimum=0) != q.turn:
                 q.invalidated = True
+                return self.unknown()
+            if stage != q.stage and not (q.kind == 'votes' and q.stage == 'NONE' and stage in _FOLLOWING_STAGES):
+                return self.unknown()
+            if state == 'OPENED' and (q.kind != 'open' or stage != current_stage or now != q.turn):
+                return self.unknown()
+            if state == 'FINISHED' and (q.kind != 'votes' or now > q.turn + 1
+                                        or current_stage not in _FOLLOWING_STAGES.get(stage, ())):
+                return self.unknown()
+            if state == 'REGISTERED' and (q.kind != 'votes' or now != q.turn
+                                          or (stage != 'NONE' and stage != current_stage)):
                 return self.unknown()
             q.state = state
             if state == 'STALE':
                 q.invalidated = True
             elif state in ('OPENED', 'FINISHED', 'FAILED'):
+                complete_submission(q.journal_id)
                 self.request = None
                 if state == 'OPENED':
                     return f"WC_VOTING_ALREADY_OPEN|stage:{stage}|turn:{turn}"
@@ -105,12 +135,24 @@ class CongressProgress:
         q = self.request
         if q is None:
             return "NO_CHANGE|No pending Congress request."
+        observe_submission(q.journal_id)
         if q.kind != 'votes':
             return self.unknown()
         try:
             rows = await conn.execute_write(build_hotseat_congress_handoff(q.token, q.world, q.turn))
             receipts = [row for row in rows if row.startswith('HS_HANDOFF|')]
             if len(receipts) == 1:
+                fields = receipts[0].split('|')
+                if (len(fields) not in (7, 8) or fields[1] != f'from:{q.world[0]}'
+                        or not fields[2].startswith('to:') or not fields[3].startswith('turn:')
+                        or fields[4:7] != ['both_human:true', 'via:WORLD_CONGRESS', f'token:{q.token}']
+                        or fields[7:] not in ([], ['stage_finished:true'])):
+                    return self.unknown()
+                recipient = native_integer(fields[2][3:], minimum=0, maximum=63)
+                turn = native_integer(fields[3][5:], minimum=0)
+                if recipient == int(q.world[0]) or turn != q.turn + int(len(fields) == 8):
+                    return self.unknown()
+                complete_submission(q.journal_id)
                 self.request = None
                 self.completed = (q, receipts[0])
                 return receipts[0]
@@ -132,7 +174,9 @@ class CongressProgress:
         try:
             world, turn, stage = self.scope(await conn.execute_write(build_congress_receipt(kind, token)))
         except (OSError, TimeoutError, LuaError, ValueError):
-            return 'ERR:OUTCOME_UNKNOWN|Congress scope unavailable; no request submitted.'
+            return ResultText("ERR:OUTCOME_UNKNOWN|Congress scope unavailable; no request submitted.",
+                              kind="action", status="not_submitted", code="OUTCOME_UNKNOWN",
+                              data={"submitted": False, "next_command": "congress show"})
         # 结束回合也可能消费完成回执；紧接着的同计划重查不能登记未来投票。
         if self.completed:
             previous, result = self.completed
@@ -141,16 +185,19 @@ class CongressProgress:
                     and previous.turn <= turn <= previous.turn + 1):
                 return result
         if allows_world is not None and not allows_world((world[1], int(world[2]), int(world[0]))):
-            return 'ERR:OUTCOME_UNKNOWN|Congress cannot resolve a pending end-turn from another or unknown world; no request submitted.'
+            return ResultText("ERR:OUTCOME_UNKNOWN|Congress cannot resolve a pending end-turn from another or unknown world; no request submitted.",
+                              kind="action", status="not_submitted", code="OUTCOME_UNKNOWN",
+                              data={"submitted": False, "next_command": "congress show"})
         guard = build_congress_scope_guard(world, turn, stage)
-        self.request = CongressRequest(kind, token, intent, world, turn)
+        self.request = CongressRequest(kind, token, intent, world, turn, stage, journal_id=enter_submission())
         try:
             rows = await conn.execute_write(guard + code)
         except (OSError, TimeoutError, LuaError):
             return self.unknown()
         refusals = ('ERR:WC_SCOPE_REFUSED|', 'ERR:WC_OPEN_REFUSED|', 'ERR:WC_OPEN_UNAVAILABLE|', 'ERR:WC_CHOICES_UNKNOWN|',
                     'ERR:WC_NO_CHOICES|', 'ERR:WC_PHASE_UNKNOWN|', 'ERR:WC_PAUSED|', 'ERR:WC_VOTE_PREFERENCES|')
-        if any(row.startswith(refusals) for row in rows):
+        if len(rows) == 1 and rows[0].startswith(refusals):
+            complete_submission(self.request.journal_id)
             self.request = None
             return _action_result(rows)
         result = await self.confirm(conn)

@@ -210,8 +210,8 @@ __CONTEXT__
  end
  r.entered=true
  local requested,reason=pcall(function() UnitManager.RequestOperation(unit,r.operation,r.params) end)
- r.returned=requested
- if requested then print("OK:UNIT_CITY_ATTACK_REQUESTED|"..r.token)
+ r.returned=requested and reason~=false
+ if r.returned then print("OK:UNIT_CITY_ATTACK_REQUESTED|"..r.token)
  else print("ERR:OUTCOME_UNKNOWN|CITY_ATTACK_ENTERED|"..tostring(reason)) end
  print("__END__");return
 end
