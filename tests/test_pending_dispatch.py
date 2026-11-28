@@ -9,6 +9,12 @@ from civ_mcp import server
 
 
 class PendingGame:
+    popup_pending = False
+    congress_pending = False
+    pending_action_confirmation_entry = None
+    pending_action_tool = None
+    pending_action_kind = None
+    pending_action_blocks_mutations = False
     replacement_pending = False
     save_pending = False
     diplomacy_pending = False

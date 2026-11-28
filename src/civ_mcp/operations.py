@@ -6,6 +6,7 @@ pending behaviour from its name or confuse static validation with eligibility.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -29,6 +30,7 @@ class Operation:
 
 
 _READERS = frozenset({
+    'probe_runtime_action',
     'get_runtime_status',
     'get_game_snapshot',
     'get_decision_context',
@@ -82,6 +84,7 @@ _READERS = frozenset({
     'list_saves'
 })
 _MUTATIONS = frozenset({
+    'ack_runtime_result',
     'set_unit_formation',
     'spy_action',
     'appoint_governor',
@@ -128,7 +131,8 @@ _MUTATIONS = frozenset({
     'return_to_main_menu',
     'launch_game',
     'load_save_from_menu',
-    'restart_and_load'
+    'restart_and_load',
+    'restart_run'
 })
 _DESTRUCTIVE = frozenset({
     'end_turn',
@@ -140,7 +144,8 @@ _DESTRUCTIVE = frozenset({
     'return_to_main_menu',
     'launch_game',
     'load_save_from_menu',
-    'restart_and_load'
+    'restart_and_load',
+    'restart_run'
 })
 _IDEMPOTENT = frozenset({
     'get_runtime_status',
@@ -148,22 +153,22 @@ _IDEMPOTENT = frozenset({
     'search_research',
     'get_knowledge'
 })
-OFFLINE_TOOLS = frozenset({"get_runtime_status", "search_knowledge", "search_research", "get_knowledge"})
+OFFLINE_TOOLS = frozenset({"get_runtime_status", "ack_runtime_result", "search_knowledge", "search_research", "get_knowledge"})
 STRICT_READERS = frozenset({"get_game_snapshot", "get_decision_context", "get_city_yields",
                             "get_city_growth", "get_city_workforce", "get_combat_preview"})
 
 # Ordinary entity queries can reconcile a retained action; other reads cannot.
-_CONFIRMING_READERS = frozenset({"get_units", "get_cities"})
+_CONFIRMING_READERS = frozenset({"get_units", "get_cities", "probe_runtime_action"})
 _ALLOWED_PENDING = {
-    "congress": {"open_world_congress", "queue_wc_votes", "end_turn", "dismiss_popup", "restart_and_load"},
-    "popup": {"dismiss_popup", "restart_and_load"},
-    "replacement": {"restart_and_load"},
-    "save": {"restart_and_load"},
+    "congress": {"open_world_congress", "queue_wc_votes", "end_turn", "dismiss_popup", "restart_and_load", "restart_run"},
+    "popup": {"dismiss_popup", "restart_and_load", "restart_run"},
+    "replacement": {"restart_and_load", "restart_run"},
+    "save": {"restart_and_load", "restart_run"},
     "diplomacy": {"end_turn", "test_trade", "propose_trade", "negotiate_incoming_trade", "respond_to_trade",
-                  "respond_to_diplomacy", "dismiss_popup", "restart_and_load"},
+                  "respond_to_diplomacy", "dismiss_popup", "restart_and_load", "restart_run"},
     "turn": {"end_turn", "respond_to_diplomacy", "respond_to_trade", "negotiate_incoming_trade",
-             "queue_wc_votes", "open_world_congress", "dismiss_popup", "restart_and_load"},
-    "action": {"restart_and_load", "dismiss_popup"},
+             "queue_wc_votes", "open_world_congress", "dismiss_popup", "restart_and_load", "restart_run"},
+    "action": {"restart_and_load", "restart_run", "dismiss_popup"},
 }
 _INTERNAL_ALIASES = {
     "city_attack": "city_action", "resolve_city_capture": "city_action", "test_trade": "propose_trade",
@@ -234,6 +239,11 @@ CITY_ACTIONS = MappingProxyType({
     **{name: ActionArguments() for name in ("keep", "reject", "raze", "liberate_founder", "liberate_previous")},
 })
 
+# These are the four routes exposed by the native EspionageEscape popup.
+SPY_ESCAPE_DISTRICTS = (
+    "DISTRICT_AERODROME", "DISTRICT_HARBOR", "DISTRICT_COMMERCIAL_HUB", "DISTRICT_CITY_CENTER",
+)
+
 
 def validate_arguments(tool: str, arguments: dict) -> list[dict]:
     """Validate action-specific static conditions after the tool schema.
@@ -242,6 +252,53 @@ def validate_arguments(tool: str, arguments: dict) -> list[dict]:
     ignored optional fields. No entity existence, native eligibility or pending
     request is read here. Issues use the same field paths as schema validation.
     """
+    if tool == "restart_run" and arguments.get("abandon_current_run") is not True:
+        return [{"path": ["abandon_current_run"], "rule": "const",
+                 "message": "Explicit authorization to abandon the current run is required."}]
+    if tool == "queue_wc_votes":
+        from civ_mcp.lua.congress import encode_vote_preferences
+
+        try:
+            encode_vote_preferences(json.loads(arguments.get("votes")))
+        except (ValueError, TypeError, RecursionError) as exc:
+            return [{"path": ["votes"], "rule": "ballot", "message": str(exc)}]
+        return []
+    for name in ("unit_id", "city_id", "target_unit_id", "individual_id", "other_player_id",
+                 "player_id", "unit_index", "dedication_index", "artifact_index", "save_index",
+                 "target_owner", "joint_war_target"):
+        value = arguments.get(name)
+        if value is not None and (type(value) is not int or value < 0):
+            return [{"path": [name], "rule": "minimum", "message": f"{name} must be a nonnegative integer."}]
+    if tool == "get_decision_context" and isinstance(arguments.get("city_ids"), list):
+        for index, city_id in enumerate(arguments["city_ids"]):
+            if type(city_id) is not int or city_id < 0:
+                return [{"path": ["city_ids", index], "rule": "minimum", "message": "City IDs must be nonnegative integers."}]
+    if tool == "get_public_report" and "target_player" in arguments:
+        target = arguments["target_player"]
+        if type(target) is not int or target < -1:
+            return [{"path": ["target_player"], "rule": "minimum",
+                     "message": "Use a nonnegative player ID, or -1 for the default report scope."}]
+    player_id = arguments.get("player_id")
+    if tool == "choose_artifact" and player_id is not None and player_id > 63:
+        return [{"path": ["player_id"], "rule": "maximum", "message": "Use a current native player ID from 0 to 63."}]
+    if tool == "get_city_production":
+        item_type, item_name = arguments.get("item_type"), arguments.get("item_name")
+        if (item_type is None) != (item_name is None):
+            return [{"path": ["item_type" if item_type is None else "item_name"], "rule": "dependentRequired",
+                     "message": "Provide both item_type and item_name to inspect a production item."}]
+        if item_type is not None and item_type not in ("UNIT", "BUILDING"):
+            return [{"path": ["item_type"], "rule": "enum", "message": "Use UNIT or BUILDING for the production quote."}]
+        if item_name is not None and (not isinstance(item_name, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", item_name)):
+            return [{"path": ["item_name"], "rule": "pattern", "message": "Use the full native production item name."}]
+        return []
+    if tool == "spy_action":
+        action = arguments.get("action")
+        if isinstance(action, str) and action.partition(":")[0].lower() == "escape":
+            route = action.partition(":")[2].strip().upper()
+            if route not in SPY_ESCAPE_DISTRICTS:
+                return [{"path": ["action"], "rule": "enum",
+                         "message": f"Unknown spy escape route {route!r}; choose {', '.join(SPY_ESCAPE_DISTRICTS)}"}]
+        return []
     if tool == "respond_to_trade":
         fingerprint = arguments.get("expected_fingerprint")
         if arguments.get("accept") is True or fingerprint is not None:

@@ -14,6 +14,7 @@ import asyncio
 import logging
 import uuid
 
+from civ_mcp.submission import enter_untracked_send
 from civ_mcp import tuner_client
 from civ_mcp.lua._helpers import SENTINEL
 
@@ -40,6 +41,9 @@ class GameConnection:
         self.lua_states: dict[int, str] = {}  # index -> name
         self.gamecore_index: int | None = None
         self.ingame_index: int | None = None
+        self.send_attempts = 0
+        self.controller_epoch: int | None = None
+        self._wire_sequence = 0
 
     @property
     def is_connected(self) -> bool:
@@ -62,6 +66,9 @@ class GameConnection:
                     continue
                 name = raw_states[i + 1]
                 i += 2
+                previous = self.lua_states.get(index)
+                if previous is not None and previous != name:
+                    raise ConnectionError(f"conflicting Lua context names for index {index}: {previous!r}, {name!r}")
                 self.lua_states[index] = name
                 if name == "GameCore_Tuner" and self.gamecore_index is None:
                     self.gamecore_index = index
@@ -190,7 +197,14 @@ class GameConnection:
         # Keep print local to this request. Late event callbacks retain their old
         # prefix, so they cannot become a later command's output or completion.
         # Legacy builder sentinels remain harmless data inside this boundary.
-        prefix = f"CIVMCP|{uuid.uuid4().hex}|"
+        if self.controller_epoch is None:
+            token = uuid.uuid4().hex
+        else:
+            self._wire_sequence += 1
+            if self._wire_sequence >= 2**64:
+                raise LuaError("FireTuner request sequence exhausted")
+            token = f"D{self.controller_epoch:016x}{self._wire_sequence:016x}"
+        prefix = f"CIVMCP|{token}|"
         output_prefix = prefix + "OUT|"
         completion = prefix + "END"
         wrapped = f"""do
@@ -211,6 +225,8 @@ end"""
             # Sending and reading share one deadline. A cancelled partial frame
             # is retired by _execute_and_collect, never drained or replayed.
             async with asyncio.timeout(timeout):
+                enter_untracked_send()
+                self.send_attempts += 1
                 await tuner_client.send_message(
                     self._writer, tuner_client.TAG_COMMAND, f"CMD:{state_index}:{wrapped}"
                 )

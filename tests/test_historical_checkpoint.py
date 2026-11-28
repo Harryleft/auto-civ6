@@ -42,6 +42,23 @@ def test_explicit_historical_source_never_becomes_ordinary_old_run_recovery(tmp_
     assert checkpoints.expected_checkpoint('new')==('sumeria',-1896272000,151)
 
 
+def test_historical_run_rejects_registration_if_source_binding_changes(tmp_path, monkeypatch):
+    record = archive(tmp_path, monkeypatch)
+    assert checkpoints.begin_archived_run("source", record["run_id"], record["sha256"]) is None
+    marker = checkpoints.CHECKPOINT_DIR / "current-run.json"
+    data = json.loads(marker.read_text())
+    assert data["civilization"] == "sumeria" and data["seed"] == record["seed"]
+    with pytest.raises(ValueError, match="historical source"):
+        checkpoints.check_overwrite_target("source")
+    data["source_checkpoint"]["sha256"] = "f" * 64
+    marker.write_text(json.dumps(data))
+    assert checkpoints.current_run() is None
+    (tmp_path / "new.Civ6Save").write_bytes(b"game completed an unowned save")
+    checkpoints.mark_complete("new")
+    assert "OUTCOME_UNKNOWN" in checkpoints.record_checkpoint("new", ("sumeria", record["seed"]), 151)
+    assert checkpoints.expected_checkpoint("new") is None
+
+
 @pytest.mark.parametrize('change',['hash','run','file','unregistered'])
 def test_archived_source_requires_exact_registered_identity_and_bytes(tmp_path,monkeypatch,change):
     record=archive(tmp_path,monkeypatch)

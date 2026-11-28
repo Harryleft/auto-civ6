@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from typing import Callable, TextIO
+from uuid import uuid4
 
 from civ_mcp.devtools.evidence import CommandError, Evidence, now
 from civ_mcp.devtools.knowledge import check_interpreter
@@ -30,7 +31,8 @@ HELP = {
                  "usage": "help [TOPIC [COMMAND]]", "output": "One JSON object per line; prompts use stderr."},
     "tools": {"usage": "tools [NAME]", "description": "Protocol diagnostics: list internal names, or inspect one tool's inputSchema and annotations. Normal gameplay uses named commands.",
               "examples": ["tools", "tools get_runtime_status"]},
-    "pending": {"usage": "pending", "description": "Read Runtime facts and match a lost query's action receipt without game I/O."},
+    "pending": {"usage": "pending [--probe JOURNAL_ID | --ack RECEIPT_ID]",
+                "description": "Read live and recovered requests. Acknowledge an exact stored result without game I/O."},
     "state": {"usage": "state overview|units|cities|turn|snapshot|decision", "aliases": STATES,
               "description": "Query current game state through MCP. These queries are unavailable in --offline mode."},
     "verify": {"usage": "verify state", "description": "Run a bounded live read-only snapshot check in this same MCP session; no game mutations or retries."},
@@ -188,7 +190,56 @@ def _matches_action_confirmation(receipt, request_id) -> bool:
     facts = receipt.get("data")
     return (receipt.get("kind") == "action" and receipt.get("status") == "confirmed"
             and isinstance(facts, dict) and facts.get("request_id") == request_id
-            and facts.get("submitted") is True)
+            and (facts.get("submitted") is True
+                 or (facts.get("submitted") is False and facts.get("noop") is True)))
+
+
+def _owns_client_request(row: dict, token: str) -> bool:
+    confirmations = row.get("confirmation_client_request_ids", [])
+    return row.get("client_request_id") == token or (isinstance(confirmations, list) and token in confirmations)
+
+
+def _matches_write_delivery(receipt, unknown: dict, session_id: str) -> bool:
+    """Bind delivery to this RPC, and a confirming query to its original native action."""
+    token = unknown.get("client_request_id")
+    if (not isinstance(token, str) or re.fullmatch(r"[0-9a-f]{32}", token) is None or not isinstance(receipt, dict)
+            or type(receipt.get("journal_id")) is not int or receipt["journal_id"] < 1
+            or not isinstance(receipt.get("requests"), list)):
+        return False
+    rows = receipt["requests"]
+    if (not all(isinstance(row, dict) and type(row.get("journal_id")) is int for row in rows)
+            or not any(row["journal_id"] == receipt["journal_id"] for row in rows)):
+        return False
+    originals = [row for row in rows if _owns_client_request(row, token)]
+    if len(originals) != 1 or originals[0].get("session_id") != session_id:
+        return False
+    original = originals[0]
+    if (not isinstance(original.get("tool"), str)
+            or original["journal_id"] <= 0 or operation(original["tool"]) is not operation(unknown["tool"])):
+        return False
+    outcome = explicit_outcome({"structuredContent": {"outcome": receipt.get("outcome")}})
+    if outcome is None:
+        return False
+    action_id = original.get("action_request_id")
+    if receipt.get("tool") == original.get("tool") and receipt["journal_id"] == original["journal_id"]:
+        if outcome["kind"] != "action":
+            return False
+        if token != original.get("client_request_id"):
+            return outcome["code"] is None and _matches_action_confirmation(outcome, action_id)
+        if outcome["status"] == "not_submitted":
+            return outcome["data"].get("submitted", False) is False
+        if receipt["tool"] == "restart_run" and (receipt.get("retirement_reason") != "abandoned_run"
+                                                 or outcome["data"].get("run_restarted") is not True):
+            return False
+        if action_id and "request_id" in outcome["data"] and outcome["data"]["request_id"] != action_id:
+            return False
+        return outcome["status"] == "confirmed" and outcome["code"] is None
+    # An entity list may fail to parse *after* its independent owner already
+    # confirmed the native action. Only the nested action outcome can prove it.
+    confirmation = explicit_outcome({"structuredContent": {"outcome": outcome["data"].get("action_confirmation")}})
+    return (receipt.get("tool") in {"get_units", "get_cities"} and receipt.get("checkpoint_recovery") is False
+            and outcome["kind"] == "query" and confirmation is not None and confirmation["code"] is None
+            and _matches_action_confirmation(confirmation, action_id))
 
 
 @contextmanager
@@ -222,6 +273,7 @@ class DebugSession:
         self.tools = {}
         self.identity = None
         self.transport_unknown = None
+        self.saved_write_delivery = None
         self.identity_lost = False
         from civ_mcp.devtools.turn_timing import TurnTiming
         self.timing = TurnTiming()
@@ -299,6 +351,11 @@ class DebugSession:
         owners = [row["owner"] for row in requests]
         if len(set(owners)) != len(owners) or set(owners) != {owner for owner, active in flags.items() if active}:
             raise CommandError("RUNTIME_STATUS_INVALID", "Pending flags do not match the original request owners")
+        recovery = value.get("crash_recovery")
+        if recovery is not None and (not isinstance(recovery, dict)
+                or recovery.get("status") not in {"pending", "settled", "unavailable"}
+                or not isinstance(recovery.get("next_command"), str)):
+            raise CommandError("RUNTIME_STATUS_INVALID", "Server returned malformed crash recovery facts")
         if self.identity is None:
             self.identity = (session_id, process_id)
         if self.shared_pending_path is not None:
@@ -328,6 +385,45 @@ class DebugSession:
         value = await self.runtime()
         self.event("session_ready", runtime=value, offline=self.offline, compact=self.compact, help="help [TOPIC [COMMAND]]")
 
+    async def acknowledge_runtime_result(self, receipt_id: int):
+        try:
+            result = await self.client.call_tool("ack_runtime_result", {"receipt_id": receipt_id})
+        except Exception as exc:
+            raise CommandError("RUNTIME_ACK_FAILED", "The Runtime delivery acknowledgement was interrupted",
+                               hint="Run pending to inspect the retained receipt before any new write.") from exc
+        outcome = explicit_outcome(result.model_dump(mode="json"))
+        if result.isError or not outcome or outcome["data"].get("acknowledged") != receipt_id:
+            raise CommandError("RUNTIME_ACK_FAILED", "Runtime did not acknowledge the exact stored result",
+                               hint="Run pending to inspect the retained receipt before any new write.")
+
+    async def recover_write_delivery(self, runtime: dict) -> dict | None:
+        if runtime.get("supports_client_request_id") is not True or "crash_recovery" not in runtime:
+            return None
+        recovery = runtime["crash_recovery"]
+        proof = self.saved_write_delivery
+        if recovery is not None:
+            receipt = recovery.get("receipt")
+            original = self.transport_unknown
+            abandonment = original.get("abandonment") if original else None
+            if abandonment and isinstance(receipt, dict) and receipt.get("retirement_reason") == "abandoned_run":
+                original = abandonment
+            if (recovery["status"] != "settled"
+                    or not _matches_write_delivery(receipt, original, runtime["session_id"])):
+                return None
+            proof = {"lost_write": self.transport_unknown, "runtime_receipt": receipt}
+            if self._record_receipt("transport-recovered", proof) is not None:
+                raise CommandError("EVIDENCE_UNAVAILABLE", "Could not save the original write result. Run pending.")
+            self.saved_write_delivery = proof
+            await self.acknowledge_runtime_result(receipt["journal_id"])
+        elif proof is None:
+            return None
+        # With no receipt, only our already recorded proof can resolve a lost
+        # acknowledgement reply. runtime() verifies the same process/session.
+        self.transport_unknown = None
+        self.saved_write_delivery = None
+        self.state.pop("transport_unknown", None)
+        return proof
+
     async def call(self, tool: str, arguments: dict, *, dry_run: bool = False,
                    changes: bool = False, since: str | None = None, help_command: str = "help"):
         if tool == "run_lua" and not self.developer:
@@ -355,17 +451,20 @@ class DebugSession:
         capability = operation(tool)
         readonly = (capability.readonly if tool in OPERATIONS else
                     bool(self.tools[tool].annotations and self.tools[tool].annotations.readOnlyHint is True))
+        abandonment = tool == "restart_run" and arguments.get("abandon_current_run") is True
+        transport_blocked = self.identity_lost or (self.transport_unknown and (
+            not abandonment or self.transport_unknown.get("abandonment") or self.transport_unknown["tool"] == "restart_run"))
         if dry_run:
             self.event("dry_run", tool=tool, arguments=arguments, schema_valid=True, static_arguments_valid=True,
                        potentially_mutating=not bool(readonly), would_send=False,
                        local_policy_allows_execution=not (self.offline and tool not in OFFLINE_TOOLS)
-                           and not bool((self.transport_unknown or self.identity_lost) and not readonly),
+                           and not bool(transport_blocked and not readonly),
                        scope="schema_only", pending_checked=False,
                        hint="Preview checks input schema and static argument combinations only. Query current state before using IDs/coordinates; Runtime still enforces pending and game rules.")
             return
         if self.offline and tool not in OFFLINE_TOOLS:
             raise CommandError("OFFLINE_ONLY", f"{tool} is unavailable in --offline sessions")
-        if (self.transport_unknown or self.identity_lost) and not readonly:
+        if transport_blocked and not readonly:
             raise CommandError(
                 "TRANSPORT_UNRESOLVED",
                 "An RPC outcome/identity is unknown; only read-only inspection is allowed",
@@ -374,20 +473,35 @@ class DebugSession:
                      "or keep it for evidence. Never start a second controller for the same game.",
             )
         runtime = await self.runtime()
+        if abandonment and (runtime.get("crash_recovery") or {}).get("status") == "settled":
+            raise CommandError("RUNTIME_ACK_REQUIRED", "Deliver the previous terminal result before starting a new run.",
+                               hint="Run pending and acknowledge the retained receipt first.")
         self.decision_display.before_call(tool)
         if operation(tool).reject_shared_pending and runtime.get("shared_pending"):
             raise CommandError("VERIFY_PENDING", "A shared hotseat request still owns this run",
                                hint="Inspect pending and confirm its original intent; a snapshot cannot retire or bypass the shared request.")
-        request = self.event("tool_started", tool=tool, arguments=arguments)
+        binding = {}
+        if (not readonly and capability.game_io and tool in OPERATIONS
+                and runtime.get("supports_client_request_id") is True):
+            binding["client_request_id"] = uuid4().hex
+        request = self.event("tool_started", tool=tool, arguments=arguments, **binding)
         if "event_log_error" in request and capability.may_confirm_pending:
             raise CommandError("EVIDENCE_UNAVAILABLE", "The operation was stopped before sending because its start could not be recorded.",
                                hint="Restore write access to debug.jsonl, then use pending to check the same session.")
+        if abandonment and self.transport_unknown:
+            if not binding:
+                raise CommandError("TRANSPORT_UNRESOLVED", "This Runtime cannot bind an explicit restart to its delivery.")
+            restart = {"tool": tool, "arguments": arguments, "request_sequence": request["sequence"], **binding}
+            if self._record_receipt("transport-unknown", {**self.transport_unknown, "abandonment": restart}):
+                raise CommandError("EVIDENCE_UNAVAILABLE", "Could not retain the original uncertain intent before abandoning the run.")
+            self.transport_unknown["abandonment"] = restart
         self.state["tool_calls"] += 1
         try:
             # No retries, process replacement or client-side action confirmation.
-            result = await self.client.call_tool(tool, arguments)
+            metadata = {"meta": {"civ6/requestId": binding["client_request_id"]}} if binding else {}
+            result = await self.client.call_tool(tool, arguments, **metadata)
         except Exception as exc:
-            unknown = {"tool": tool, "arguments": arguments, "request_sequence": request["sequence"],
+            unknown = {"tool": tool, "arguments": arguments, "request_sequence": request["sequence"], **binding,
                        "error": f"{type(exc).__name__}: {exc}"}
             if readonly and not capability.may_confirm_pending:
                 self.event("tool_outcome_unknown", request=request["sequence"], **unknown,
@@ -433,10 +547,20 @@ class DebugSession:
                                        owner=self.identity, since=since)
         if self.compact:
             displayed = compact_result(displayed)
-        self.event("tool_result", request=request["sequence"], tool=tool,
-                   is_error=error is not None, protocol_is_error=bool(result.isError),
-                   error=error, result=displayed, disposition=disposition, hint=disposition["hint"],
-                   **({"evidence_error": evidence_error} if evidence_error is not None else {}))
+        event = self.event("tool_result", request=request["sequence"], tool=tool,
+                           is_error=error is not None, protocol_is_error=bool(result.isError),
+                           error=error, result=displayed, disposition=disposition, hint=disposition["hint"],
+                           **({"evidence_error": evidence_error} if evidence_error is not None else {}))
+        receipt_id = (result.structuredContent or {}).get("runtime_receipt")
+        if abandonment and self.transport_unknown:
+            if outcome and outcome["status"] == "not_submitted" and outcome["data"].get("submitted") is False:
+                self.transport_unknown.pop("abandonment", None)
+            elif outcome and outcome["data"].get("run_restarted") is True and evidence_error is None and "event_log_error" not in event:
+                await self.recover_write_delivery(await self.runtime())
+            return result
+        if (type(receipt_id) is int and evidence_error is None and "event_log_error" not in event
+                and not (self.transport_unknown or {}).get("client_request_id")):
+            await self.acknowledge_runtime_result(receipt_id)
         return result
 
     async def verify_state(self, *, expected_turn: int | None = None, expected_civilization: str | None = None):
@@ -446,7 +570,8 @@ class DebugSession:
     async def close_request(self, abandon: bool, eof: bool = False, *, dry_run: bool = False) -> bool:
         try:
             runtime = await self.runtime()
-            unresolved = runtime["has_pending"] or bool(runtime.get("shared_pending")) or bool(self.transport_unknown)
+            unresolved = (runtime["has_pending"] or bool(runtime.get("shared_pending"))
+                          or bool(runtime.get("crash_recovery")) or bool(self.transport_unknown))
         except Exception as exc:
             unresolved = True
             self.state["close_status_error"] = f"{type(exc).__name__}: {exc}"
@@ -561,13 +686,42 @@ class DebugSession:
                 self.event("tool_schema", tool=self.tools[parts[1]].model_dump(mode="json"))
             else:
                 raise CommandError("UNKNOWN_TOOL", f"Unknown tool: {parts[1]}")
+        elif head == "pending" and len(parts) == 3 and parts[1] == "--probe" and re.fullmatch(r"[1-9][0-9]{0,18}", parts[2]):
+            await self.call("probe_runtime_action", {"journal_id": int(parts[2])})
+        elif head == "pending" and len(parts) == 3 and parts[1] == "--ack" and re.fullmatch(r"[1-9][0-9]{0,18}", parts[2]):
+            receipt_id = int(parts[2])
+            runtime = await self.runtime()
+            recovery = runtime.get("crash_recovery") or {}
+            receipt = recovery.get("receipt") if recovery.get("status") == "settled" else None
+            if not isinstance(receipt, dict) or receipt.get("journal_id") != receipt_id:
+                raise CommandError("RUNTIME_ACK_FAILED", "No exact settled result for this ID. Run pending.")
+            if self._record_receipt(f"runtime-recovered-{receipt_id}", receipt) is not None:
+                raise CommandError("EVIDENCE_UNAVAILABLE", "Could not save the recovered Runtime result. Run pending.")
+            recovered = None
+            if self.transport_unknown and (self.transport_unknown.get("client_request_id") or self.transport_unknown.get("abandonment")):
+                recovered = await self.recover_write_delivery(runtime)
+            if recovered is None:
+                await self.acknowledge_runtime_result(receipt_id)
+            self.event("runtime_result_acknowledged", journal_id=receipt_id, recovered_confirmation=recovered)
         elif head == "pending" and len(parts) == 1:
             runtime = await self.runtime()
             requests = runtime.get("pending_requests", [])
             command = requests[0]["next_command"] if requests else "turn status" if runtime["has_pending"] else None
+            if runtime.get("crash_recovery"):
+                command = runtime["crash_recovery"]["next_command"]
             recovered = None
             evidence_error = None
-            if self.transport_unknown:
+            if self.transport_unknown and (self.transport_unknown.get("client_request_id") or self.transport_unknown.get("abandonment")):
+                recovered = await self.recover_write_delivery(runtime)
+                if recovered is not None:
+                    runtime = await self.runtime()
+                    remaining = runtime.get("crash_recovery") or next(iter(runtime["pending_requests"]), {})
+                    command = remaining.get("next_command")
+                elif not runtime.get("crash_recovery"):
+                    command = next((row["next_command"] for row in requests
+                                    if self.transport_unknown.get("client_request_id") and _owns_client_request(row, self.transport_unknown["client_request_id"])
+                                    and row["next_command"] in {"unit list", "city list"}), "state overview")
+            elif self.transport_unknown:
                 unknown = self.transport_unknown
                 action_id = unknown.get("action_request_id")
                 receipt = runtime.get("last_action_confirmation")
@@ -578,6 +732,14 @@ class DebugSession:
                     self.transport_unknown = None
                     self.state.pop("transport_unknown", None)
                     evidence_error = self._record_receipt("transport-recovered", recovered)
+                    recovery = runtime.get("crash_recovery")
+                    if recovery and recovery["status"] == "settled" and evidence_error is None:
+                        stored = recovery["receipt"]
+                        delivery = (stored["outcome"] or {}).get("data", {}).get("action_confirmation")
+                        if _matches_action_confirmation(delivery, action_id):
+                            await self.acknowledge_runtime_result(stored["journal_id"])
+                            runtime = await self.runtime()
+                            command = None
                 elif same_action_pending:
                     command = "city list" if unknown["tool"] == "get_cities" else "unit list"
                 else:

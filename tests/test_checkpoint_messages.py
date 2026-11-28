@@ -19,7 +19,7 @@ from civ_mcp.game_state import GameState
 def prepare(monkeypatch, tmp_path):
     monkeypatch.setattr(checkpoints, "CHECKPOINT_DIR", tmp_path / "records")
     monkeypatch.setattr(game_launcher, "SINGLE_SAVE_DIR", str(tmp_path))
-    assert checkpoints.begin_baseline_run() is None
+    assert checkpoints.begin_baseline_run("benchmark_gold_tun_1") is None
     for name, payload, turn in (("run_t51", b"t51", 51), ("run_t60", b"t60", 60)):
         (tmp_path / f"{name}.Civ6Save").write_bytes(payload)
         checkpoints.mark_complete(name)

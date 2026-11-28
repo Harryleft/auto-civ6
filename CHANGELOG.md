@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- P0 · 实体参数在 CLI 和 Runtime 提交前校验。连接记录发送尝试，能证实零发送的异常可释放本次意图。
+- P1 · 动作、回合、交易、议会、存档和进程操作标记各自的提交边界，预检失败可以返回 `not_submitted`。
+- P2 · SQLite 保存请求状态。领域所有者按原日志 ID 确认结果，CLI 可查看状态并签收对应回执。旧的未决记录按未知迁移。
+- P3 · 恢复限于当前轮次的已验证检查点。显式执行 `game restart-run BASELINE --execute` 可另开一轮，成功后保存旧意图和 `abandoned_run` 回执。
+
 The focus shifted from running games to packaging the results. The dataset publisher pipeline exports all telemetry to HuggingFace with Croissant 1.1 metadata for the NeurIPS Evaluations & Datasets track submission. Several reliability features landed in parallel from ongoing eval runs across the fleet.
 
 - **HuggingFace dataset publisher**: End-to-end pipeline (`scripts/publish_hf/`) for staging, exporting parquet tables, generating Croissant 1.1 metadata, validating, and uploading to HuggingFace.

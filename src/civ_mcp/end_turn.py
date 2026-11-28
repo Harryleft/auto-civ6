@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sqlite3
 import time
 import uuid
 from typing import Callable, Protocol
@@ -13,6 +14,7 @@ import civ_mcp.narrate as nr
 from civ_mcp import lua as lq
 from civ_mcp.connection import GameConnection, LuaError
 from civ_mcp.results import ResultText
+from civ_mcp.submission import complete_submission, enter_submission, observe_submission
 from civ_mcp.game_lifecycle import visible_information_popups
 from civ_mcp.lua.congress import build_congress_phase_query, parse_congress_phase
 from civ_mcp.lua.turn_readiness import build_turn_readiness_query
@@ -50,6 +52,22 @@ LOCAL_READINESS_FACTS = (
     "units_have_moves", "city_range_attack", "queued_move_current",
 )
 LOCAL_ACTION_REASONS = {"BLOCKED", "QUEUED_MOVE_CURRENT", "UNITS_HAVE_MOVES", "CITY_RANGE_ATTACK"}
+_TURN_REFUSAL_REASONS = LOCAL_ACTION_REASONS | {
+    "WORLD_UNKNOWN", "WORLD_CHANGED", "TURN_CHANGED", "NOT_READY", "UNKNOWN",
+    "ALREADY_SENT", "UI_PROCESSING", "CANNOT_END_TURN", "READINESS_UNKNOWN",
+}
+
+
+def _native_turn_refusal(rows: list[str]) -> str | None:
+    """Recognize only a complete pre-request receipt from build_end_turn."""
+    replies = [row for row in rows if not row.startswith("END_TURN_DETAIL|")]
+    if len(replies) == 1:
+        prefix = "END_TURN|NOT_SUBMITTED|"
+        if replies[0].startswith(prefix):
+            reason = replies[0][len(prefix):]
+            if reason in _TURN_REFUSAL_REASONS:
+                return reason
+    return None
 
 
 @dataclass
@@ -384,6 +402,7 @@ class TurnProgress:
         self.reset()
 
     def reset(self) -> None:
+        self.journal_id: int | None = None
         self.pending = False
         self.from_turn: int | None = None
         self.attempt_token: str | None = None
@@ -539,6 +558,7 @@ class TurnProgress:
         # Retire the request before presentation. No report failure may restore
         # a confirmed mutation or cause it to be sent again.
         previous = self.baseline
+        complete_submission(self.journal_id)
         self.reset()
         try:
             message = await gs.report_turn_advance(before, after, previous)
@@ -551,6 +571,8 @@ class TurnProgress:
     async def execute(self, gs: TurnContext) -> str:
         """Send at most one request and preserve uncertainty until advancement is seen."""
         confirming = self.pending
+        if confirming:
+            observe_submission(self.journal_id)
         if self._scope_invalid:
             return self._scope_error()
         if gs.pending_action_summary:
@@ -612,12 +634,26 @@ class TurnProgress:
                 self.from_turn = turn_before
                 self.submitted_at = time.monotonic()
                 self.attempt_token = uuid.uuid4().hex
+                record = getattr(gs, "record_native_action", None)
+                if record is not None:
+                    from civ_mcp.actions import _ActionScope
+                    from civ_mcp.crash_effects import NativeEffectWitness
+
+                    try:
+                        scope = _ActionScope(self.world[0], self.world[1], turn_before, self.world[2])
+                        record(NativeEffectWitness("end_turn", (), self.attempt_token), self.attempt_token, scope)
+                    except (OSError, sqlite3.Error, ValueError):
+                        self.reset()
+                        return self._outcome("Native end-turn witness could not be recorded; no request sent.",
+                                             status="not_submitted")
                 try:
-                    receipt = await gs.conn.execute_write(lq.build_end_turn(turn_before, self.world, request_token=self.attempt_token))
-                    refused = [line for line in receipt if line.startswith("END_TURN|NOT_SUBMITTED|")]
-                    if len(refused) == 1 and "END_TURN|SUBMITTED" not in receipt:
-                        reason = refused[0].split("|", 2)[2]
+                    source = lq.build_end_turn(turn_before, self.world, request_token=self.attempt_token)
+                    self.journal_id = enter_submission()
+                    receipt = await gs.conn.execute_write(source)
+                    reason = _native_turn_refusal(receipt)
+                    if reason is not None:
                         if reason != "ALREADY_SENT":
+                            complete_submission(self.journal_id)
                             self.reset()
                             details = [row.split("|", 1)[1] for row in receipt if row.startswith("END_TURN_DETAIL|")]
                             return self._outcome(f"Cannot end turn: NOT_SUBMITTED ({reason}); no end-turn request was sent. Run turn status." + "".join("\n" + detail for detail in details), status="not_submitted")
@@ -677,6 +713,7 @@ class TurnProgress:
                             else:
                                 gameover = lq.parse_gameover_response(status)
                                 if gameover is not None:
+                                    complete_submission(self.journal_id)
                                     self.reset()
                                     return _game_over_result(gameover)
                         except (OSError, TimeoutError, LuaError, ValueError):
@@ -709,6 +746,7 @@ class TurnProgress:
                                 if (len(evidence) == 1 and len(evidence[0]) == 5
                                         and evidence[0][:4] == expected and evidence[0][4].isdigit()):
                                     unit = evidence[0][4]
+                                    complete_submission(self.journal_id)
                                     self.reset()
                                     return ResultText(f"REOPENED_LOCAL|Turn {turn_before} remains active; no turn advanced. "
                                             f"ENDTURN_BLOCKING_UNITS: unit {unit} is ready. "

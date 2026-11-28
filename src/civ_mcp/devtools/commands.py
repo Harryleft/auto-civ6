@@ -93,6 +93,7 @@ SHORT_HELP = {
     ("save", "load"): f"Menu-only load does not leave an active game. Explicit --source-run/--sha256 is the authorized historical-test exception and creates a new run. {RESTORE_CHECKS} Guide: docs/cli/turns-saves.md; docs/agent-recovery.md.",
     ("save", "menu-load"): f"Menu-only confirmed-checkpoint load. {RESTORE_CHECKS} Guide: docs/cli/turns-saves.md; docs/agent-recovery.md.",
     ("save", "load-index"): f"Index must identify a confirmed checkpoint in the latest save listing. {RESTORE_CHECKS} Guide: docs/cli/turns-saves.md; docs/agent-recovery.md.",
+    ("game", "restart-run"): "Defaults to a static preview. Use --execute only with explicit current-task authorization to abandon the old run. The new run starts after verified loading; old effects remain unknown. Guide: docs/agent-recovery.md.",
     ("game", "recover"): f"Only explicit authorized fault recovery restarts the game; a slow turn alone is not authorization. {RESTORE_CHECKS} Guide: docs/agent-recovery.md.",
 }
 
@@ -449,6 +450,8 @@ def domain_parser(group: str):
         command("stop", "kill_game", "Explicitly stop Civ6; pending lifecycle gates still apply.")
         recovery = command("recover", "restart_and_load", "Explicit fault recovery: restart Civ6 and load a confirmed checkpoint.")
         recovery.add_argument("save_name")
+        restart = command("restart-run", "restart_run", "Start a new run on an original baseline and abandon the old run, including unresolved intents.")
+        restart.add_argument("baseline", help="Exact original baseline authorized by the user for this task")
     elif group == "diplomacy":
         command("list", "get_diplomacy", "Read encountered civilizations and native diplomatic actions.")
         command("pending", "get_pending_diplomacy", "Read current statements and verified response choices.")
@@ -561,6 +564,10 @@ def parse_command(line: str) -> Intent:
     values = vars(domain_parser(words[0]).parse_args(words[1:]))
     tool, dry_run = values.pop("tool"), values.pop("dry_run", False)
     execute = values.pop("execute", False)
+    if tool == "restart_run":
+        # --execute represents current-task authorization; the bare command previews.
+        dry_run = not execute
+        values["abandon_current_run"] = True
     changes, since = False, None
     if tool == "get_decision_context":
         changes = values.get("view") == "changes"

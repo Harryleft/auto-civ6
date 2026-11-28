@@ -7,6 +7,7 @@ import json
 import sys
 import uuid
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Literal
@@ -14,6 +15,7 @@ from typing import Literal
 from civ_mcp import lua as lq
 from civ_mcp.connection import GameConnection, LuaError, LuaStateUnavailable
 from civ_mcp.lua._helpers import SENTINEL
+from civ_mcp.submission import complete_submission, continue_submission, enter_submission, observe_submission
 
 log = logging.getLogger(__name__)
 SAVE_CONFIRM_TIMEOUT = 10.0
@@ -36,6 +38,7 @@ class DiplomacyViewCleanup:
     def __init__(self) -> None:
         self.token: str | None = None
         self._scope_invalid = False
+        self.journal_id: int | None = None
 
     def invalidate_scope(self) -> None:
         if self.pending:
@@ -45,10 +48,12 @@ class DiplomacyViewCleanup:
     def pending(self) -> bool:
         return self.token is not None
 
-    async def close(self, conn: GameConnection) -> NativeTransition:
+    async def close(self, conn: GameConnection, *, journal_id: int | None = None) -> NativeTransition:
         if self._scope_invalid:
             return NativeTransition("unknown", "Diplomacy UI cleanup unknown: world changed; only explicit protected replacement can retire this attempt.")
         confirming = self.pending
+        if confirming:
+            observe_submission(self.journal_id)
         token = self.token or uuid.uuid4().hex
         # The receipt belongs to this context and attempt. It proves the native
         # callback returned; hidden alone cannot prove UninitializeView ran.
@@ -116,11 +121,18 @@ end
 print("{SENTINEL}")
 """
         # Store before the invocation. A missing response might follow Close.
+        if not confirming:
+            if journal_id is None:
+                self.journal_id = enter_submission()
+            else:
+                continue_submission(journal_id)
+                self.journal_id = journal_id
         self.token = token
         try:
             lines = await conn.execute_in_named_state("DiplomacyActionView", source)
         except LuaStateUnavailable as exc:
             if not confirming:
+                complete_submission(self.journal_id)
                 self.token = None
             return NativeTransition("unknown" if confirming else "not_submitted", f"Diplomacy UI cleanup: {exc}")
         except (OSError, TimeoutError, LuaError) as exc:
@@ -130,9 +142,11 @@ print("{SENTINEL}")
             return NativeTransition("unknown", "Diplomacy UI cleanup unknown: no valid native receipt; no callback was replayed.")
         _, status, detail = rows[0]
         if status == "CONFIRMED":
+            complete_submission(self.journal_id)
             self.token = None
             return NativeTransition("confirmed", "Diplomacy UI cleanup confirmed: " + detail)
         if status == "NOT_SUBMITTED" and not confirming:
+            complete_submission(self.journal_id)
             self.token = None
             return NativeTransition("not_submitted", "Diplomacy UI cleanup not submitted: " + detail + "; inspect pending diplomacy/trades.")
         return NativeTransition("unknown", "Diplomacy UI cleanup unknown: " + detail + "; use dismiss_popup only to confirm this callback, or explicit recovery.")
@@ -163,6 +177,7 @@ class PopupAttempt:
     token: str | None = None
     context: str = "InGame"
     scope_invalid: bool = False
+    journal_id: int | None = None
 
     def arm(self, context: str) -> str:
         self.context = context
@@ -171,6 +186,7 @@ class PopupAttempt:
         return self.token
 
     async def confirm(self, conn: GameConnection) -> dict | None:
+        observe_submission(self.journal_id)
         if self.token is None or self.scope_invalid:
             return None
         token = self.token
@@ -424,6 +440,7 @@ if #receipt.controls > 0 then receipt.status = "batch_waiting"
 else receipt.status = dismissed and "batch_dismissed" or "batch_returned" end
 print("{lq.SENTINEL}")
 '''
+        attempt.journal_id = enter_submission()
         lines = await conn.execute_write(lua)
         for line in lines:
             if line.startswith("DISMISSED|"):
@@ -470,6 +487,7 @@ print("{lq.SENTINEL}")
                         break
                     index = indexes[0]
                     for _ in range(20):
+                        continue_submission(attempt.journal_id)
                         lines = await conn.execute_in_state(
                             index, _native_popup_close(name, attempt.arm(name)), timeout=3.0,
                         )
@@ -510,6 +528,7 @@ print("{lq.SENTINEL}")
     # not be reconciled using evidence from an earlier Lua phase.
     lua_token = attempt.token
     if sys.platform == "win32":
+        enter_submission(external=True)
         attempt.token = None
     crash_dismissed = await game_launcher.dismiss_crash_dialogs()
     attempt.token = lua_token
@@ -563,7 +582,6 @@ async def save_game_result(conn: GameConnection, name: str) -> NativeTransition:
     Network.SaveGame only acknowledges submission. Never replay a lost
     request: its file may still finish writing after FireTuner disconnects.
     """
-    from civ_mcp.game_launcher import SINGLE_SAVE_DIR
     from civ_mcp import checkpoints
 
     error = _validate_save_name(name)
@@ -572,7 +590,6 @@ async def save_game_result(conn: GameConnection, name: str) -> NativeTransition:
     name = name.removesuffix(".Civ6Save")
     if checkpoints.is_original_baseline_name(name):
         return NativeTransition("not_submitted", "Error: An original baseline cannot be overwritten.")
-    path = Path(SINGLE_SAVE_DIR) / f"{name}.Civ6Save"
 
     def fingerprint():
         try:
@@ -582,9 +599,11 @@ async def save_game_result(conn: GameConnection, name: str) -> NativeTransition:
             return None
 
     try:
+        path = checkpoints.check_overwrite_target(name)
         before = fingerprint()
-    except OSError as exc:
-        return NativeTransition("not_submitted", f"Error: Save path unavailable; no save submitted: {exc}")
+    except (ValueError, OSError) as exc:
+        return NativeTransition("not_submitted", f"Error: Save path unavailable; no save submitted: {exc}",
+                                submitted=False, code="SAVE_PATH_UNAVAILABLE")
     # The installed native automation tests explicitly wait for SaveComplete.
     # It has no filename argument, so arm before our single request, bind the
     # listener to this token, and also require this exact file to become fresh.
@@ -683,6 +702,7 @@ print("{lq.SENTINEL}");
         async with asyncio.timeout(SAVE_CONFIRM_TIMEOUT - cleanup_budget):
             lines = []
             try:
+                enter_submission()
                 lines = await conn.execute_write(code)
             except (OSError, TimeoutError, LuaError):
                 pass
@@ -692,9 +712,9 @@ print("{lq.SENTINEL}");
                         and not row.startswith("MCP_SAVE_POPUP|")]
             submitted = True if statuses == ["MCP_SAVE|true"] else None
             refusal = statuses[0] if len(statuses) == 1 else None
-            if refusal in unsubmitted and previous is not None:
+            if refusal in unsubmitted and previous:
                 try:
-                    checkpoints.restore_unsubmitted_checkpoint(name, previous)
+                    checkpoints.restore_unsubmitted_checkpoint(previous)
                 except OSError as exc:
                     return NativeTransition(
                         "not_submitted", f"Error: CHECKPOINT_RECORD_UNWRITABLE|Native save was refused before submission, "
@@ -722,8 +742,15 @@ print("{lq.SENTINEL}");
                         observed = await conn.execute_write(status)
                     except (OSError, TimeoutError, LuaError):
                         observed = []
-                    if "MCP_SAVE_COMPLETE|true" in observed and fingerprint() == current:
-                        checkpoints.mark_complete(name)
+                    if observed == ["MCP_SAVE_COMPLETE|true"] and fingerprint() == current:
+                        try:
+                            checkpoints.mark_complete(name)
+                        except ValueError as exc:
+                            return NativeTransition(
+                                "unknown", f"ERR:OUTCOME_UNKNOWN|Save {name!r} digest could not be confirmed: "
+                                f"{exc}. Run save list for verified recovery choices.",
+                                submitted=submitted, code="OUTCOME_UNKNOWN",
+                            )
                         return NativeTransition("confirmed", f"Saved: {name}; native completion and file confirmed ({current[1]} bytes).",
                                                 submitted=True)
                 await asyncio.sleep(SAVE_POLL_INTERVAL)
@@ -882,8 +909,11 @@ def _validate_save_name(save_name: str) -> str | None:
 
     if not isinstance(save_name, str) or not save_name.strip():
         return "Error: save name must be a non-empty filename."
-    if save_name.removesuffix(".Civ6Save") in ("", ".", ".."):
+    stem = save_name.removesuffix(".Civ6Save")
+    if stem in ("", ".", ".."):
         return "Error: save name must include a filename stem."
+    if stem.endswith(".Civ6Save"):
+        return "Error: save name must use at most one .Civ6Save suffix."
     if len(save_name) > 255 or any(char in "/\\" for char in save_name):
         return "Error: save name contains an unsupported path or control character."
     if any(ord(char) < 32 or ord(char) == 127 for char in save_name):
@@ -962,6 +992,7 @@ local submitted, err = pcall(function() Events.ExitToMainMenu(); end);
 print(submitted and "MCP_MENU_EXIT|SUBMITTED" or "MCP_MENU_EXIT|UNKNOWN");
 print("{lq.SENTINEL}");
 """
+            enter_submission()
             attempted = True
             try:
                 lines = await conn.execute_in_state(index, code, timeout=5.0)
@@ -987,7 +1018,9 @@ async def return_to_main_menu(conn: GameConnection, *, timeout: float = 30.0) ->
     return (await return_to_main_menu_result(conn, timeout=timeout)).message
 
 
-async def load_save_from_frontend_result(conn: GameConnection, save_name: str) -> NativeTransition:
+async def load_save_from_frontend_result(
+    conn: GameConnection, save_name: str, *, verify_target: Callable[[], bool] | None = None,
+) -> NativeTransition:
     """Load a save from Civ VI's MainMenu state without GUI automation.
 
     ``Automation.SetAutoStartEnabled`` asks Civ VI to complete the same
@@ -1010,19 +1043,25 @@ async def load_save_from_frontend_result(conn: GameConnection, save_name: str) -
     # Path, FileType and mod metadata. A hand-built descriptor failed the live
     # checkpoint round trip even though the native requirements check passed.
     save_filename = save_name.removesuffix(".Civ6Save") + ".Civ6Save"
+    token = uuid.uuid4().hex
     query = f"""
 -- MCP_SAVE_QUERY_START
 local wanted = {json.dumps(save_filename, ensure_ascii=False)};
-local q = {{name=wanted, done=false, count=0}};
+local q = {{token="{token}", name=wanted, done=false, count=0}};
 __civmcpSaveQuery = q;
 local function onResults(files, queryID)
-  if q.id ~= queryID then return; end;
+  if __civmcpSaveQuery ~= q then
+    pcall(function() LuaEvents.FileListQueryResults.Remove(onResults); end);
+    return;
+  end;
+  if q.id == nil or q.id ~= queryID or q.done then return; end;
+  local count, save = 0, nil;
   for _, entry in ipairs(files or {{}}) do
     if entry.Name == wanted and not entry.IsDirectory then
-      q.count = q.count + 1; q.save = entry;
+      count = count + 1; save = entry;
     end;
   end;
-  q.done = true;
+  q.count, q.save, q.done = count, save, true;
   UI.CloseFileListQuery(queryID);
   LuaEvents.FileListQueryResults.Remove(onResults);
 end;
@@ -1036,7 +1075,7 @@ print("{lq.SENTINEL}");
     status = f"""
 -- MCP_SAVE_QUERY_STATUS
 local q = __civmcpSaveQuery;
-if not q or not q.done then print("MCP_SAVE_QUERY|PENDING");
+if not q or q.token ~= "{token}" or not q.done then print("MCP_SAVE_QUERY|PENDING");
 elseif q.count == 0 then print("MCP_SAVE_QUERY|MISSING");
 elseif q.count ~= 1 then print("MCP_SAVE_QUERY|AMBIGUOUS");
 else print("MCP_SAVE_QUERY|READY"); end;
@@ -1047,15 +1086,20 @@ print("{lq.SENTINEL}");
             await conn.execute_in_state(main_menu_index, query)
             while True:
                 lines = await conn.execute_in_state(main_menu_index, status)
-                if "MCP_SAVE_QUERY|READY" in lines:
+                if lines == ["MCP_SAVE_QUERY|READY"]:
                     break
-                if "MCP_SAVE_QUERY|MISSING" in lines:
+                if lines == ["MCP_SAVE_QUERY|MISSING"]:
                     return NativeTransition("not_submitted", f"Error: Save {save_filename!r} not found in the native list; no load sent.")
-                if "MCP_SAVE_QUERY|AMBIGUOUS" in lines:
+                if lines == ["MCP_SAVE_QUERY|AMBIGUOUS"]:
                     return NativeTransition("not_submitted", f"Error: Save {save_filename!r} is ambiguous; no load sent.")
+                if len(lines) > 1:
+                    return NativeTransition("not_submitted", "Error: Conflicting native save metadata; no load sent.")
                 await asyncio.sleep(0.2)
     except (OSError, TimeoutError, LuaError) as exc:
         return NativeTransition("not_submitted", f"Error: Native save metadata unavailable; no load sent: {exc}")
+
+    if verify_target is not None and not verify_target():
+        return NativeTransition("not_submitted", "Error: Checkpoint file or run changed before native load; no load sent.")
 
     code = f"""
 local frontendOK, frontend = pcall(function() return UI.IsInFrontEnd(); end);
@@ -1064,7 +1108,7 @@ if not frontendOK or type(frontend) ~= "boolean" or frontend ~= true then
   print("{lq.SENTINEL}"); return;
 end;
 local q = __civmcpSaveQuery;
-if not q or not q.done or q.count ~= 1 or q.name ~= {json.dumps(save_filename, ensure_ascii=False)} then
+if not q or q.token ~= "{token}" or not q.done or q.count ~= 1 or q.name ~= {json.dumps(save_filename, ensure_ascii=False)} then
   print("MCP_FRONTEND_LOAD|false"); print("{lq.SENTINEL}"); return;
 end;
 local loadGame = q.save;
@@ -1079,6 +1123,7 @@ if not loadOK then print("MCP_FRONTEND_ERROR|" .. tostring(loadResult)); end;
 print("{lq.SENTINEL}");
 """
     try:
+        enter_submission()
         lines = await conn.execute_in_state(
             main_menu_index,
             code,
@@ -1090,7 +1135,7 @@ print("{lq.SENTINEL}");
             f"submitted; FireTuner disconnected: {exc}"
         )
 
-    if any(line.startswith("MCP_FRONTEND_NOT_READY|") for line in lines):
+    if len(lines) == 1 and lines[0].startswith("MCP_FRONTEND_NOT_READY|") and lines[0].split("|", 1)[1]:
         return NativeTransition("not_submitted", "Error: Native frontend is not confirmed in the load context; no load sent.")
     # pcall failing says nothing about whether Network.LoadGame performed its
     # side effect before raising. Only a normal false result proves rejection.
@@ -1098,15 +1143,17 @@ print("{lq.SENTINEL}");
         return NativeTransition("unknown",
             f"ERR:OUTCOME_UNKNOWN|Native load for {save_name!r} raised after invocation; "
             f"it may have been submitted. Do not replay: {lines!r}")
-    if "MCP_FRONTEND_LOAD|false" in lines:
+    if lines in (["MCP_FRONTEND_LOAD|false"],
+                 ["MCP_FRONTEND_AUTOSTART|true", "MCP_FRONTEND_LOAD|false"],
+                 ["MCP_FRONTEND_AUTOSTART|false", "MCP_FRONTEND_LOAD|false"]):
         return NativeTransition("not_submitted", f"Error: Civ VI rejected save {save_name!r}: {lines!r}")
-    if "MCP_FRONTEND_LOAD|true" not in lines:
-        return NativeTransition("unknown", f"ERR:OUTCOME_UNKNOWN|FrontEnd load returned no confirmation: {lines!r}")
-    if "MCP_FRONTEND_AUTOSTART|true" not in lines:
+    if lines == ["MCP_FRONTEND_AUTOSTART|false", "MCP_FRONTEND_LOAD|true"]:
         return NativeTransition("unknown",
             "ERR:OUTCOME_UNKNOWN|save loading began but Civ VI auto-start was unavailable; "
             "refusing UI automation fallback."
         )
+    if lines != ["MCP_FRONTEND_AUTOSTART|true", "MCP_FRONTEND_LOAD|true"]:
+        return NativeTransition("unknown", f"ERR:OUTCOME_UNKNOWN|FrontEnd load returned no confirmation: {lines!r}")
     return NativeTransition("submitted",
         f"Loading save {save_name}; Civ VI will complete Continue Game through "
         "its native FrontEnd automation."
@@ -1145,6 +1192,7 @@ async def execute_lua(
     conn: GameConnection, code: str, context: str = "gamecore"
 ) -> str:
     """Escape hatch: run arbitrary Lua code."""
+    enter_submission()
     if context == "ingame":
         lines = await conn.execute_write(code)
     elif context.isdigit():

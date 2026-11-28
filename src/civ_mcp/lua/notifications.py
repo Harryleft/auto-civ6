@@ -156,6 +156,29 @@ local function integer(value)
     return type(value)=="number" and value==value and math.abs(value)<math.huge and value==math.floor(value)
 end
 retireAttempt(__civmcpTurnAttempt)
+retireAttempt(__civmcpAdvance)
+local advance={token=REQUEST_TOKEN,original=expectedWorld.."|"..expected,handlers={}}
+__civmcpAdvance=advance
+local nextScope=expectedWorld.."|"..(expected+1)
+advance.armed=pcall(function()
+    for _,name in ipairs({"LocalPlayerTurnEnd","LocalPlayerTurnBegin","LocalPlayerChanged","LocalPlayerTurnUnready"}) do
+        local function handler()
+            if __civmcpAdvance~=advance or advance.entered~=true or advance.invalid then return end
+            local scope=turnWorld()
+            if name=="LocalPlayerTurnEnd" and scope==advance.original and not advance.ended then
+                advance.ended=true
+            elseif name=="LocalPlayerTurnBegin" and scope==nextScope and advance.ended and not advance.began then
+                advance.began=true
+            else
+                advance.invalid=true
+                retireAttempt(advance)
+            end
+        end
+        advance.handlers[name]=handler
+        Events[name].Add(handler)
+    end
+end)
+if not advance.armed then retireAttempt(advance) end
 local attempt={schema=2,token=REQUEST_TOKEN,scope=expectedWorld.."|"..expected,owner=me,turn=expected,
     stage="ENTERED",handlers={},capable=true}
 __civmcpTurnAttempt=attempt
@@ -212,10 +235,12 @@ for _,name in ipairs({"LocalPlayerTurnEnd","UnitOperationDeactivated","UnitOpera
 end
 if not attempt.capable then retireAttempt(attempt) end
 reason=scopeReason()
-if reason then retireAttempt(attempt);stop(reason);return end
+if reason then retireAttempt(advance);retireAttempt(attempt);stop(reason);return end
 attempt.entered=true
-UI.RequestAction(ActionTypes.ACTION_ENDTURN)
-attempt.returned=true
+advance.entered=true
+advance.returned=UI.RequestAction(ActionTypes.ACTION_ENDTURN)~=false
+attempt.returned=advance.returned
+if not advance.returned then print("END_TURN|UNKNOWN");return end
 print("END_TURN|SUBMITTED")
 print("{SENTINEL}")
 """.replace("EXPECTED_TURN", expected).replace("EXPECTED_WORLD", world).replace("REQUEST_TOKEN", token).replace("{SENTINEL}", SENTINEL)

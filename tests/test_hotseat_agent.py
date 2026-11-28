@@ -88,7 +88,8 @@ class Connection:
 
 def context(conn):
     game = SimpleNamespace(conn=conn, pending_action_summary=None, save_pending=False,
-                           replacement_pending=False, turn_pending=False)
+                           replacement_pending=False, turn_pending=False, popup_pending=False,
+                           pending_action_confirmation_entry=None, pending_recovery_facts={})
     return SimpleNamespace(request_context=SimpleNamespace(lifespan_context=SimpleNamespace(game=game)))
 
 
@@ -274,6 +275,7 @@ def test_trade_accept_exit_and_original_confirmation_keep_one_domain_owner(agent
     game.diplomacy_pending = False
     game.congress_pending = False
     game.pending_action_entity = None
+    app.journal = None  # This seam exercises the shared hotseat pending file.
     app.lock = asyncio.Lock()
     class Logger:
         async def log_tool_call(self, *args):
@@ -382,3 +384,65 @@ def test_native_terminal_refuses_new_mutation_and_preserves_unknown_intent(agent
     result=asyncio.run(agent.guarded_logged(context(conn),'unit_action',{'action':'move'},forbidden))
     assert result.startswith('GAME_OVER|No new action submitted')
     assert json.loads(agent.pending_path().read_text())==prior and conn.sent==0
+
+
+
+def test_hotseat_refuses_invalid_ballot_before_native_or_shared_request(agent, monkeypatch):
+    from civ_mcp import server
+    from civ_mcp.runtime_journal import RuntimeJournal
+    from test_server import make_ctx
+
+    ctx = make_ctx(journal=RuntimeJournal(agent.run / "runtime"))
+    monkeypatch.setattr(agent, "original_logged", server._logged)
+    monkeypatch.setattr(server, "_logged", agent.guarded_logged)
+    refused = asyncio.run(server.queue_wc_votes(ctx, '[{"option":1}]'))
+    assert refused.outcome["data"]["submitted"] is False
+    assert not agent.pending_path().exists()
+    assert not ctx.request_context.lifespan_context.journal.path.exists()
+
+
+@pytest.mark.parametrize("tool", ["begin_hotseat_turn", "end_hotseat_turn"])
+def test_real_journal_allows_only_original_handoff_observation(agent, tmp_path, monkeypatch, tool):
+    from civ_mcp import server
+    from civ_mcp.game_state import GameState
+    from civ_mcp.runtime_journal import RuntimeJournal
+    from test_server import make_ctx
+
+    class LostHandoff(Connection):
+        async def execute_in_named_state(self, context, code):
+            assert context == "PlayerChange" and "OnOk()" in code
+            self.sent += 1
+            raise OSError("lost native PlayerChange reply")
+
+        async def execute_write(self, code):
+            rows = await super().execute_write(code)
+            if "UI.RequestAction" in code:
+                raise OSError("lost native end-turn reply")
+            return rows
+
+    conn = LostHandoff()
+    journal = RuntimeJournal(tmp_path / "journal")
+    monkeypatch.setattr(agent, "original_logged", server._logged)
+    async def facts(*args, **kwargs):
+        return "offline facts"
+    monkeypatch.setattr(server.mcp._tool_manager, "call_tool", facts)
+    try:
+        state = GameState(conn)
+        ctx = make_ctx(game=state, journal=journal)
+        entry = getattr(agent, tool)
+        assert "OUTCOME_UNKNOWN" in asyncio.run(entry(ctx))
+        original, = journal.requests()
+        assert conn.sent == 1
+        foreign = make_ctx(game=GameState(conn), journal=journal)
+        assert "OUTCOME_UNKNOWN" in asyncio.run(entry(foreign))
+        assert journal.requests() == [original] and conn.sent == 1
+        confirmed = asyncio.run(entry(ctx))
+        assert confirmed.startswith("HS_READY|" if tool == "begin_hotseat_turn" else "HS_HANDOFF|")
+        assert conn.sent == 1 and journal.requests() == []
+        receipt = journal.delivery()
+        assert receipt["journal_id"] == original["journal_id"]
+        acknowledged = asyncio.run(server.ack_runtime_result(ctx, confirmed.runtime_receipt))
+        assert acknowledged.outcome["data"]["acknowledged"] == confirmed.runtime_receipt
+        assert journal.delivery() is None
+    finally:
+        journal.close()

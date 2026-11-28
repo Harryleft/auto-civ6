@@ -21,7 +21,7 @@ PENDING = frozenset(("action", "turn", "diplomacy", "congress", "save", "replace
 # These calls may replace the world even if a later response is lost/refused.
 # An ordinary end-turn is deliberately not a replacement.
 REPLACEMENT_TOOLS = frozenset(("load_save", "load_game_save", "reload_game_save", "kill_game",
-    "return_to_main_menu", "launch_game", "load_save_from_menu", "restart_and_load", "run_lua",
+    "return_to_main_menu", "launch_game", "load_save_from_menu", "restart_and_load", "restart_run", "run_lua",
     "begin_hotseat_turn", "end_hotseat_turn"))
 
 

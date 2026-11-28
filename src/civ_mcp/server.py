@@ -4,6 +4,8 @@ import asyncio
 import json
 import logging
 import os
+import re
+import sqlite3
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -16,14 +18,22 @@ from pydantic import Field
 from civ_mcp import knowledge
 from civ_mcp import lua as lq
 from civ_mcp import narrate as nr
+from civ_mcp.submission import SubmissionTracker, audited_observation, track_submission
+from civ_mcp.actions import bind_live_action
 from civ_mcp.connection import GameConnection, LuaError
+from civ_mcp.gate import Gate
 from civ_mcp.game_state import GameState
 from civ_mcp.logger import GameLogger
 from civ_mcp.snapshot import pending_facts, pending_requests, read_snapshot
-from civ_mcp.results import ResultText, query_result, result_tool
+from civ_mcp.results import JournaledText, ResultText, query_result, result_tool
+from civ_mcp.runtime_journal import RuntimeJournal, unresolved_without_owner, runtime_directory
+from civ_mcp.native_action_recovery import NativePurchaseWitness, confirm_original_purchase
+from civ_mcp.crash_effects import confirm_original_effect
 from civ_mcp.operations import operation, tool_annotations, validate_arguments
 
 log = logging.getLogger(__name__)
+
+EntityId = Annotated[int, Field(ge=0, strict=True)]
 
 
 @dataclass
@@ -33,20 +43,27 @@ class AppContext:
     # 一次工具可能包含检查、执行、回读；整体串行，防止并发工具插入。
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     session_id: str = field(default_factory=lambda: uuid4().hex)
+    journal: RuntimeJournal | None = None
 
 
 @asynccontextmanager
 async def lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
     conn = GameConnection()
+    journal = RuntimeJournal(runtime_directory())
     try:
-        yield AppContext(game=GameState(conn), logger=GameLogger())
+        game = GameState(conn)
+        game.record_native_action = journal.record_native_action
+        yield AppContext(game=game, logger=GameLogger(), journal=journal)
     finally:
-        await conn.disconnect()
+        try:
+            await conn.disconnect()
+        finally:
+            journal.close()
 
 
 mcp = FastMCP(
     "Civilization VI",
-    instructions="Internal Runtime for civ6 CLI; AI clients use the CLI as their only operation entrypoint. Keep one foreground civ6 debug session and use named commands. Read state overview before actions, knowledge search/show for uncertain rules, and pending for unresolved requests. Static knowledge does not establish current eligibility. A lost response may mean an action already ran; retain the original owner and confirm without replay. Save reload is a normal swap; game recover is explicit full-process checkpoint recovery. Direct MCP registration and arbitrary Lua are not normal gameplay interfaces.",
+    instructions="Internal Runtime for civ6 CLI; AI clients use the CLI as their only operation entrypoint. Keep one foreground civ6 debug session and use named commands. Read state overview before actions, knowledge search/show for uncertain rules, and pending for unresolved requests. Static knowledge does not establish current eligibility. A lost response may mean an action already ran; retain the original owner and confirm without replay. Save reload is a normal swap; game recover is explicit full-process recovery to a current-run checkpoint. Only explicit task authorization may abandon the run with game restart-run BASELINE --execute. Direct MCP registration and arbitrary Lua are not normal gameplay interfaces.",
     lifespan=lifespan,
 )
 
@@ -97,115 +114,206 @@ async def _bounded_read(tool_name: str, fn: Callable[[], Awaitable[str]]) -> str
         )
 
 
-def _pending_block(game, owner: str, detail: str | None = None) -> ResultText:
-    request, = pending_requests(game, {owner: True})
-    message = detail or request["message"]
-    if message.startswith("ERR:OUTCOME_UNKNOWN|"):
-        message = message.removeprefix("ERR:OUTCOME_UNKNOWN|")
-    command = request["next_command"]
-    return ResultText(
-        f"ERR:OUTCOME_UNKNOWN|{message} The requested new operation was not submitted. Run {command}.",
-        kind="action", status="not_submitted", code="OUTCOME_UNKNOWN",
-        data={"submitted": False, "blocked_by": owner, "next_command": command, "pending_request": request},
-    )
+def _journal_error(message: str, *, submitted: bool | None) -> ResultText:
+    return ResultText(f"ERR:OUTCOME_UNKNOWN|{message}", kind="action",
+                      status="not_submitted" if submitted is False else "unknown", code="OUTCOME_UNKNOWN",
+                      data={"submitted": submitted, "blocked_by": "runtime_journal", "next_command": "pending"})
+
+
+def _uncertain_result(result: str) -> bool:
+    if isinstance(result, ResultText):
+        outcome = result.outcome
+        if outcome["kind"] == "action" and outcome["data"].get("submitted") is False:
+            return False
+        confirmation = outcome["data"].get("action_confirmation")
+        if (isinstance(confirmation, dict) and confirmation.get("status") == "confirmed"
+                and confirmation.get("data", {}).get("request_id")
+                and (confirmation["data"].get("submitted") is True or confirmation["data"].get("noop") is True)):
+            return False
+        return outcome["status"] in {"pending", "unknown"} or (
+            outcome["status"] == "error" and outcome["data"].get("submitted") is None)
+    return result.startswith(("ERR:OUTCOME_UNKNOWN", "Error: OUTCOME_UNKNOWN"))
+
+
+def _client_request_id(ctx: Context) -> str | None:
+    meta = getattr(ctx.request_context, "meta", None)
+    value = getattr(meta, "civ6/requestId", None)
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else None
+
+
+def _pending_purchase_record(app: AppContext, records: list[dict], tool_name: str, params: dict) -> dict | None:
+    if tool_name not in {"purchase_tile", "purchase_item"} or app.game.pending_action_tool != tool_name:
+        return None
+    action = app.game.pending_recovery_facts["action"]
+    for row in records:
+        if (row["tool"] == tool_name and row["session_id"] == app.session_id
+                and row.get("action_request_id") == action["request_id"]):
+            witness = NativePurchaseWitness.decode(app.journal.native_action(row["journal_id"]))
+            return row if witness.command_matches(tool_name, params) else None
+    return None
+
+
+def _owner_ids(game) -> set[int]:
+    ids = getattr(game, "owned_journal_ids", None)
+    return ids if isinstance(ids, set) else set()
+
+
+def _zero_submission(tracker: SubmissionTracker, before: int | None, conn) -> bool:
+    if tracker.external:
+        return False
+    if tracker.state == "not_entered" and tracker.audited:
+        return True
+    return type(before) is int and conn.send_attempts == before
+
+
+def _finish_request(app, tool: str, result: str, tracker: SubmissionTracker, before: int | None,
+                    client_id: str | None) -> str:
+    journal = app.journal
+    current = tracker.journal_id
+    outcome = result.outcome if isinstance(result, ResultText) else {}
+    data = outcome.get("data", {})
+    zero_submission = (current is not None and not tracker.continued and data.get("submitted") is not True
+                      and _zero_submission(tracker, before, app.game.conn))
+    if zero_submission and _uncertain_result(result) and current in _owner_ids(app.game):
+        app.game.release_unsubmitted(current)
+    owners = _owner_ids(app.game)
+    completed = tracker.completed - owners
+    reason = None
+    if outcome.get("status") == "confirmed":
+        if tool == "restart_and_load" and data.get("checkpoint_verified") is True:
+            reason = "verified_checkpoint"
+        elif tool == "restart_run" and data.get("run_restarted") is True:
+            reason = "abandoned_run"
+    if reason and current is not None:
+        completed = {row["journal_id"] for row in journal.requests()}
+    elif current is not None:
+        if current in owners:
+            if tracker.state == "not_entered":
+                tracker.enter()
+            journal.unknown(current)
+        elif tracker.state == "not_entered" and (tracker.continued or (owners and client_id is None)):
+            journal.discard(current)
+        elif (client_id is None and tool in {"restart_and_load", "restart_run"}
+              and tracker.state == "not_entered" and data.get("submitted") is False
+              and any(row["journal_id"] != current for row in journal.requests())):
+            # An invalid recovery attempt must leave the original available to probe.
+            journal.discard(current)
+        elif _uncertain_result(result):
+            completed.discard(current)
+            if zero_submission:
+                journal.discard(current, zero_sends=tracker.state == "entered")
+                result = ResultText(str(result), kind="action", status="not_submitted", code="NOT_SUBMITTED",
+                                    data={"submitted": False})
+            else:
+                if tracker.state == "not_entered":
+                    tracker.enter()
+                journal.unknown(current)
+        else:
+            completed.add(current)
+    if completed:
+        receipt = journal.deliver(tool, result, completed, retirement_reason=reason,
+                                  discard_id=current if tracker.state == "not_entered" else None)
+        if not isinstance(result, ResultText):
+            result = JournaledText(result)
+        result.runtime_receipt = receipt
+    return result
 
 
 async def _logged(
     ctx: Context,
     tool_name: str,
     params: dict[str, Any],
-    fn: Callable[[], Awaitable[str]],
-    *, validation_error: str | None = None, confirmations: list[str] | None = None,
+    fn: Callable[..., Awaitable[str]],
+    *, pass_journal_id: bool = False, validation_error: str | None = None, confirmations: list[str] | None = None,
 ) -> str:
     """整体串行调用并记录结果；连接异常不会触发重启或重放。"""
     app = ctx.request_context.lifespan_context
     async with app.lock:
         start = time.monotonic()
         capability = operation(tool_name)
+        journal = app.journal if capability.game_io and validation_error is None else None
+        recover = tool_name in {"restart_and_load", "restart_run"}
+        journal_id = None
+        client_id = None
+        purchase_record = None
+        if journal is not None:
+            try:
+                app.game.conn.controller_epoch = journal.claim()
+                records = journal.requests_before_dispatch()
+                detached = unresolved_without_owner(records, journal.epoch, _owner_ids(app.game))
+                if not capability.readonly and journal.delivery() is not None:
+                    return _journal_error("A previous result is awaiting delivery. Inspect pending.", submitted=False)
+                if detached and not capability.readonly and not recover:
+                    return _journal_error(
+                        "An earlier request has no live owner. Inspect pending and use explicit verified checkpoint recovery.",
+                        submitted=False)
+                if not capability.readonly:
+                    client_id = _client_request_id(ctx)
+                    purchase_record = _pending_purchase_record(app, records, tool_name, params)
+                    if purchase_record is None:
+                        journal_id = journal.record(app.session_id, tool_name, params, client_id)
+                    elif client_id is not None:
+                        journal.bind_confirmation(purchase_record, client_id)
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                return _journal_error(f"Runtime request journal unavailable: {exc}", submitted=False)
 
         async def execute_call() -> str:
+            if purchase_record is not None:
+                # Only the original purchase's readback can run without a new write-ahead record.
+                return await app.game.confirm_pending_action()
+            if pass_journal_id:
+                return await fn(journal_id)
             if _is_read_tool(tool_name):
                 return await _bounded_read(tool_name, fn)
-            return await fn()
+            if journal_id is None or client_id is None:
+                return await fn()
 
-        try:
-            congress_blocked = None
-            if (validation_error is None and getattr(app.game, 'congress_pending', False) is True
-                and not getattr(app.game, 'popup_pending', False)
-                and not capability.allows_pending("congress")):
-                congress_blocked = await app.game.congress_gate()
-            # Only these static readers bypass game-state access and pending gates.
+            def bind(action_tool: str, request_id: str) -> None:
+                # A batch may contain a unit action. Its confirmation cannot
+                # stand in for the entire batch's result.
+                if action_tool == tool_name:
+                    journal.bind_action_request(journal_id, request_id)
+
+            context = bind_live_action.set(bind)
+            try:
+                return await fn()
+            finally:
+                bind_live_action.reset(context)
+
+        async def dispatch():
             if validation_error is not None:
-                result = ResultText(validation_error, kind="action", status="not_submitted", code="INVALID_TOOL_ARGUMENT",
-                                    data={"submitted": False})
-            elif not capability.game_io:
-                result = await fn()
-            elif (
-                getattr(app.game, "popup_pending", False)
-                and not capability.allows_pending("popup")
-            ):
-                result = _pending_block(app.game, "popup")
-            elif congress_blocked:
-                result = _pending_block(app.game, "congress", congress_blocked) if app.game.congress_pending is True else congress_blocked
-            elif (
-                (app.game.replacement_pending or app.game.save_pending)
-                and not capability.allows_pending("replacement")
-            ):
-                result = _pending_block(app.game, "replacement" if app.game.replacement_pending else "save")
-            elif (
-                app.game.diplomacy_pending
-                and not capability.allows_pending("diplomacy")
-            ):
-                result = _pending_block(app.game, "diplomacy")
-            elif (
-                app.game.turn_pending
-                and not capability.allows_pending("turn")
-            ):
-                result = _pending_block(app.game, "turn")
-            else:
-                entity = getattr(app.game, "pending_action_entity", None)
-                dependent = False
-                if isinstance(entity, tuple) and not capability.readonly:
-                    unit_id = params.get("unit_id")
-                    city_id = params.get("city_id")
-                    dependent = (
-                        # Native information popups may hold the submitted command's
-                        # events. Explicit close preserves its receipt and pending gate.
-                        ((getattr(app.game, "pending_action_blocks_mutations", False) is True
-                          or getattr(app.game, "pending_action_kind", None) == "contribution")
-                         and not capability.allows_pending("action"))
-                        or (entity[0] == "unit" and isinstance(unit_id, int)
-                         and (entity[1] == unit_id % 65536
-                              or getattr(app.game, "pending_action_kind", None) in ("pillage", "contribution")))
-                        or (entity[0] == "city" and entity[1] == city_id)
-                        or tool_name == "run_lua"
-                        or (entity[0] == "unit" and tool_name == "skip_remaining_units")
-                    )
-                confirmation_entry = getattr(app.game, "pending_action_confirmation_entry", None)
-                subcommand = params.get("action")
-                if isinstance(subcommand, str):
-                    subcommand = subcommand.lower()
-                if (isinstance(confirmation_entry, tuple) and not capability.allows_pending("action")
-                        and confirmation_entry != (tool_name, subcommand)):
-                    result = app.game.explicit_action_confirmation_required()
-                elif dependent and not (
-                    tool_name == getattr(app.game, "pending_action_tool", None)
-                    or tool_name == "set_city_production"
-                    or (tool_name == "unit_action" and entity[0] == "unit")
-                ):
-                    confirmation = await app.game.confirm_pending_action()
-                    if app.game.pending_action_entity == entity:
-                        result = _pending_block(app.game, "action", confirmation)
-                    else:
-                        result = await execute_call()
-                else:
-                    result = await execute_call()
+                return ResultText(validation_error, kind="action", status="not_submitted", code="INVALID_TOOL_ARGUMENT",
+                                  data={"submitted": False})
+            if not capability.game_io:
+                return await fn()
+            with audited_observation():
+                blocked = await Gate(app.game).check(tool_name, params)
+            if blocked:
+                return blocked
+            return await execute_call()
+
+        tracker = SubmissionTracker(journal_id, journal.submitting if journal is not None else None)
+        sends_before = getattr(app.game.conn, "send_attempts", None) if journal_id is not None else None
+        try:
+            with track_submission(tracker):
+                result = await dispatch()
         except (LuaError, ValueError, OSError, IndexError, TypeError) as exc:
-            if isinstance(exc, (IndexError, TypeError)) and confirmations is None:
+            if capability.readonly and isinstance(exc, (IndexError, TypeError)) and confirmations is None:
                 raise
             result = ResultText(f"Error: {exc}", kind="query" if capability.readonly else "action",
                                 status="error", code="TOOL_REPORTED_ERROR",
                                 data={"submitted": False if capability.readonly else None, "next_command": "pending"})
+        except BaseException:
+            if journal_id is not None:
+                if not tracker.continued and _zero_submission(tracker, sends_before, app.game.conn):
+                    if journal_id in _owner_ids(app.game):
+                        app.game.release_unsubmitted(journal_id)
+                    journal.discard(journal_id, zero_sends=tracker.state == "entered")
+                else:
+                    if tracker.state == "not_entered":
+                        tracker.enter()
+                    journal.unknown(journal_id)
+            raise
         if confirmations:
             confirmation = confirmations[0]
             receipt = (confirmation.outcome if isinstance(confirmation, ResultText)
@@ -218,6 +326,11 @@ async def _logged(
                                     code=outcome["code"], data={**outcome["data"], **data})
             else:
                 result = ResultText(message, kind="query", status="observed", data=data)
+        if journal is not None:
+            try:
+                result = _finish_request(app, tool_name, result, tracker, sends_before, client_id)
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                return _journal_error(f"Runtime request finalization failed: {exc}", submitted=None)
         ms = int((time.monotonic() - start) * 1000)
         log.info("%s(%s) %dms: %s", tool_name, _param_summary(params), ms, _result_summary(result))
         try:
@@ -236,8 +349,7 @@ async def _logged(
 async def get_runtime_status(ctx: Context) -> str:
     """Read this MCP process/session and pending-owner facts without game I/O.
 
-    Does not confirm, refresh, clear or persist requests. A disconnected game
-    is not an empty world; these facts describe only this server's memory.
+    Reads live owners and separately reports detached pre-submit records.
     """
     app = ctx.request_context.lifespan_context
     # Keep this snapshot outside _logged's dispatch: status inspection must
@@ -245,16 +357,97 @@ async def get_runtime_status(ctx: Context) -> str:
     async with app.lock:
         game = app.game
         pending = pending_facts(game)
+        owners = pending_requests(game, pending)
         confirmation = getattr(game, "last_action_confirmation", None)
+        crash_recovery = None
+        if app.journal is not None:
+            try:
+                records = app.journal.requests()
+                for owner in owners:
+                    if owner["owner"] == "action" and owner.get("request_id"):
+                        row = next((r for r in records if r["session_id"] == app.session_id
+                                    and r.get("action_request_id") == owner["request_id"]), None)
+                        if row is not None:
+                            owner["journal_id"] = row["journal_id"]
+                            for field in ("client_request_id", "confirmation_client_request_ids"):
+                                if field in row:
+                                    owner[field] = row[field]
+                for owner in owners:
+                    row = next((r for r in records if r["journal_id"] == owner.get("journal_id")), None)
+                    if row is not None:
+                        owner["state"] = row["state"]
+                detached = unresolved_without_owner(records, app.journal.epoch, _owner_ids(game))
+                if detached:
+                    candidate = next((row for row in detached if row["tool"] in {"purchase_tile", "purchase_item", "end_turn", "city_attack"}
+                                      or (row["tool"] == "unit_action"
+                                          and str(row["arguments"].get("action")).lower() in {"move", "attack"})), None)
+                    crash_recovery = {"status": "pending", "requests": detached, "submitted": None,
+                                      "next_command": f"pending --probe {candidate['journal_id']}" if candidate else "save list"}
+                delivery = app.journal.delivery()
+                if delivery is not None:
+                    crash_recovery = {"status": "settled", "receipt": delivery,
+                                      "next_command": f"pending --ack {delivery['journal_id']}"}
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                crash_recovery = {"status": "unavailable", "error": str(exc), "next_command": "pending"}
         return json.dumps({
             "schema_version": 1, "session_id": app.session_id, "process_id": os.getpid(),
             "connected": game.conn.is_connected, "pending": pending,
             "action": {"summary": game.pending_action_summary, "tool": game.pending_action_tool,
                        "entity": game.pending_action_entity},
-            "has_pending": any(pending.values()), "pending_requests": pending_requests(game, pending),
+            "has_pending": any(pending.values()), "pending_requests": owners,
+            "supports_client_request_id": app.journal is not None,
             "last_action_confirmation": confirmation if isinstance(confirmation, dict) else None,
+            "crash_recovery": crash_recovery,
             "scope": "server_memory",
         }, ensure_ascii=False)
+
+
+@result_tool(mcp, annotations=tool_annotations("ack_runtime_result"))
+async def ack_runtime_result(ctx: Context, receipt_id: Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]) -> str:
+    """Internal CLI delivery acknowledgement for one exact settled journal result. Performs no game I/O."""
+    app = ctx.request_context.lifespan_context
+    async with app.lock:
+        if app.journal is not None:
+            try:
+                app.game.conn.controller_epoch = app.journal.claim()
+                if app.journal.acknowledge(receipt_id):
+                    return query_result({"status": "observed", "acknowledged": receipt_id})
+            except (OSError, sqlite3.Error) as exc:
+                return _journal_error(f"Could not acknowledge the Runtime result: {exc}", submitted=False)
+        return _journal_error("No settled Runtime result matches this receipt.", submitted=False)
+
+
+_REPLACEMENT_TOOLS = {"load_save", "load_game_save", "reload_game_save", "kill_game", "return_to_main_menu",
+                      "launch_game", "load_save_from_menu", "restart_and_load", "restart_run"}
+
+
+@result_tool(mcp, annotations=tool_annotations("probe_runtime_action"))
+async def probe_runtime_action(ctx: Context, journal_id: Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]) -> str:
+    """Read a detached native effect by original journal ID. Never dispatch any gameplay action."""
+    app = ctx.request_context.lifespan_context
+    async with app.lock:
+        journal = app.journal
+        if journal is not None:
+            try:
+                app.game.conn.controller_epoch = journal.claim()
+                records = journal.requests()
+                original = next((row for row in records if row["journal_id"] == journal_id), None)
+                if (original is not None and original["controller_epoch"] != journal.epoch
+                        and journal.delivery() is None and not any(pending_facts(app.game).values())
+                        and not any(row["tool"] in _REPLACEMENT_TOOLS for row in records)):
+                    witness = journal.native_action(journal_id)
+                    if witness is not None:
+                        if original["tool"] in {"purchase_tile", "purchase_item"}:
+                            result = await confirm_original_purchase(app.game.conn, witness, original)
+                        else:
+                            result = await confirm_original_effect(app.game, witness, original)
+                        if result is not None:
+                            result.runtime_receipt = journal.settle_request(original, result)
+                            return result
+            except (OSError, LuaError, sqlite3.Error, ValueError, TypeError, KeyError):
+                pass
+        return _journal_error("No conclusive native evidence for the original action; its outcome remains unknown.",
+                              submitted=None)
 
 
 @result_tool(mcp, annotations=tool_annotations("get_game_snapshot"))
@@ -279,7 +472,7 @@ async def get_game_snapshot(ctx: Context) -> str:
 async def get_decision_context(
     ctx: Context,
     include: list[Literal["research", "diplomacy", "trade"]] | None = None,
-    city_ids: list[Annotated[int, Field(ge=0, strict=True)]] | None = None,
+    city_ids: list[EntityId] | None = None,
     view: Literal["brief", "compact", "structured"] = "brief",
 ) -> str:
     """Read decision facts in one bounded InGame request; never select actions.
@@ -305,7 +498,7 @@ async def get_decision_context(
 
 @result_tool(mcp, annotations=tool_annotations("get_city_yields"))
 async def get_city_yields(ctx: Context,
-    city_id: Annotated[int, Field(ge=0, strict=True)] | None = None,
+    city_id: EntityId | None = None,
     view: Literal["brief", "structured", "evidence"] = "brief",
 ) -> str:
     """Read native built-district yields and current Rationalism conditions.
@@ -330,7 +523,7 @@ async def get_city_yields(ctx: Context,
 
 @result_tool(mcp, annotations=tool_annotations("get_city_growth"))
 async def get_city_growth(ctx: Context,
-    city_id: Annotated[int, Field(ge=0, strict=True)] | None = None,
+    city_id: EntityId | None = None,
     view: Literal["brief", "structured", "evidence"] = "brief",
 ) -> str:
     """Read native growth turns and modifiers for current owned cities.
@@ -351,7 +544,7 @@ async def get_city_growth(ctx: Context,
 
 @result_tool(mcp, annotations=tool_annotations("get_city_workforce"))
 async def get_city_workforce(ctx: Context,
-    city_id: Annotated[int, Field(ge=0, strict=True)],
+    city_id: EntityId,
     view: Literal["brief", "structured", "evidence"] = "brief",
 ) -> str:
     """Read one owned city's native citizen targets, workers, locks and yields.
@@ -435,7 +628,7 @@ async def get_knowledge(
 
 
 @result_tool(mcp, annotations=tool_annotations("get_public_report"))
-async def get_public_report(ctx: Context, section: str, target_player: int = -1,
+async def get_public_report(ctx: Context, section: str, target_player: Annotated[int, Field(ge=-1, strict=True)] = -1,
                             limit: int = 50, offset: int = 0, since_turn: int = 0,
                             search_kind: str = "resource", query: str = "", include_rules: bool = False,
                             view: Literal['brief','structured'] = 'structured') -> str:
@@ -491,7 +684,7 @@ async def get_game_overview(ctx: Context) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("get_combat_preview"))
-async def get_combat_preview(ctx: Context, unit_id: int, target_x: int, target_y: int) -> str:
+async def get_combat_preview(ctx: Context, unit_id: EntityId, target_x: int, target_y: int) -> str:
     """Read a native current-turn unit combat estimate without attacking.
 
     Supports the existing melee, ranged and bombard simulation mappings only.
@@ -535,7 +728,7 @@ async def get_units(ctx: Context) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("get_unit_formations"))
-async def get_unit_formations(ctx: Context, unit_id: int) -> str:
+async def get_unit_formations(ctx: Context, unit_id: EntityId) -> str:
     """Read one owned unit's escort/military formation and native eligible targets.
 
     Returns JSON link/unlink/corps/army eligibility and exact native target IDs.
@@ -549,8 +742,8 @@ async def get_unit_formations(ctx: Context, unit_id: int) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("set_unit_formation"))
-async def set_unit_formation(ctx: Context, unit_id: int, action: str,
-                             target_unit_id: Optional[int] = None) -> str:
+async def set_unit_formation(ctx: Context, unit_id: EntityId, action: str,
+                             target_unit_id: EntityId | None = None) -> str:
     """Explicitly link/unlink escorts or form a corps/army through native commands.
 
     action: link, unlink, corps, army. link/corps/army require a distinct owned
@@ -590,7 +783,7 @@ async def get_spies(ctx: Context) -> str:
 @result_tool(mcp, annotations=tool_annotations("spy_action"))
 async def spy_action(
     ctx: Context,
-    unit_id: int,
+    unit_id: EntityId,
     action: str,
     target_x: int,
     target_y: int,
@@ -636,7 +829,9 @@ async def spy_action(
             return await gs.spy_travel(unit_id, target_x, target_y)
         return await gs.spy_mission(unit_id, action.upper(), target_x, target_y)
 
-    result = await _logged(ctx, "spy_action", params, _run)
+    issues = validate_arguments("spy_action", params)
+    result = await _logged(ctx, "spy_action", params, _run,
+                           validation_error="Error: " + issues[0]["message"] if issues else None)
     return result
 
 
@@ -667,7 +862,7 @@ async def get_cities(ctx: Context) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("get_city_production"))
-async def get_city_production(ctx: Context, city_id: int,
+async def get_city_production(ctx: Context, city_id: EntityId,
                               item_type: Literal['UNIT', 'BUILDING'] | None = None,
                               item_name: str | None = None,
                               view: Literal['brief','structured'] = 'brief') -> str:
@@ -692,7 +887,10 @@ async def get_city_production(ctx: Context, city_id: int,
                 scope='native current cost/progress/turns; static base cost separate; quotes are observations, not submissions'),ensure_ascii=False,allow_nan=False)
         return nr.narrate_city_production(options)
 
-    return await _logged(ctx, "get_city_production", {"city_id": city_id, "item_type": item_type, "item_name": item_name,"view":view}, _run)
+    params = {"city_id": city_id, "item_type": item_type, "item_name": item_name, "view": view}
+    issues = validate_arguments("get_city_production", params)
+    return await _logged(ctx, "get_city_production", params, _run,
+                         validation_error=issues[0]["message"] if issues else None)
 
 
 @result_tool(mcp, annotations=tool_annotations("get_map_area"))
@@ -723,7 +921,7 @@ async def get_map_area(
 
 
 @result_tool(mcp, annotations=tool_annotations("get_settle_advisor"))
-async def get_settle_advisor(ctx: Context, unit_id: int) -> str:
+async def get_settle_advisor(ctx: Context, unit_id: EntityId) -> str:
     """List observed settlement terrain candidates near a settler unit.
 
     Args:
@@ -742,7 +940,7 @@ async def get_settle_advisor(ctx: Context, unit_id: int) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_pathing_estimate"))
 async def get_pathing_estimate(
-    ctx: Context, unit_id: int, target_x: int, target_y: int
+    ctx: Context, unit_id: EntityId, target_x: int, target_y: int
 ) -> str:
     """Estimate how many turns a unit needs to reach a destination.
 
@@ -1007,7 +1205,7 @@ async def appoint_governor(ctx: Context, governor_type: str) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("assign_governor"))
 async def assign_governor(
-    ctx: Context, governor_type: str, city_id: Annotated[int, Field(ge=0, strict=True)],
+    ctx: Context, governor_type: str, city_id: EntityId,
     target_owner: Annotated[int, Field(ge=0, le=63, strict=True)] | None = None,
 ) -> str:
     """Assign an appointed governor to a city.
@@ -1052,7 +1250,7 @@ async def promote_governor(
 
 
 @result_tool(mcp, annotations=tool_annotations("get_unit_promotions"))
-async def get_unit_promotions(ctx: Context, unit_id: int) -> str:
+async def get_unit_promotions(ctx: Context, unit_id: EntityId) -> str:
     """Read native UI promotion candidates and current execution eligibility.
 
     Args:
@@ -1072,7 +1270,7 @@ async def get_unit_promotions(ctx: Context, unit_id: int) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("promote_unit"))
-async def promote_unit(ctx: Context, unit_id: int, promotion_type: str) -> str:
+async def promote_unit(ctx: Context, unit_id: EntityId, promotion_type: str) -> str:
     """Apply a promotion to a unit.
 
     Args:
@@ -1113,7 +1311,7 @@ async def get_city_states(ctx: Context) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("send_envoy"))
-async def send_envoy(ctx: Context, player_id: int) -> str:
+async def send_envoy(ctx: Context, player_id: EntityId) -> str:
     """Send an envoy to a city-state.
 
     Args:
@@ -1213,7 +1411,7 @@ async def found_religion(
 
 
 @result_tool(mcp, annotations=tool_annotations("upgrade_unit"))
-async def upgrade_unit(ctx: Context, unit_id: int) -> str:
+async def upgrade_unit(ctx: Context, unit_id: EntityId) -> str:
     """Upgrade a unit to its next type (e.g. Slinger -> Archer).
 
     Args:
@@ -1246,7 +1444,7 @@ async def get_dedications(ctx: Context) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("choose_dedication"))
-async def choose_dedication(ctx: Context, dedication_index: int) -> str:
+async def choose_dedication(ctx: Context, dedication_index: EntityId) -> str:
     """Choose a dedication/commemoration for the current era.
 
     Args:
@@ -1264,7 +1462,7 @@ async def choose_dedication(ctx: Context, dedication_index: int) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("get_trade_options"))
-async def get_trade_options(ctx: Context, other_player_id: int) -> str:
+async def get_trade_options(ctx: Context, other_player_id: EntityId) -> str:
     """See what both sides can trade — like opening the trade screen.
 
     Args:
@@ -1286,7 +1484,7 @@ async def get_trade_options(ctx: Context, other_player_id: int) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("respond_to_trade"))
-async def respond_to_trade(ctx: Context, other_player_id: int, accept: bool, expected_fingerprint: str | None = None) -> str:
+async def respond_to_trade(ctx: Context, other_player_id: EntityId, accept: bool, expected_fingerprint: str | None = None) -> str:
     """Accept/reject a verified incoming offer or the owned current outgoing counter.
 
     Rechecks the visible view, unique session, participants, and incoming data.
@@ -1315,7 +1513,7 @@ async def respond_to_trade(ctx: Context, other_player_id: int, accept: bool, exp
 @result_tool(mcp, annotations=tool_annotations("negotiate_incoming_trade"))
 async def negotiate_incoming_trade(
     ctx: Context,
-    other_player_id: int,
+    other_player_id: EntityId,
     expected_fingerprint: str,
     our_gold: int | None = None,
     their_gold: int | None = None,
@@ -1349,7 +1547,7 @@ async def negotiate_incoming_trade(
 @result_tool(mcp, annotations=tool_annotations("propose_trade"))
 async def propose_trade(
     ctx: Context,
-    other_player_id: int,
+    other_player_id: EntityId,
     offer_gold: int = 0,
     offer_gold_per_turn: int = 0,
     offer_resources: str = "",
@@ -1360,7 +1558,7 @@ async def propose_trade(
     request_resources: str = "",
     request_favor: int = 0,
     request_open_borders: bool = False,
-    joint_war_target: int = 0,
+    joint_war_target: EntityId = 0,
     mode: str = "send",
     joint_war_type: int | None = None,
 ) -> str:
@@ -1458,7 +1656,7 @@ async def propose_trade(
 
 
 @result_tool(mcp, annotations=tool_annotations("propose_peace"))
-async def propose_peace(ctx: Context, other_player_id: int) -> str:
+async def propose_peace(ctx: Context, other_player_id: EntityId) -> str:
     """Propose white peace to a civilization you're at war with.
 
     Args:
@@ -1495,24 +1693,24 @@ async def set_policies(ctx: Context, assignments: str) -> str:
     """
     gs = _get_game(ctx)
 
-    async def _run():
-        parsed: dict[int, str] = {}
+    parsed: dict[int, str] = {}
+    error = None
+    try:
         for pair in assignments.split(","):
-            pair = pair.strip()
-            if "=" not in pair:
-                continue
-            idx_str, policy = pair.split("=", 1)
-            parsed[int(idx_str.strip())] = policy.strip()
+            idx, separator, policy = pair.partition("=")
+            if separator:
+                parsed[int(idx.strip())] = policy.strip()
         if not parsed:
-            return "Error: no valid assignments. Format: '0=POLICY_AGOGE,1=POLICY_URBAN_PLANNING'"
-        return await gs.set_policies(parsed)
-
-    return await _logged(ctx, "set_policies", {"assignments": assignments}, _run)
+            error = "Error: no valid assignments. Format: '0=POLICY_AGOGE,1=POLICY_URBAN_PLANNING'"
+    except ValueError as exc:
+        error = f"Error: Invalid policy slot: {exc}"
+    return await _logged(ctx, "set_policies", {"assignments": assignments}, lambda: gs.set_policies(parsed),
+                         validation_error=error)
 
 
 @result_tool(mcp, annotations=tool_annotations("respond_to_diplomacy"))
 async def respond_to_diplomacy(
-    ctx: Context, other_player_id: int, response: str
+    ctx: Context, other_player_id: EntityId, response: str
 ) -> str:
     """Respond to a pending diplomacy encounter.
 
@@ -1534,7 +1732,7 @@ async def respond_to_diplomacy(
 
 
 @result_tool(mcp, annotations=tool_annotations("close_diplomacy_session"))
-async def close_diplomacy_session(ctx: Context, other_player_id: int) -> str:
+async def close_diplomacy_session(ctx: Context, other_player_id: EntityId) -> str:
     """明确放弃一个已核验参与者的现有原生外交会话。
 
     先读取 get_pending_diplomacy。没有当前语句或界面时也可明确取消，
@@ -1550,7 +1748,7 @@ async def close_diplomacy_session(ctx: Context, other_player_id: int) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("send_diplomatic_action"))
 async def send_diplomatic_action(
-    ctx: Context, other_player_id: int, action: str
+    ctx: Context, other_player_id: EntityId, action: str
 ) -> str:
     """Send a proactive diplomatic action to another civilization.
 
@@ -1586,7 +1784,7 @@ async def send_diplomatic_action(
 
 @result_tool(mcp, annotations=tool_annotations("form_alliance"))
 async def form_alliance(
-    ctx: Context, other_player_id: int, alliance_type: str = "MILITARY"
+    ctx: Context, other_player_id: EntityId, alliance_type: str = "MILITARY"
 ) -> str:
     """Form an alliance with another civilization.
 
@@ -1612,7 +1810,7 @@ async def form_alliance(
 @result_tool(mcp, annotations=tool_annotations("city_action"))
 async def city_action(
     ctx: Context,
-    city_id: int,
+    city_id: EntityId,
     action: str,
     target_x: Optional[int] = None,
     target_y: Optional[int] = None,
@@ -1662,7 +1860,7 @@ async def city_action(
 @result_tool(mcp, annotations=tool_annotations("unit_action"))
 async def unit_action(
     ctx: Context,
-    unit_id: int,
+    unit_id: EntityId,
     action: str,
     target_x: Optional[int] = None,
     target_y: Optional[int] = None,
@@ -1729,9 +1927,7 @@ async def unit_action(
     alert = sleep but auto-wake when enemy enters sight range.
     delete = permanently disband the unit.
     """
-    issues = validate_arguments("unit_action", {"action": action, "target_x": target_x, "target_y": target_y, "improvement": improvement})
     gs = _get_game(ctx)
-    unit_index = unit_id % 65536
     params: dict[str, Any] = {"unit_id": unit_id, "action": action}
     if target_x is not None:
         params["target_x"] = target_x
@@ -1743,6 +1939,7 @@ async def unit_action(
     async def _run():
         # Move/attack/founding reconcile their own pending requests. Other
         # commands must not change that unit before its outcome is known.
+        unit_index = unit_id % 65536
         if (
             getattr(gs, "pending_action_tool", None) != "unit_action"
             and action.lower() not in {"move", "rebase", "attack", "found_city", "cancel_move", "pillage", "sacrifice_charges", "delete"}
@@ -1815,6 +2012,7 @@ async def unit_action(
             case _:
                 return f"Error: Unknown action '{action}'. Valid: move, rebase, cancel_move, pillage, excavate, attack, fortify, skip, found_city, improve, repair, remove_improvement, remove_feature, build_route, automate, heal, alert, sleep, delete, trade_route, activate, sacrifice_charges, teleport, spread_religion, launch_inquisition, condemn_heretic, remove_heresy, religious_attack"
 
+    issues = validate_arguments("unit_action", params)
     result = await _logged(ctx, "unit_action", params, _run,
                            validation_error="Error: " + issues[0]["message"] if issues else None)
     return result
@@ -1827,7 +2025,8 @@ async def get_artifact_choices(ctx: Context) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("choose_artifact"))
-async def choose_artifact(ctx: Context, unit_id: int, artifact_index: int, player_id: int) -> str:
+async def choose_artifact(ctx: Context, unit_id: EntityId, artifact_index: EntityId,
+                          player_id: Annotated[int, Field(ge=0, le=63, strict=True)]) -> str:
     """Choose one native artifact civilization explicitly. Bind the exact next extracting archaeologist and artifact index.
 
     Single submit; confirmation requires the original creator event and a new matching artifact in an owned slot.
@@ -1853,7 +2052,7 @@ async def skip_remaining_units(ctx: Context) -> str:
 @result_tool(mcp, annotations=tool_annotations("set_city_production"))
 async def set_city_production(
     ctx: Context,
-    city_id: int,
+    city_id: EntityId,
     item_type: str,
     item_name: str,
     target_x: int | None = None,
@@ -1888,7 +2087,7 @@ async def set_city_production(
 @result_tool(mcp, annotations=tool_annotations("purchase_item"))
 async def purchase_item(
     ctx: Context,
-    city_id: int,
+    city_id: EntityId,
     item_type: str,
     item_name: str,
     yield_type: str = "YIELD_GOLD",
@@ -1999,7 +2198,7 @@ async def get_trade_routes(ctx: Context) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("get_trade_destinations"))
-async def get_trade_destinations(ctx: Context, unit_id: int) -> str:
+async def get_trade_destinations(ctx: Context, unit_id: EntityId) -> str:
     """List valid trade route destinations for a trader unit.
 
     Args:
@@ -2024,7 +2223,7 @@ async def get_trade_destinations(ctx: Context, unit_id: int) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("get_district_advisor"))
-async def get_district_advisor(ctx: Context, city_id: int, district_type: str) -> str:
+async def get_district_advisor(ctx: Context, city_id: EntityId, district_type: str) -> str:
     """Read all native available district plots and native adjacency, unranked.
 
     Args:
@@ -2052,7 +2251,7 @@ async def get_district_advisor(ctx: Context, city_id: int, district_type: str) -
 
 
 @result_tool(mcp, annotations=tool_annotations("get_wonder_advisor"))
-async def get_wonder_advisor(ctx: Context, city_id: int, wonder_name: str) -> str:
+async def get_wonder_advisor(ctx: Context, city_id: EntityId, wonder_name: str) -> str:
     """Show all native available wonder tiles and displaced features.
 
     Args:
@@ -2087,7 +2286,7 @@ async def get_wonder_advisor(ctx: Context, city_id: int, wonder_name: str) -> st
 
 
 @result_tool(mcp, annotations=tool_annotations("get_purchasable_tiles"))
-async def get_purchasable_tiles(ctx: Context, city_id: int) -> str:
+async def get_purchasable_tiles(ctx: Context, city_id: EntityId) -> str:
     """List tiles a city can purchase with gold.
 
     Args:
@@ -2108,7 +2307,7 @@ async def get_purchasable_tiles(ctx: Context, city_id: int) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("purchase_tile"))
-async def purchase_tile(ctx: Context, city_id: int, x: int, y: int) -> str:
+async def purchase_tile(ctx: Context, city_id: EntityId, x: int, y: int) -> str:
     """Buy a tile for a city with gold.
 
     Args:
@@ -2123,7 +2322,8 @@ async def purchase_tile(ctx: Context, city_id: int, x: int, y: int) -> str:
         ctx,
         "purchase_tile",
         {"city_id": city_id, "x": x, "y": y},
-        lambda: gs.purchase_tile(city_id, x, y),
+        lambda journal_id: gs.purchase_tile(city_id, x, y, journal_id=journal_id),
+        pass_journal_id=True,
     )
     return result
 
@@ -2159,7 +2359,7 @@ async def change_government(ctx: Context, government_type: str) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_great_people"))
 async def get_great_people(ctx: Context,
-    individual_id: Annotated[int, Field(ge=0,strict=True)] | None = None,
+    individual_id: EntityId | None = None,
     class_type: Annotated[str, Field(pattern=r'^GREAT_PERSON_CLASS_[A-Z0-9_]+$')] | None = None,
 ) -> str:
     """See available Great People and recruitment progress.
@@ -2177,7 +2377,7 @@ async def get_great_people(ctx: Context,
 
 
 @result_tool(mcp, annotations=tool_annotations("get_gp_advisor"))
-async def get_gp_advisor(ctx: Context, unit_index: int) -> str:
+async def get_gp_advisor(ctx: Context, unit_index: EntityId) -> str:
     """Read native Great Person activation highlights and current city facts, unranked.
 
     Args:
@@ -2201,7 +2401,7 @@ async def get_gp_advisor(ctx: Context, unit_index: int) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("recruit_great_person"))
-async def recruit_great_person(ctx: Context, individual_id: int) -> str:
+async def recruit_great_person(ctx: Context, individual_id: EntityId) -> str:
     """Recruit a Great Person using accumulated GP points.
 
     Args:
@@ -2223,7 +2423,7 @@ async def recruit_great_person(ctx: Context, individual_id: int) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("patronize_great_person"))
 async def patronize_great_person(
-    ctx: Context, individual_id: int, yield_type: str = "YIELD_GOLD"
+    ctx: Context, individual_id: EntityId, yield_type: str = "YIELD_GOLD"
 ) -> str:
     """Buy a Great Person instantly with gold or faith.
 
@@ -2245,7 +2445,7 @@ async def patronize_great_person(
 
 
 @result_tool(mcp, annotations=tool_annotations("reject_great_person"))
-async def reject_great_person(ctx: Context, individual_id: int) -> str:
+async def reject_great_person(ctx: Context, individual_id: EntityId) -> str:
     """Pass on the specified Great Person using points from that class.
 
     Args:
@@ -2339,7 +2539,10 @@ async def queue_wc_votes(ctx: Context, votes: str) -> str:
         vote_list = json.loads(votes)
         return await gs.queue_wc_votes(vote_list)
 
-    return await _logged(ctx, "queue_wc_votes", {"votes": votes}, _run)
+    params = {"votes": votes}
+    issues = validate_arguments("queue_wc_votes", params)
+    return await _logged(ctx, "queue_wc_votes", params, _run,
+                         validation_error=f"Error: {issues[0]['message']}" if issues else None)
 
 
 # ---------------------------------------------------------------------------
@@ -2413,7 +2616,7 @@ async def get_religion_spread(ctx: Context) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("set_city_focus"))
-async def set_city_focus(ctx: Context, city_id: int, focus: str) -> str:
+async def set_city_focus(ctx: Context, city_id: EntityId, focus: str) -> str:
     """Set a city's citizen yield priority.
 
     Args:
@@ -2506,7 +2709,7 @@ async def list_saves(ctx: Context) -> str:
 
 
 @result_tool(mcp, annotations=tool_annotations("load_save"))
-async def load_save(ctx: Context, save_index: int) -> str:
+async def load_save(ctx: Context, save_index: EntityId) -> str:
     """Load a confirmed checkpoint from the latest displayed listing, once.
 
     The same MainMenu, expected identity and readiness checks apply to named
@@ -2579,6 +2782,20 @@ async def load_save_from_menu(ctx: Context, save_name: str | None = None) -> str
     if not name:
         return "Error: Provide an explicit confirmed checkpoint save_name; autosave guessing is disabled."
     return await _logged(ctx, "load_save_from_menu", {"save_name": name}, lambda: _get_game(ctx).load_game_save(name))
+
+
+@result_tool(mcp, annotations=tool_annotations("restart_run"))
+async def restart_run(ctx: Context, baseline: str, abandon_current_run: Annotated[bool, Field(strict=True)]) -> str:
+    """Explicitly abandon the old run and restart Civ6 on a verified original baseline.
+
+    Requires the user's authorization for this task. A confirmed new run retires old
+    intents as abandoned and does not confirm their effects. Inspect pending first.
+    """
+    params = {"baseline": baseline, "abandon_current_run": abandon_current_run}
+    issues = validate_arguments("restart_run", params)
+    return await _logged(ctx, "restart_run", params,
+                         lambda: _get_game(ctx).restart_run(baseline, abandon_current_run=abandon_current_run),
+                         validation_error="Error: " + issues[0]["message"] if issues else None)
 
 
 @result_tool(mcp, annotations=tool_annotations("restart_and_load"))

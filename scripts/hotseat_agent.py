@@ -17,11 +17,13 @@ import uuid
 from mcp.server.fastmcp import Context
 from civ_mcp import server
 from civ_mcp.file_lock import acquire
+from civ_mcp.results import JournaledText
 from civ_mcp.end_turn import _check_blockers
+from civ_mcp.submission import begin_preparation, complete_submission, enter_submission, observe_submission
 
 EXCLUDED = {"run_lua", "end_turn", "save_game", "list_saves", "load_save",
             "load_game_save", "reload_game_save", "kill_game", "launch_game",
-            "load_save_from_menu", "restart_and_load"}
+            "load_save_from_menu", "restart_and_load", "restart_run"}
 ALLOWED = {tool.name for tool in server.mcp._tool_manager.list_tools() if tool.name not in EXCLUDED}
 original_logged = server._logged
 seat = 0
@@ -171,7 +173,34 @@ def permits_followup(old: dict, tool: str, game) -> bool:
     return "congress" in domains and old["tool"] == "queue_wc_votes" and tool == "open_world_congress"
 
 
-async def guarded_logged(ctx: Context, tool_name, params, fn):
+def owns_handoff(app, name: str, pending: dict) -> bool:
+    journal = getattr(app, "journal", None)
+    owner = getattr(app.game, "hotseat_handoff_journal_id", None)
+    return (name in {"begin_hotseat_turn", "end_hotseat_turn"} and owner is not None
+            and journal is not None and pending.get("epoch") == journal.epoch
+            and pending.get("journal_id") == owner and pending.get("tool") == name
+            and pending.get("session") == session_id and pending.get("seat") == seat
+            and pending.get("phase") == "submitted")
+
+
+def submit_handoff(game, pending: dict) -> None:
+    owner = enter_submission(external=True)
+    if owner is not None:
+        game.hotseat_handoff_journal_id = owner
+        pending.update(journal_id=owner, epoch=game.conn.controller_epoch)
+    pending["phase"] = "submitted"
+    write_pending(pending)
+
+
+def complete_handoff(game) -> None:
+    complete_submission(getattr(game, "hotseat_handoff_journal_id", None))
+    game.hotseat_handoff_journal_id = None
+
+
+async def guarded_logged(ctx: Context, tool_name, params, fn, **dispatch_options):
+    if dispatch_options.get("validation_error") is not None:
+        # Static refusals must not acquire either seat's native or shared-file ownership.
+        return await original_logged(ctx, tool_name, params, fn, **dispatch_options)
     app = ctx.request_context.lifespan_context
     if tool_name == "unit_action" and params.get("action", "").lower() in {"teleport", "automate"}:
         return "REFUSED|The long test keeps unit decisions with the model; no teleport/automation"
@@ -193,7 +222,17 @@ async def guarded_logged(ctx: Context, tool_name, params, fn):
             record["timeline"] = json.loads(timeline.read_text(encoding="utf-8"))["timeline"] if timeline.exists() else 0
             admitted = False
             try:
-                if not read_only:
+                # A handoff can already have activated the *other* human. Only
+                # this live controller's exact submitted intent may read that
+                # transition without satisfying a new action's seat checks.
+                observing_handoff = False
+                if tool_name in {"begin_hotseat_turn", "end_hotseat_turn"} and pending_path().exists():
+                    handoff = json.loads(pending_path().read_text(encoding="utf-8"))
+                    if handoff.get("tool") == tool_name and handoff.get("phase") == "submitted":
+                        observing_handoff = owns_handoff(app, tool_name, handoff)
+                        if getattr(app, "journal", None) is not None and not observing_handoff:
+                            return "ERR:OUTCOME_UNKNOWN|The original handoff has no matching live controller."
+                if not read_only and not observing_handoff:
                     outcome = await match_status(app.game.conn)
                     if outcome["terminal"]:
                         record["result"] = "GAME_OVER|No new action submitted|" + terminal_receipt(outcome)
@@ -201,9 +240,9 @@ async def guarded_logged(ctx: Context, tool_name, params, fn):
                 if tool_name not in {"search_knowledge", "get_knowledge"}:
                     f = await phase(app.game.conn)
                     record["before"] = f
-                    if int(f[2]) != seat:
+                    if not observing_handoff and int(f[2]) != seat:
                         return f"WAIT|Seat {seat}; native current seat {f[2]}, turn {f[3]}"
-                    if not read_only and tool_name != "begin_hotseat_turn" and (f[4] != "false" or f[7] != "true"):
+                    if not read_only and not observing_handoff and tool_name != "begin_hotseat_turn" and (f[4] != "false" or f[7] != "true"):
                         return "WAIT|Native handoff is paused or seat is inactive"
                 if not read_only:
                     if pending_path().exists():
@@ -224,7 +263,7 @@ async def guarded_logged(ctx: Context, tool_name, params, fn):
                     else:
                         write_pending(record | {"phase": "registered"})
                     admitted = True
-                result = await original_logged(ctx, tool_name, params, fn)
+                result = await original_logged(ctx, tool_name, params, fn, **dispatch_options)
                 if tool_name == "queue_wc_votes" and app.game.congress_pending:
                     # A vote continuation can natively transfer the hotseat in
                     # this very call. Confirm its exact request before dispatch.
@@ -261,11 +300,13 @@ async def guarded_logged(ctx: Context, tool_name, params, fn):
 async def begin_hotseat_turn(ctx: Context) -> str:
     """Confirm native PlayerChange once; return readiness plus fresh units/cities/research."""
     async def action():
-        conn = server._get_game(ctx).conn
+        begin_preparation()
+        game = server._get_game(ctx)
+        conn = game.conn
         pending = json.loads(pending_path().read_text(encoding="utf-8"))
+        observe_submission(getattr(game, "hotseat_handoff_journal_id", None))
         if pending["phase"] == "registered":
-            pending["phase"] = "submitted"
-            write_pending(pending)
+            submit_handoff(game, pending)
             await conn.execute_in_named_state("PlayerChange", f'''
 assert(GameConfiguration.IsHotseat() and Players[0]:IsHuman() and Players[1]:IsHuman())
 assert(Game.GetLocalPlayer()=={seat})
@@ -276,6 +317,7 @@ else print("HS_BEGIN_ALREADY_HIDDEN") end
         while time.monotonic() < deadline:
             f = await phase(conn)
             if int(f[2]) == seat and f[4] == "false" and f[7] == "true":
+                complete_handoff(game)
                 return (f"HS_READY|seat:{seat}|turn:{f[3]}|both_human:true\n"
                         "For efficiency, use hotseat_actions for explicit independent queries/actions "
                         "with already-known IDs and prerequisites. Inspect receipts before dependent decisions.")
@@ -283,6 +325,7 @@ else print("HS_BEGIN_ALREADY_HIDDEN") end
         return "ERR:OUTCOME_UNKNOWN|Begin requested once; readiness unconfirmed"
     result = await guarded_logged(ctx, "begin_hotseat_turn", {}, action)
     if result.startswith("HS_READY|"):
+        receipt = getattr(result, "runtime_receipt", None)
         # These are ordinary guarded reads after the begin intent has completed.
         # A read failure must not turn an already-confirmed handoff into unknown.
         for name in ("get_units", "get_cities", "get_tech_civics"):
@@ -292,14 +335,20 @@ else print("HS_BEGIN_ALREADY_HIDDEN") end
             except Exception as exc:
                 result += f"\n{name}: read failed: {exc}"
         result += "\nThese facts are current; repeat a query only after a relevant change or missing detail."
+        if receipt is not None:
+            result = JournaledText(result)
+            result.runtime_receipt = receipt
     return result
 
 
 async def end_hotseat_turn(ctx: Context) -> str:
     """End only this bound seat once; confirm native handoff, not a global turn increment."""
     async def action():
-        conn = server._get_game(ctx).conn
+        begin_preparation()
+        game = server._get_game(ctx)
+        conn = game.conn
         pending = json.loads(pending_path().read_text(encoding="utf-8"))
+        observe_submission(getattr(game, "hotseat_handoff_journal_id", None))
         if pending["phase"] == "registered":
             f = await phase(conn)
             blockers = await _check_blockers(server._get_game(ctx), int(f[3]))
@@ -308,8 +357,7 @@ async def end_hotseat_turn(ctx: Context) -> str:
             rows = await conn.execute_write('print("CAN_END|"..tostring(UI.CanEndTurn()))')
             if rows != ["CAN_END|true"]:
                 return "BLOCKED|Native UI cannot end this seat; resolve its pending choices"
-            pending["phase"] = "submitted"
-            write_pending(pending)
+            submit_handoff(game, pending)
             await conn.execute_write(f'''
 assert(GameConfiguration.IsHotseat() and Players[0]:IsHuman() and Players[1]:IsHuman())
 assert(Game.GetLocalPlayer()=={seat} and Players[{seat}]:IsTurnActive() and not GameConfiguration.IsPaused())
@@ -321,10 +369,12 @@ print("HS_END_SENT")
         while time.monotonic() < deadline:
             outcome = await match_status(conn)
             if outcome["terminal"]:
+                complete_handoff(game)
                 return terminal_receipt(outcome)
             f = await phase(conn)
             if f[7] == "true" and (int(f[2]) != seat or (
                     int(f[3]) > int(pending["before"][3]) and not outcome["alive"][1-seat])):
+                complete_handoff(game)
                 return f"HS_HANDOFF|from:{seat}|to:{f[2]}|turn:{f[3]}|both_human:true"
             await asyncio.sleep(.2)
         return "ERR:OUTCOME_UNKNOWN|End requested once; native handoff unconfirmed"

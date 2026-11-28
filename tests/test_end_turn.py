@@ -22,6 +22,7 @@ class FakeConn:
         self.calls = []
         self.advance = True
         self.send_error = None
+        self.send_reply = ["END_TURN|SUBMITTED"]
         self.read_error = None
         self.blocking = ["NONE"]
         self.handler = ["HANDLER_SET"]
@@ -72,7 +73,7 @@ class FakeConn:
                 self.turn += 1
             if self.send_error:
                 raise self.send_error
-            return ["END_TURN|SUBMITTED"]
+            return self.send_reply
         if "BLOCKING|" in lua:
             return self.blocking
         if "__civmcp_wc_handler" in lua:
@@ -201,6 +202,30 @@ def test_advancement_uses_one_request_and_actual_snapshot_difference(clock):
     assert gs._pending_end_turn is False
     assert gs._pending_end_turn_from is None
     assert not any("Network.SaveGame" in c for c in gs.conn.calls)
+
+
+@pytest.mark.parametrize("reply", [
+    ["END_TURN|NOT_SUBMITTED|"],
+    ["END_TURN|NOT_SUBMITTED|UNRECOGNIZED"],
+    ["END_TURN|NOT_SUBMITTED|BLOCKED", "END_TURN|SUBMITTED|partial"],
+])
+def test_malformed_refusal_does_not_retire_a_possibly_submitted_turn(clock, reply):
+    gs = FakeGameState()
+    gs.conn.send_reply = reply
+    assert play(gs).outcome["status"] == "unknown"
+    assert gs.turn_pending
+    assert play(gs).outcome["status"] == "confirmed"
+    assert len(gs.conn.requests) == 1
+
+
+def test_known_native_refusal_with_details_retires_pending_without_submitting(clock):
+    gs = FakeGameState()
+    gs.conn.advance = False
+    gs.conn.send_reply = ["END_TURN_DETAIL|unit_id=6", "END_TURN|NOT_SUBMITTED|UNITS_HAVE_MOVES"]
+    result = play(gs)
+    assert result.outcome["status"] == "not_submitted"
+    assert "unit_id=6" in result
+    assert not gs.turn_pending
 
 
 @pytest.mark.parametrize("blocker", [

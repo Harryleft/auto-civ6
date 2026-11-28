@@ -24,6 +24,10 @@ class ResultText(str):
                           for key in ("kind", "status", "code", "data")})
 
 
+class JournaledText(str):
+    """A legacy response with a durable delivery receipt and unchanged outcome."""
+
+
 def query_result(payload: dict) -> ResultText:
     status = payload.get("status", "observed")
     # Outcome certainty and CLI error signalling are separate. Existing brief
@@ -40,11 +44,17 @@ def result_tool(mcp, **options):
         @wraps(fn)
         async def wire(*args, **kwargs):
             result = await fn(*args, **kwargs)
-            if not isinstance(result, ResultText):
+            receipt_id = getattr(result, "runtime_receipt", None)
+            if not isinstance(result, ResultText) and receipt_id is None:
                 return result
             from mcp.types import CallToolResult, TextContent
+            data = {"result": str(result)}
+            if isinstance(result, ResultText):
+                data["outcome"] = result.outcome
+            if receipt_id is not None:
+                data["runtime_receipt"] = receipt_id
             return CallToolResult(content=[TextContent(type="text", text=str(result))],
-                                  structuredContent={"result": str(result), "outcome": result.outcome})
+                                  structuredContent=data)
         mcp.tool(**options)(wire)
         return fn
     return decorate
@@ -54,7 +64,7 @@ def explicit_outcome(result: dict) -> dict | None:
     structured = result.get("structuredContent")
     value = structured.get("outcome") if isinstance(structured, dict) else None
     if (isinstance(value, dict) and type(value.get("version")) is int and value["version"] == 1
-            and value.get("kind") in {"query", "action", "protocol"}
+            and value.get("kind") in ("query", "action", "protocol")
             and isinstance(value.get("status"), str) and isinstance(value.get("data"), dict)
             and "code" in value and (value["code"] is None or isinstance(value["code"], str))):
         return value
@@ -86,7 +96,7 @@ def result_error(tool: str, result) -> dict | None:
         for text in texts:
             try:
                 value = json.loads(text)
-                if isinstance(value, dict) and value.get("status") in {"error", "unknown"} and value.get("error"):
+                if isinstance(value, dict) and value.get("status") in ("error", "unknown") and value.get("error"):
                     structured = value
                     break
             except ValueError:
@@ -194,28 +204,43 @@ def command_disposition(tool: str, arguments: dict, payload: dict, error: dict |
 
 
 def observed_turn(result: dict) -> int | None:
+    if result.get("isError", False) is not False:
+        return None
     outcome = explicit_outcome(result)
     if outcome is not None:
         turn = outcome["data"].get("turn") if outcome["kind"] == "query" else None
-        return turn if type(turn) is int and turn >= 0 and outcome["code"] is None else None
+        if outcome["status"] == "observed" and outcome["code"] is None and type(turn) is int and turn >= 0:
+            return turn
+        return None
     if _has_outcome(result):
         return None
     text = "\n".join(c.get("text", "") for c in result.get("content", []) if c.get("type") == "text")
     match = re.search(r"^Turn (\d+) \|", text, re.M)
-    return int(match[1]) if match else None
+    try:
+        return int(match[1]) if match else None
+    except ValueError:
+        return None
 
 
 def confirmed_advance(result: dict) -> tuple[int, int] | None:
+    if result.get("isError", False) is not False:
+        return None
     outcome = explicit_outcome(result)
     if outcome is not None:
         data = outcome["data"]
         before, after = data.get("from_turn"), data.get("to_turn")
-        if (outcome["kind"] == "action" and outcome["status"] == "confirmed"
-                and type(before) is int and type(after) is int and after > before):
+        if (outcome["kind"] == "action" and outcome["status"] == "confirmed" and outcome["code"] is None
+                and type(before) is int and type(after) is int and 0 <= before < after):
             return before, after
         return None
     if _has_outcome(result):
         return None
     text = "\n".join(c.get("text", "") for c in result.get("content", []) if c.get("type") == "text")
     match = re.search(r"^Turn (\d+) -> (\d+)(?:\n|$)", text)
-    return (int(match[1]), int(match[2])) if match and int(match[2]) > int(match[1]) else None
+    if match is None:
+        return None
+    try:
+        before, after = map(int, match.groups())
+    except ValueError:
+        return None
+    return (before, after) if before < after else None

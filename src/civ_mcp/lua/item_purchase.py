@@ -29,10 +29,12 @@ end
 def build_purchase_item(city_id: int, item_type: str, item_name: str, yield_type: str, token: str) -> str:
     return _CONTEXT + f'''
 local token,kind,name,currency={json.dumps(token)},{json.dumps(item_type)},{json.dumps(item_name)},{json.dumps(yield_type)}
-local ok,r=pcall(function()
+local ok,r,targetCity=pcall(function()
+ local owner=Game.GetLocalPlayer()
+ local scope={{owner=owner,civ=PlayerConfigurations[owner]:GetCivilizationTypeName(),
+  seed=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),turn=Game.GetCurrentGameTurn()}}
  assert(__civmcpItemPurchase==nil or type(__civmcpItemPurchase)=="table","RECEIPT_STORAGE_UNAVAILABLE")
  assert(UI.IsGameCoreBusy()==false,"CORE_BUSY_OR_UNKNOWN")
- local owner=Game.GetLocalPlayer()
  local city=cityFor(owner,{city_id})
  local item=(kind=="UNIT" and GameInfo.Units or GameInfo.Buildings)[name]
  assert(item,"ITEM_UNAVAILABLE")
@@ -48,10 +50,11 @@ local ok,r=pcall(function()
  assert(quote.can_purchase==true,"CANNOT_PURCHASE: "..table.concat(quote.reasons,"; "))
  local cost,balance,params=quote.cost,quote.balance,quote.params
  assert(type(CityManager.RequestCommand)=="function","COMMAND_UNAVAILABLE")
- return {{token=token,kind=kind,name=name,currency=currency,itemIndex=number(item.Index),itemHash=number(item.Hash),
+ local record={{token=token,kind=kind,name=name,currency=currency,itemIndex=number(item.Index),itemHash=number(item.Hash),
   owner=owner,city={city_id},x=number(city:GetX()),y=number(city:GetY()),before=before,
-  cost=cost,balance=balance,params=params,civ=PlayerConfigurations[owner]:GetCivilizationTypeName(),
-  seed=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),turn=Game.GetCurrentGameTurn()}}
+  cost=cost,balance=balance,params=params,civ=scope.civ,seed=scope.seed,turn=scope.turn}}
+ assert(sameScope(scope),"SCOPE_CHANGED")
+ return record,city
 end)
 if not ok then
  print("ERR:ITEM_PURCHASE_REFUSED|"..tostring(r));print("{SENTINEL}");return
@@ -59,8 +62,7 @@ end
 if not (__civmcpItemPurchase and __civmcpItemPurchase.token==token) then
  __civmcpItemPurchase=r
  r.entered=true
- CityManager.RequestCommand(cityFor(r.owner,r.city),CityCommandTypes.PURCHASE,r.params)
- r.returned=true
+ r.returned=CityManager.RequestCommand(targetCity,CityCommandTypes.PURCHASE,r.params)~=false
 end
 print("OK:ITEM_PURCHASE_REQUESTED|"..name)
 print("{SENTINEL}")
@@ -105,6 +107,9 @@ local ok,product,balance=pcall(function()
  local balance=balanceFor(r.owner,r.currency);assert(balance==r.balance-r.cost)
  return product,balance
 end)
+if type(r)=="table" and r.token=={json.dumps(token)} and not sameScope(r) then
+ ok=false;reason="SCOPE_CHANGED"
+end
 if ok then
  print("ITEM_PURCHASE_CONFIRMED|"..r.token.."|"..r.city.."|"..r.name.."|"..r.currency.."|"..product.."|cost:"..r.cost.."|balance:"..r.balance.."->"..balance)
 else print("ITEM_PURCHASE_OBSERVED|{token}|"..reason) end

@@ -1319,7 +1319,9 @@ class TestDiplomacyRespond:
     def test_absent_session_does_not_submit_generic_response(self):
         gs, conn = _gs([("write", ["CONTEXT|NONE|NO_OPEN_SESSION", "CONTEXT_COMPLETE"])])
         result = run(gs.diplomacy_respond(1, "POSITIVE"))
-        assert "OUTCOME_UNKNOWN" in result
+        assert result.outcome["status"] == "not_submitted"
+        assert result.outcome["code"] == "NO_DIALOGUE"
+        assert result.outcome["data"]["submitted"] is False
         assert conn.exhausted
 
 
@@ -1377,7 +1379,8 @@ class TestSaveCheckpoint:
         from civ_mcp import checkpoints, game_launcher
         monkeypatch.setattr(game_launcher, "SINGLE_SAVE_DIR", str(tmp_path))
         monkeypatch.setattr(checkpoints, "CHECKPOINT_DIR", tmp_path / "metadata")
-        assert checkpoints.begin_baseline_run() is None
+        monkeypatch.setitem(checkpoints._BASELINES, "test_babylon", ("0" * 64, ("babylon", 42, 1)))
+        assert checkpoints.begin_baseline_run("test_babylon") is None
         gs, conn = _gs([("write", ["GAME_ACTIVE"])])
         snapshots = iter(turns)
         game_ids = iter(identities or [("babylon", 42), ("babylon", 42)])
@@ -1406,6 +1409,37 @@ class TestSaveCheckpoint:
         assert result.endswith("Civilization babylon, seed 42, turn 12.")
         assert saves == ["checkpoint"]
         assert conn.exhausted
+
+    def test_foreign_world_refuses_before_native_save(self, monkeypatch, tmp_path):
+        gs, _, saves = self.prepare(monkeypatch, tmp_path, identities=[("sumeria", 719665280)])
+        result = run(gs.save_game("checkpoint"))
+        assert result.outcome["status"] == "not_submitted"
+        assert result.outcome["code"] == "CHECKPOINT_RUN_MISMATCH"
+        assert result.outcome["data"]["submitted"] is False
+        assert saves == [] and not gs.save_pending
+
+    @pytest.mark.parametrize("reader", ["check_game_over", "get_game_identity", "get_game_overview"])
+    def test_failed_save_preflight_is_known_unsubmitted(self, reader, monkeypatch, tmp_path):
+        gs, _, saves = self.prepare(monkeypatch, tmp_path)
+        async def unavailable():
+            raise ConnectionError("preflight read disconnected")
+        monkeypatch.setattr(gs, reader, unavailable)
+        result = run(gs.save_game("checkpoint"))
+        assert result.outcome["status"] == "not_submitted" and result.outcome["data"]["submitted"] is False
+        assert saves == [] and not gs.save_pending
+
+    def test_same_map_run_rotation_during_save_cannot_register_completed_file(self, monkeypatch, tmp_path):
+        from civ_mcp import checkpoints
+        gs, _, saves = self.prepare(monkeypatch, tmp_path)
+        save = game_lifecycle.save_game_result
+        async def finish_after_rotation(connection, name):
+            assert checkpoints.begin_baseline_run("test_babylon") is None
+            return await save(connection, name)
+        monkeypatch.setattr(game_lifecycle, "save_game_result", finish_after_rotation)
+        result = run(gs.save_game("checkpoint"))
+        assert result.outcome["status"] == "unknown" and result.outcome["data"]["submitted"] is True
+        assert saves == ["checkpoint"] and gs.save_pending
+        assert checkpoints.expected_checkpoint("checkpoint") is None
 
     def test_pending_end_turn_cannot_create_recovery_checkpoint(self, monkeypatch, tmp_path):
         gs, _, saves = self.prepare(monkeypatch, tmp_path)

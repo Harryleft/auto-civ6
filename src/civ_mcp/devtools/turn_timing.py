@@ -8,7 +8,7 @@ from pathlib import Path
 from civ_mcp.results import confirmed_advance, observed_turn, explicit_outcome
 
 OPERATORS = {"setup", "repair", "final", "offline"}
-LOAD_TOOLS = {"load_game_save", "reload_game_save", "load_save_from_menu", "restart_and_load", "load_save"}
+LOAD_TOOLS = {"load_game_save", "reload_game_save", "load_save_from_menu", "restart_and_load", "restart_run", "load_save"}
 
 
 def number(value):

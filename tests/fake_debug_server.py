@@ -16,7 +16,8 @@ from test_action_confirmation import Engine, no_dismiss
 parser = argparse.ArgumentParser()
 parser.add_argument("--receipt", type=Path, required=True)
 parser.add_argument("--snapshot", choices=("ready", "pending", "changed-turn", "read-error", "slow-read",
-                                          "popup-unknown", "decision", "attack-receipt", "attack-receipt-delayed"))
+                                          "popup-unknown", "decision", "attack-receipt", "attack-receipt-delayed",
+                                          "attack-immediate", "purchase-confirm", "production-receipt"))
 args = parser.parse_args()
 game_state.ACTION_CONFIRM_TIMEOUT = .05
 game_state.ACTION_CONFIRM_INTERVAL = .001
@@ -101,7 +102,20 @@ if args.snapshot == "decision":
     engine.execute_write = decision_write
 
 
-if args.snapshot in {"attack-receipt", "attack-receipt-delayed"}:
+if args.snapshot == "production-receipt":
+    engine.writes = [["OK:PRODUCING|UNIT_SCOUT"], ["CITY_COUNT|0"]]
+    engine.reads = [ConnectionError("production readback unavailable"), ["CONFIRMED|queue verified"]]
+
+
+if args.snapshot == "purchase-confirm":
+    from test_tile_purchase_confirmation import TileConn
+    tiles = TileConn()
+    tiles.lose_reply = True
+    engine.execute_write = tiles.execute_write
+    engine.execute_read = tiles.execute_read
+
+
+if args.snapshot in {"attack-receipt", "attack-receipt-delayed", "attack-immediate"}:
     from civ_mcp import lua as lq
 
     engine.writes = [
@@ -112,7 +126,10 @@ if args.snapshot in {"attack-receipt", "attack-receipt-delayed"}:
     ]
     if args.snapshot == "attack-receipt-delayed":
         engine.writes.insert(3, ConnectionError("first entity query cannot confirm the attack yet"))
-    engine.reads = []
+    if args.snapshot == "attack-immediate":
+        engine.writes.pop(2)
+    engine.writes.append(["OK:PRODUCING|UNIT_SCOUT"])
+    engine.reads = [["CONFIRMED|queue verified"]]
     game.get_units = GameState.get_units.__get__(game)
     original_write = engine.execute_write
 
@@ -136,7 +153,9 @@ def persist(phase):
         "submissions": len(engine.submissions), "remaining_reads": len(engine.reads),
         "observed": observed, "has_pending": game.pending_action_summary is not None,
         "popup_writes": popup_writes,
-        "attack_writes": sum("RequestOperation" in code for code in engine.submissions)}), encoding='utf-8')
+        "purchases": tiles.lua.eval("#submissions") if args.snapshot == "purchase-confirm" else 0,
+        "attack_writes": sum("RequestOperation" in code and "ERR:ATTACK_CAPABILITY_UNKNOWN" in code
+                              for code in engine.submissions)}), encoding='utf-8')
     path.replace(args.receipt)
 
 
@@ -150,12 +169,13 @@ engine.disconnect = disconnect
 server.GameConnection = lambda: engine
 server.GameState = lambda connection: game
 server.GameLogger = Logger
+server.runtime_directory = lambda: args.receipt.resolve().parent / "runtime-journal"
 persist("started")
 
 
 @server.mcp.tool()
-async def test_slow():
-    await game.move_unit(0, 22, 9)
+async def test_slow(ctx: Context):
+    await server.unit_action(ctx, 0, "move", 22, 9)
     # Windows SDK shutdown terminates the process tree without running finally.
     # Persist the real submitted/observed facts before sleeping, not at shutdown.
     persist("waiting")

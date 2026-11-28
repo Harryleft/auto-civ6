@@ -48,9 +48,12 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6",
     "lupa>=2.8",
     "pytest>=8.0",
+    "pytest-timeout>=2.3",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+timeout = 120
