@@ -1,5 +1,3 @@
-"""Version and git metadata — computed once at import time."""
-
 import importlib.metadata
 import subprocess
 from pathlib import Path
@@ -10,7 +8,6 @@ def _get_version() -> str:
         return importlib.metadata.version("civ6-mcp")
     except importlib.metadata.PackageNotFoundError:
         pass
-    # Fallback: read from pyproject.toml (uv run doesn't install metadata)
     pyproject = Path(__file__).resolve().parent.parent.parent / "pyproject.toml"
     if pyproject.exists():
         for line in pyproject.read_text(encoding="utf-8").splitlines():
@@ -36,11 +33,6 @@ def _get_git_sha() -> str:
 
 
 def _get_git_describe() -> str:
-    """Full version descriptor: tag + commits-since-tag + SHA + dirty flag.
-
-    Example: ``v1.0.4-3-g2630adb-dirty``
-    Falls back to short SHA if no tags exist, or empty string.
-    """
     try:
         return subprocess.check_output(
             ["git", "describe", "--tags", "--always", "--dirty"],

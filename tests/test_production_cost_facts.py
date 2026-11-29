@@ -3,8 +3,8 @@ import asyncio
 
 import pytest
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_city_production
+from civ_api import GameState
+from civ_api import narrate_city_production
 from test_purchase_quotes import QuoteConn
 
 

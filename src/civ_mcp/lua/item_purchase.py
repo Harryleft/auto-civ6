@@ -1,4 +1,3 @@
-"""Purchase receipts bind the original city, currency and newly created product."""
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
@@ -44,8 +43,6 @@ local ok,r,targetCity=pcall(function()
  else
   assert(city:GetBuildings():HasBuilding(item.Index)==false,"BUILDING_ALREADY_PRESENT_OR_UNKNOWN")
  end
- -- Re-read the same native facts used by the quote immediately before entry;
- -- a previously displayed price never authorizes a stale purchase.
  local quote=purchaseFacts(city,kind,item,currency,false)
  assert(quote.can_purchase==true,"CANNOT_PURCHASE: "..table.concat(quote.reasons,"; "))
  local cost,balance,params=quote.cost,quote.balance,quote.params
@@ -91,13 +88,9 @@ local ok,product,balance=pcall(function()
    local id=number(unit:GetID())
    if not r.before[id] and unit:GetOwner()==r.owner and unit:GetType()==r.itemIndex then
     local plot=Map.GetPlot(unit:GetX(),unit:GetY())
-    -- Purchased naval/air units may appear in a district, not the city center.
-    -- The owned plot must still belong to the original purchasing city.
     if plot and sameCity(Cities.GetPlotPurchaseCity(plot),r) then table.insert(matches,id) end
    end
   end
-  -- Native bonuses may create more than one unit. Under the single-controller
-  -- contract, enumerate the exact new products instead of assuming a count.
   assert(#matches>0);table.sort(matches);product="unit:"..table.concat(matches,",")
  else
   assert(city:GetBuildings():HasBuilding(r.itemIndex)==true)

@@ -16,10 +16,10 @@ from unittest.mock import patch
 import pytest
 from mcp import ClientSession, StdioServerParameters
 
-from civ_mcp import server
-from civ_mcp.devtools.debug import serve
-from civ_mcp.devtools.evidence import Evidence
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import serve
+from civ_api import Evidence
+from civ_api import GameState
 from test_action_confirmation import Engine
 
 
@@ -28,7 +28,7 @@ MOVE = 'call unit_action {"unit_id":0,"action":"move","target_x":22,"target_y":9
 
 
 def test_compact_only_removes_exact_duplicate_text_and_preserves_original():
-    from civ_mcp.devtools.debug import compact_result
+    from civ_api import compact_result
     original = dict(content=[dict(type="text", text="facts")], structuredContent={"result": "facts"}, isError=True)
     value = compact_result(original)
     assert value == dict(content=original["content"], isError=True)
@@ -261,7 +261,7 @@ def test_lost_entity_rpc_recovers_the_original_attack_receipt_over_stdio(tmp_pat
 
 
 def test_timing_export_failure_keeps_pending_owner_and_original_action(tmp_path, monkeypatch, capsys):
-    from civ_mcp.devtools.turn_timing import TurnTiming
+    from civ_api import TurnTiming
     def fail_export(*args):
         raise OSError("statistics output unavailable")
     monkeypatch.setattr(TurnTiming, "export", fail_export)
@@ -546,7 +546,7 @@ def test_legacy_native_refusal_and_unknown_are_machine_readable_without_replay(t
     ('Error: failed',False,'TOOL_REPORTED_ERROR'),('failure',True,'MCP_TOOL_ERROR')])
 def test_error_detection_only_uses_explicit_failure_boundaries(text,protocol,code):
     from mcp.types import CallToolResult,TextContent
-    from civ_mcp.devtools.debug import tool_error
+    from civ_api import tool_error
     result=CallToolResult(isError=protocol,content=[TextContent(type='text',text=text)])
     error=tool_error('get_units',result)
     assert (error['code'] if error else None)==code

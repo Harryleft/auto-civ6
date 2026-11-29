@@ -2,8 +2,8 @@
 import asyncio
 import pytest
 from test_trade_progress import TradeConn, quick_trade
-from civ_mcp.game_state import GameState
-from civ_mcp import narrate
+from civ_api import GameState
+from civ_api import narrate
 
 run = asyncio.run
 
@@ -139,6 +139,55 @@ def test_gold_inspection_preserves_peace_great_work_gpt_and_never_accepts(quick_
     for preserved in ("0,3,-1,12,0,9", "1,3,-1,12,0,9", "1,6,83,-1,1,0", "1,1,-1,-1,2,30"):
         assert preserved in before and preserved in after.negotiation_summary
     assert not state.diplomacy_pending
+
+
+@pytest.mark.parametrize("native_change", [
+    "working_outgoing[4].SetAmount=function() end",
+    """
+local getWorking=DealManager.GetWorkingDeal
+DealManager.GetWorkingDeal=function(...)
+ local deal=getWorking(...)
+ local count=deal.GetItemCount
+ deal.GetItemCount=function(self)
+  if working_outgoing[4]:GetAmount()==100 then return nil end
+  return count(self)
+ end
+ return deal
+end
+""",
+])
+def test_unverified_edit_rolls_back_before_any_evaluation(native_change, quick_trade):
+    conn = IncomingConn()
+    state = GameState(conn)
+    quote = run(state.get_pending_deals())
+    conn.setup(native_change)
+
+    result = run(state.negotiate_incoming_trade(1, quote.negotiation_fingerprint, their_gold=100))
+
+    assert result.startswith("ERR:NOT_SUBMITTED|")
+    assert not list(conn.lua.globals().sent_actions.values())
+    assert conn.lua.eval("working_outgoing[4]:GetAmount()") == 3
+    assert not state.diplomacy_pending
+
+
+def test_rollback_does_not_claim_success_for_a_changed_untouched_term(quick_trade):
+    conn = IncomingConn()
+    state = GameState(conn)
+    quote = run(state.get_pending_deals())
+    conn.setup("""
+local set=working_outgoing[4].SetAmount
+working_outgoing[4].SetAmount=function(self, amount)
+ set(self, amount)
+ if amount==100 then working_outgoing[5]:SetAmount(20) end
+end
+""")
+
+    result = run(state.negotiate_incoming_trade(1, quote.negotiation_fingerprint, their_gold=100))
+
+    assert "OUTCOME_UNKNOWN" in result
+    assert not list(conn.lua.globals().sent_actions.values())
+    assert conn.lua.eval("working_outgoing[4]:GetAmount()") == 3
+    assert state.diplomacy_pending
 
 
 def test_native_rejection_even_with_equal_terms_cannot_be_accepted(quick_trade):
@@ -694,7 +743,7 @@ Events.DiplomacyStatement.Emit(1,0,{SessionID=71,StatementType="MAKE_DEAL",State
 def test_turn_status_reports_incoming_event_without_confirming_or_resending(quick_trade):
     conn = IncomingConn()
     from lupa.lua51 import LuaError as NativeLuaError
-    from civ_mcp.connection import LuaError
+    from civ_api import LuaError
     native_write = conn.execute_write
 
     async def native_transport(source, timeout=None):

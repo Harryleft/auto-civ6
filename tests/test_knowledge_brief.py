@@ -9,8 +9,8 @@ import sys
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.devtools.commands import parse_command
+from civ_api import server
+from civ_api import parse_command
 from test_knowledge_queries import ROOT, cli
 from test_knowledge_civilizations import build as build_civilizations, installed_fixture
 from test_knowledge_mcp import session_run

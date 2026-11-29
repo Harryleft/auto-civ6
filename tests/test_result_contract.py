@@ -5,7 +5,7 @@ import json
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, TextContent
 
-from civ_mcp.results import ResultText, result_tool, result_error, confirmed_advance, observed_turn, query_result
+from civ_api import ResultText, result_tool, result_error, confirmed_advance, observed_turn, query_result
 
 
 def response(text, **outcome):
@@ -79,7 +79,7 @@ def test_query_uncertainty_does_not_change_legacy_error_signalling():
 
 
 def test_action_log_keeps_owner_outcome_without_changing_original_text(tmp_path):
-    from civ_mcp.logger import GameLogger
+    from civ_api import GameLogger
     path = tmp_path / 'actions.jsonl'
     text = ResultText('unchanged text', kind='action', status='confirmed')
     asyncio.run(GameLogger(path).log_tool_call('example', {}, text, 1))
@@ -106,7 +106,7 @@ def test_mcp_registration_preserves_text_direct_calls_schema_and_outcome():
 
 
 def test_disposition_explains_named_next_steps_for_blocked_queries_and_native_refusals():
-    from civ_mcp.results import command_disposition
+    from civ_api import command_disposition
 
     blocked = query_result({"status": "blocked", "error": "Pending save", "next_command": "pending"})
     query = response(str(blocked), kind="query", status="blocked", data=blocked.outcome["data"])

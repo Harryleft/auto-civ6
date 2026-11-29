@@ -5,10 +5,10 @@ import json
 
 import pytest
 
-from civ_mcp import lua as lq
-from civ_mcp.game_state import GameState
-from civ_mcp.lua.victory import observe_victory_progress_response
-from civ_mcp.narrate import narrate_victory_progress
+from civ_api import lua as lq
+from civ_api import GameState
+from civ_api import observe_victory_progress_response
+from civ_api import narrate_victory_progress
 from test_victory_lua_execution import VictoryConn, run
 
 

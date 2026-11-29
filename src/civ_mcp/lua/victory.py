@@ -1,5 +1,3 @@
-"""Victory domain — Lua builders and parsers."""
-
 from __future__ import annotations
 
 import math
@@ -14,7 +12,6 @@ from civ_mcp.lua.models import (
 )
 
 
-
 def _number(value: str) -> float | None:
     try:
         number = float(value)
@@ -24,7 +21,6 @@ def _number(value: str) -> float | None:
 
 
 def _forecast(value: str) -> float | None:
-    """Keep native nonpositive sentinels without assigning them a meaning."""
     try:
         result = float(value)
         return result if math.isfinite(result) else None
@@ -32,7 +28,6 @@ def _forecast(value: str) -> float | None:
         return None
 
 
-# pcall preserves false; unknown observations must not become production eligibility.
 _LUA_READ = r"""
 local function observed(fn)
     local ok, value = pcall(fn)
@@ -42,7 +37,6 @@ local function number(value)
     if type(value) == "number" and value == value and value >= 0 and value < math.huge then return value end
 end
 local function religionID(value)
-    -- -1 is the native no-religion sentinel; IDs resolve in the active table.
     if type(value) ~= "number" or value ~= value or math.abs(value) == math.huge
         or value % 1 ~= 0 or value < -1 then return nil end
     if value == -1 or observed(function() return GameInfo.Religions[value] end) then return value end
@@ -116,7 +110,6 @@ for _, projType in ipairs(projectTypes()) do
 end
 """
 
-# Both public views consume the same native facts. Threshold policy stays in narration.
 _LUA_VICTORY_FACTS = r"""
 do
 local me = Game.GetLocalPlayer()
@@ -212,19 +205,10 @@ end
 
 
 def build_victory_proximity_query() -> str:
-    """InGame: pure-read, lightweight facts for a confirmed turn report."""
     return _LUA_READ + _LUA_VICTORY_FACTS + f'\nprint("{SENTINEL}")\n'
 
 
 def build_victory_progress_query() -> str:
-    """Build a Lua query for victory progress of all players (InGame context).
-
-    Outputs lines:
-      PLAYER|pid|name|score|sciVP|sciNeeded|diploVP|tourism|milStr|techs|civics|relCities|staycationers|hasReligion
-      CULTURE|civName|ourTourists|theirStaycationers|dominant
-      CAPITAL|civName|holdsOwn
-      RELMAJ|civName|religionName
-    """
     return f"""
 {_LUA_READ}
 local me = Game.GetLocalPlayer()
@@ -286,7 +270,6 @@ for i = 0, 62 do
                 print("RELFOUNDED|" .. name .. "|" .. fName)
             end
         end
-        -- Demographics: collect for ALL alive majors (anonymized aggregates)
         local totalPop = 0
         local totalFood, totalProd = 0, 0
         local ownedPlots = 0
@@ -307,8 +290,6 @@ for i = 0, 62 do
         table.insert(dProd, {{v=totalProd, mine=(i==me)}})
     end
 end
--- Same getters as native WorldRankings. Never infer dominance from tourism
--- ratios, or expose an unmet player's identity. Missing team/API facts stay unknown.
 for _, sourceID in ipairs(culturePlayers) do
     local source = Players[sourceID]
     local culture = observed(function() return source:GetCulture() end)
@@ -365,7 +346,6 @@ print("{SENTINEL}")
 
 
 def parse_victory_progress_response(lines: list[str]) -> VictoryProgress:
-    """Parse victory progress from Lua output."""
     players: list[VictoryPlayerProgress] = []
     our_tourists: dict[str, float | None] = {}
     their_stay: dict[str, float | None] = {}
@@ -542,7 +522,6 @@ def parse_victory_progress_response(lines: list[str]) -> VictoryProgress:
 
 
 def _valid_victory_row(row: str) -> bool:
-    """Validate current/retained wire shapes before the permissive legacy parser."""
     fields = row.split("|")
     tag = fields[0]
     sizes = {"PLAYER": (14, 18), "SPACE": (4, 4), "CULTURE": (5, 5),
@@ -586,8 +565,6 @@ def _valid_victory_row(row: str) -> bool:
     boolean_values = {"true", "false", "unknown"} if tag in {"PLAYER", "SPACEPROJ", "CULTURE", "CULTURE_DOMINANCE"} else {"true", "false"}
     if any(fields[i] not in boolean_values for i in booleans):
         return False
-    # Context/completion flags must themselves be known; unknown values remain
-    # legal only in native optional facts such as project eligibility.
     if tag in {"VICTORY_ENABLED_KNOWN", "VICTORY_CONTACTS_KNOWN"} and fields[1] == "unknown":
         return False
     try:
@@ -623,8 +600,6 @@ def observe_victory_progress_response(lines: list[str]) -> Observation[VictoryPr
     try:
         value = parse_victory_progress_response(valid)
     except (ValueError, TypeError, IndexError) as exc:
-        # Preserve parser exceptions as incompleteness, never manufacture a
-        # completed result from rows it could not interpret.
         value = parse_victory_progress_response([])
         problems.append(f"Victory response incomplete: {exc}")
     if not value.complete:

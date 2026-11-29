@@ -1,11 +1,12 @@
 """Public MCP/GameState with real Lua and a simulated native city purchase API."""
+from civ_api import patch_runtime
 import asyncio
 import inspect
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx, app_of
 from test_unit_readiness import ReadyConn
 
@@ -67,8 +68,8 @@ CityManager={
 
 @pytest.fixture(autouse=True)
 def quick_confirmation(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 def test_lost_purchase_reply_repeated_mcp_call_only_confirms_original():

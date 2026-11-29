@@ -5,9 +5,9 @@ import asyncio
 import pytest
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp import tuner_client
-from civ_mcp.actions import ActionIntent, ActionLifecycle, _ActionEvidence, _ActionScope, _PendingAction
-from civ_mcp.connection import GameConnection
+from civ_api import tuner_client
+from civ_api import ActionIntent, ActionLifecycle, _ActionEvidence, _ActionScope, _PendingAction
+from civ_api import GameConnection
 from fake_tuner import FakeWriter, frame, make_reader
 
 

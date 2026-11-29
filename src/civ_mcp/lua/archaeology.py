@@ -1,9 +1,3 @@
-"""Native excavation and explicit artifact selection, each a single request.
-
-Sources: shipped UnitOperations.xml / UnitPanel.lua, ChooseArtifact.lua and
-GreatWorksOverview.lua. Excavation stops at the native selection; it never
-chooses a civilization. Selection proves a new artifact in an owned slot.
-"""
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
@@ -138,10 +132,6 @@ local armed,reason=pcall(function()
  end
 end)
 if not armed then retire(r);print("ERR:ARCHAEOLOGY_REFUSED|"..tostring(reason));print("{SENTINEL}");return end
--- PlayerOperations binds only a player, not an archaeologist/artifact. Slot
--- reads and observer installation happen before this final native-target check.
--- A changed next extractor must be refused before entering the request, never
--- discovered only after a selection has been applied to another unit.
 local ready,prepared=pcall(function()
  local scoped,matched=sameScope(r),sameActor(r)
  assert(scoped and matched,"PRE_SUBMIT_SCOPE_OR_ACTOR_CHANGED")
@@ -226,7 +216,9 @@ print("{SENTINEL}")
 
 def parse_confirmation(rows: list[str], kind: str, unit_id: int, token: str) -> str | None:
     prefix = f"ARCHAEOLOGY_CONFIRMED|{token}|{kind}|{unit_id}|"
-    matches = [row[len(prefix):] for row in rows if row.startswith(prefix)]
-    if len(matches) == 1 and matches[0].startswith("EXCAVATED|" if kind == "excavate" else "ARTIFACT_CHOSEN|"):
-        return matches[0]
+    matches = [row for row in rows if row.startswith("ARCHAEOLOGY_CONFIRMED|")]
+    if len(matches) == 1 and matches[0].startswith(prefix):
+        result = matches[0][len(prefix):]
+        if result.startswith("EXCAVATED|" if kind == "excavate" else "ARTIFACT_CHOSEN|"):
+            return result
     return None

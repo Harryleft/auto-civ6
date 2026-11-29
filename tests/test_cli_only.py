@@ -7,10 +7,10 @@ import json
 from jsonschema import Draft202012Validator
 import pytest
 
-from civ_mcp import server
-from civ_mcp.devtools.commands import GROUPS, domain_parser, parse_command
-from civ_mcp.devtools.debug import hotseat_server, serve
-from civ_mcp.devtools.evidence import CommandError, Evidence
+from civ_api import server
+from civ_api import GROUPS, domain_parser, parse_command
+from civ_api import hotseat_server, serve
+from civ_api import CommandError, Evidence
 from test_debug_cli import ROOT, MOVE, run_fake
 
 

@@ -4,8 +4,8 @@ import asyncio
 
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_victory_progress
+from civ_api import GameState
+from civ_api import narrate_victory_progress
 
 
 class VictoryConn:
@@ -260,8 +260,8 @@ def test_missing_enabled_api_marks_unknown_instead_of_inventing_safe_or_disabled
 
 
 def test_full_and_confirmed_turn_views_share_native_facts_without_unmet_player_details():
-    from civ_mcp import lua as lq
-    from civ_mcp.narrate import narrate_victory_warnings
+    from civ_api import lua as lq
+    from civ_api import narrate_victory_warnings
 
     conn=VictoryConn()
     conn.lua.execute('science[1]=25.5; science[2]=999; needed=33.5')

@@ -1,5 +1,3 @@
-"""Units domain — Lua builders and parsers."""
-
 from __future__ import annotations
 
 import math
@@ -30,7 +28,6 @@ from civ_mcp.lua.turn_readiness import LUA_TURN_READINESS
 
 
 def build_units_query() -> str:
-    """InGame context: lists all units with upgrade and builder improvement info."""
     return _LUA_ATTACK_MODE + _LUA_MELEE_ELIGIBILITY + """
 local id = Game.GetLocalPlayer()
 for i, u in Players[id]:GetUnits():Members() do
@@ -48,8 +45,6 @@ for i, u in Players[id]:GetUnits():Members() do
             local ok_gp, gp_charges = pcall(function() return gp:GetActionCharges() end)
             if ok_gp and gp_charges and gp_charges > 0 then charges = gp_charges end
             if charges == 0 then
-                -- Cultural GPs (Writers/Artists/Musicians) return 0 from
-                -- GetActionCharges(). Fall back to the individual definition.
                 pcall(function()
                     local indIdx = gp:GetIndividual()
                     for ind in GameInfo.GreatPersonIndividuals() do
@@ -72,7 +67,6 @@ for i, u in Players[id]:GetUnits():Members() do
                 if row.Index == rIdx then relName = row.ReligionType; break end
             end
         end
-        -- Scan for attackable enemies if unit has moves
         local targets = ""
         if u:GetMovesRemaining() > 0 and (cs > 0 or rs > 0) then
             local rng = (rs > 0) and (entry and entry.Range or 1) or 1
@@ -116,15 +110,7 @@ for i, u in Players[id]:GetUnits():Members() do
             end
             if #tgtList > 0 then targets = table.concat(tgtList, ";") end
         end
-        -- NOTE: promotion detection is intentionally omitted here.
-        -- GetExperiencePoints() >= GetExperienceForNextLevel() stays true after
-        -- SetPromotion() (level and XP are not consumed), so any mid-turn check
-        -- fires one turn early AND causes double-promotions when end_turn's
-        -- authoritative GameCore CanPromote check also fires.
-        -- All promotion handling is routed through the end_turn blocker (which
-        -- uses CanPromote in GameCore — the only correct check).
         local promo = "0"
-        -- Upgrade info (InGame only: CanStartCommand)
         local canUp, upName, upCost = "0", "", "0"
         local ok1, _ = pcall(function()
             local allowed, results = UnitManager.CanStartCommand(u, UnitCommandTypes.UPGRADE, nil, true)
@@ -132,8 +118,6 @@ for i, u in Players[id]:GetUnits():Members() do
                 canUp = "1"
                 local c2 = u:GetUpgradeCost()
                 if c2 then upCost = tostring(c2) end
-                -- Native UI uses the command's current target, which can skip
-                -- static upgrade-tree steps. Missing results stay unknown.
                 local target = type(results) == "table" and UnitCommandResults
                     and UnitCommandResults.UNIT_TYPE and results[UnitCommandResults.UNIT_TYPE]
                 if type(target) == "number" and target == target and math.abs(target) < math.huge
@@ -145,7 +129,6 @@ for i, u in Players[id]:GetUnits():Members() do
                 end
             end
         end)
-        -- Builder improvement advisor (InGame only: CanStartOperation)
         local validImps = ""
         if ut == "UNIT_BUILDER" and u:GetMovesRemaining() > 0 then
             local plot = Map.GetPlot(x, y)
@@ -167,7 +150,6 @@ for i, u in Players[id]:GetUnits():Members() do
                 if #impList > 0 then validImps = table.concat(impList, ";") end
             end
         end
-        -- Military Engineer advisor (BUILD_ROUTE + fort/airstrip)
         if ut == "UNIT_MILITARY_ENGINEER" and u:GetMovesRemaining() > 0 then
             local meList = {}
             pcall(function()
@@ -199,9 +181,6 @@ for i, u in Players[id]:GetUnits():Members() do
             end
             if #meList > 0 then validImps = table.concat(meList, ";") end
         end
-        -- Movement points do not establish readiness: sleeping units and
-        -- queued orders can retain MP. Report the same native getter used by
-        -- turn diagnostics, without resolving orders or inferring eligibility.
         local ready = "?"
         local okReady, nativeReady = pcall(function() return u:IsReadyToMove() end)
         if okReady and type(nativeReady) == "boolean" then ready = tostring(nativeReady) end
@@ -220,13 +199,10 @@ def build_move_unit(
     if seed_visibility:
         from civ_mcp.lua.map import build_revealed_tiles_seed_query
 
-        # An unavailable optional observation must not stop native movement.
         visibility = f"pcall(function()\n{build_revealed_tiles_seed_query()}\nend)"
     witness = ""
     if witness_token is not None:
         witness = f"""
--- This record is armed before exactly one submission. The native callback
--- has no request nonce; serial actions and fresh identity/target facts fence it.
 local prior = __civmcpMoveSegment
 if prior and not prior.closed then
     {_bail("ERR:OUTCOME_UNKNOWN|Prior native movement witness is unresolved; no move submitted.")}
@@ -249,8 +225,6 @@ q.handler = function(player, unitID, hCommand, iData1)
         if player ~= q.owner or unitID ~= q.id then return end
         if not sameScope(q) or q.closed or q.done then return end
         q.done = true
-        -- Shipped UI does not type these two fields. Keep raw diagnostics;
-        -- do not assume hCommand equals the MOVE_TO hash.
         q.rawCommand, q.rawData = tostring(hCommand), tostring(iData1)
         pcall(function() Events.UnitOperationSegmentComplete.Remove(q.handler) end)
     end)
@@ -261,11 +235,6 @@ if not armed then
     pcall(function() Events.UnitOperationSegmentComplete.Remove(q.handler) end)
     {_bail("ERR:MOVE_WITNESS_UNAVAILABLE|Native movement witness unavailable; no move submitted.")}
 end
--- T69 emitted Added(Index), MoveComplete(x,y), Deactivated(Hash,1), then
--- Cleared(0,0), without SegmentComplete. This proves an interrupted move,
--- not arrival. Old ALERT cleanup before Added does not belong to this chain.
--- sameScope reserves q.invalid for the whole request's known scope changes;
--- chainInvalid rejects only this alternative, not an independent segment.
 q.moveHandlers = {{}}
 local partialArmed = pcall(function()
     local op = GameInfo.UnitOperations.UNITOPERATION_MOVE_TO
@@ -305,16 +274,12 @@ local partialArmed = pcall(function()
 end)
 q.moveCapable = partialArmed
 if not partialArmed then
-    -- Older contexts can still confirm with the existing SegmentComplete
-    -- contract; an incomplete alternative observer supplies no evidence.
     for name,handler in pairs(q.moveHandlers) do pcall(function() Events[name].Remove(handler) end) end
 end
 """
     return f"""
 {_LUA_ACTION_SCOPE}
 {_lua_get_unit(unit_index)}
--- An enemy city requires combat evidence, not a displacement witness. Never
--- turn a normal MOVE_TO into an unconfirmable city assault.
 if CityManager and CityManager.GetCityAt then
     local visible=pcall(function()
         if PlayersVisibility[me]:IsVisible({target_x},{target_y})==true then
@@ -337,15 +302,10 @@ end)
 if not moveOK or canMove ~= true then
     {_bail("ERR:CANNOT_MOVE|Native movement eligibility unavailable or refused; no move submitted.")}
 end
--- Pre-check: stacking conflict at target tile
 local unitInfo = GameInfo.Units[unit:GetType()]
 local isCivilian = (unitInfo and unitInfo.FormationClass == "FORMATION_CLASS_CIVILIAN")
 local religiousMover = false
 if isCivilian and unitInfo.TrackReligion == true then
-    -- FormationClass is shared by builders and apostles, not their placement
-    -- layer. Shipped TunerMapPanel.lua names GameCore's religious layer 3 and
-    -- reads it with this plot overload. Require actual actor membership;
-    -- missing layer facts must never turn the old conflict into permission.
     local layerOK, occupied = pcall(function()
         local function religiousUnits(x,y,visibility)
             local plot = Map.GetPlot(x,y)
@@ -368,9 +328,6 @@ if isCivilian and unitInfo.TrackReligion == true then
             if other:GetID() == unit:GetID() and other:GetOwner() == me then found = found + 1 end
         end
         assert(found == 1)
-        -- Placement enumeration can include units hidden from this player.
-        -- Do not inspect fog occupancy, or turn an unseen unit into a known
-        -- conflict. Unknown visibility uses the same information-free refusal.
         local visibility = PlayersVisibility[me]
         assert(visibility:IsVisible({target_x},{target_y}) == true)
         local targets = religiousUnits({target_x},{target_y},visibility)
@@ -390,12 +347,8 @@ if tgtUnits then
         if other:GetOwner() == me then
             local otherInfo = GameInfo.Units[other:GetType()]
             local otherCivilian = (otherInfo and otherInfo.FormationClass == "FORMATION_CLASS_CIVILIAN")
-            -- Based aircraft occupy their own layer. Keep native target and
-            -- path eligibility below; do not block a ground guard here.
             local separateAirLayer = otherInfo and otherInfo.Domain == "DOMAIN_AIR" and unitInfo
                 and (unitInfo.Domain == "DOMAIN_LAND" or unitInfo.Domain == "DOMAIN_SEA")
-            -- Land support and land combat units use different formation
-            -- layers; allow only this known pair through to native checks.
             local separateLandSupportLayer = unitInfo and otherInfo
                 and unitInfo.Domain == "DOMAIN_LAND" and otherInfo.Domain == "DOMAIN_LAND"
                 and ((unitInfo.FormationClass == "FORMATION_CLASS_LAND_COMBAT" and otherInfo.FormationClass == "FORMATION_CLASS_SUPPORT")
@@ -411,8 +364,6 @@ local fromX, fromY = unit:GetX(), unit:GetY()
 local params = {{}}
 params[UnitOperationTypes.PARAM_X] = {target_x}
 params[UnitOperationTypes.PARAM_Y] = {target_y}
--- Civ6Common.RequestMoveOperation permits destinations outside current sight.
--- Keep its fog flag separate from authorization for hostile target capture.
 local flagOK,ignoreFog = pcall(function() return UnitOperationMoveModifiers.MOVE_IGNORE_UNEXPLORED_DESTINATION end)
 local function movementFlag(value)
     return type(value)=="number" and value>0 and value<math.huge and value==math.floor(value)
@@ -421,8 +372,6 @@ if not flagOK or not movementFlag(ignoreFog) or UnitOperationTypes.PARAM_MODIFIE
     {_bail("ERR:MOVE_MODIFIER_UNAVAILABLE|Native fog movement modifier unavailable; no move submitted.")}
 end
 params[UnitOperationTypes.PARAM_MODIFIERS] = ignoreFog
--- Foreign units may be allies or neutral. Only an existing native war
--- authorizes the ATTACK modifier needed for hostile civilian capture.
 local hasHostile = false
 if tgtUnits then
     for other in tgtUnits:Units() do
@@ -445,16 +394,12 @@ if hasHostile then
     end
     params[UnitOperationTypes.PARAM_MODIFIERS] = ignoreFog + attack
 end
--- General movement eligibility does not validate this destination. Use the
--- final parameters before arming a witness or submitting any operation.
 local targetOK, canTarget = pcall(function()
     return UnitManager.CanStartOperation(unit, UnitOperationTypes.MOVE_TO, nil, params)
 end)
 if not targetOK or canTarget ~= true then
     {_bail("ERR:CANNOT_MOVE_TARGET|Native target movement eligibility unavailable or refused; no move submitted.")}
 end
--- CanStartOperation may allow a target with no usable movement path. The
--- stock UI marks an empty path bad, but its click handling can still send it.
 local pathOK, pathStatus = pcall(function()
     if UI.IsGameCoreBusy() ~= false then return "UNKNOWN" end
     local destination = Map.GetPlot({target_x}, {target_y})
@@ -488,11 +433,6 @@ local pathOK, pathStatus = pcall(function()
         if i == 1 and (plot:GetX() ~= fromX or plot:GetY() ~= fromY) then return "UNKNOWN" end
         if i == count and (plot:GetX() ~= {target_x} or plot:GetY() ~= {target_y}) then return "UNKNOWN" end
     end
-    -- WorldInput.lua starts its path-turn counter at 1. A native MOVE_TO
-    -- may accept a queue whose first step is next turn; it cannot provide
-    -- this request's displacement evidence, so defer before touching orders
-    -- or the prior segment witness. A later destination is still legal when
-    -- its first step is current-turn (normal partial movement).
     if path.turns[1] ~= 1 then return "UNKNOWN" end
     local firstStep = Map.GetPlotByIndex(path.plots[2])
     if firstStep:GetX() == fromX and firstStep:GetY() == fromY then return "UNKNOWN" end
@@ -525,19 +465,9 @@ def build_unit_position_query(
     move_target_y: int | None = None,
     *, witness_token: str | None = None,
 ) -> str:
-    """InGame gameplay read-only probe with request-bound native witnesses.
-
-    Native effective movement / ZOC facts are optional on unsupported contexts.
-    Their absence must remain unknown, not become a zero or false value.
-
-    When *move_target_x/y* are provided, also diagnoses why a blocked move
-    failed (water, mountain, foreign border) so the caller doesn't need a
-    second round-trip.
-    """
     diag_block = ""
     if move_target_x is not None and move_target_y is not None:
         diag_block = f"""
--- Diagnose blocked move target
 pcall(function()
     local plot = Map.GetPlot({move_target_x}, {move_target_y})
     if not plot then print("DIAG|UNKNOWN|tile does not exist"); return end
@@ -568,8 +498,6 @@ pcall(function()
                     local cfg = PlayerConfigurations[owner]
                     civName = cfg and Locale.Lookup(cfg:GetCivilizationShortDescription()) or civName
                 end)
-                -- Ownership alone says nothing about received Open Borders,
-                -- alliance access, city entry, or an intermediate path tile.
                 print("DIAG|FOREIGN_TERRITORY|foreign territory (" .. civName .. ") - entry or path restriction unconfirmed")
             end
         else
@@ -581,9 +509,6 @@ end)
     path_probe = ""
     witness_probe = ""
     if move_target_x is not None and move_target_y is not None:
-        # Shipped WorldInput.lua uses GetMoveToPathEx().plots/.turns and
-        # interprets turn numbers >1 as later-turn movement. The older
-        # get_pathing_estimate heuristic is not completion evidence.
         path_probe = f"""
 pcall(function()
     if not u or UI.IsGameCoreBusy() then return end
@@ -596,7 +521,6 @@ pcall(function()
     local last = Map.GetPlotByIndex(path.plots[#path.plots])
     if not first or not last or first:GetX() ~= u:GetX() or first:GetY() ~= u:GetY() then return end
     if last:GetX() ~= {move_target_x} or last:GetY() ~= {move_target_y} then return end
-    -- A truncated/malformed middle of a path cannot support completion.
     for i = 1, #path.plots do
         if not Map.GetPlotByIndex(path.plots[i]) or type(path.turns[i]) ~= "number"
             or path.turns[i] < 1 or path.turns[i] % 1 ~= 0 then return end
@@ -636,11 +560,8 @@ pcall(function()
     local nativeStop = u:GetMovesRemaining() <= 0
     pcall(function() nativeStop = nativeStop or u:GetMovementMovesRemaining() <= 0 end)
     pcall(function() nativeStop = nativeStop or u:HasMovedIntoZOC() end)
-    -- 原地受控制区阻挡的精确结束段也必须释放原观察器。
     local stationaryZoc = false
     pcall(function() stationaryZoc = not moved and u:HasMovedIntoZOC() == true end)
-    -- This event completes the original segment, even if a newly planned
-    -- route now backtracks or is unavailable. It does not prove arrival.
     local segmentStop = q.done and queuedMatches
     if reached or u:GetMovesRemaining() <= 0 or nativeStop and moved
         or segmentStop and (moved or stationaryZoc) or moveImpassable and not moved then
@@ -664,16 +585,12 @@ pcall(function()
         or UI.IsProcessingMessages() ~= false then return end
     if not sameScope(q) or q.uncertain or q.chainInvalid or q.moveStage ~= "CLEARED" then return end
     q.closed = true
-    -- Confirmation replies can be lost. Retain this bounded observer until
-    -- the next actual request so later native events can invalidate its proof.
     print("MOVE_INTERRUPTED|" .. q.token .. "|" .. q.owner .. "|" .. q.id .. "|" .. q.civ
         .. "|" .. q.seed .. "|" .. q.turn .. "|" .. q.fromX .. "|" .. q.fromY
         .. "|" .. q.targetX .. "|" .. q.targetY .. "|" .. q.moveX .. "|" .. q.moveY
         .. "|entered:true|returned:true|chain:CLEARED|queue:nil")
 end)
 """
-    # Legacy direct callers can supply a low index. The pre-submission native
-    # record still binds the generation; a replacement at the goal is not it.
     identity_guard = ""
     if witness_token is not None and unit_index < 65536:
         identity_guard = f'''
@@ -682,8 +599,6 @@ if u and (not original or original.token ~= "{witness_token}" or original.id ~= 
 '''
     scope_guard = ""
     if witness_token is not None:
-        # Fence every outcome path, including facts emitted before a callback
-        # or final getter observed a known mismatch. Python latches this token.
         scope_guard = f'''
 local original = __civmcpMoveSegment
 if original and original.token == "{witness_token}" then
@@ -726,8 +641,6 @@ print("{SENTINEL}")
 """
 
 
-# Capability is independent of CanStartOperation's current eligibility. In
-# particular, a ranged refusal must never turn into MOVE_TO + ATTACK.
 _LUA_ATTACK_MODE = """
 local function classifyUnitAttack(unit)
     local info = GameInfo and GameInfo.Units and GameInfo.Units[unit:GetType()]
@@ -741,7 +654,6 @@ local function classifyUnitAttack(unit)
         local base = info[field]
         local ok, native = pcall(function() return unit[method](unit) end)
         if ok and valid(native) then
-            -- A temporary effective zero does not erase the rule capability.
             return valid(base) and math.max(base, native) or native
         end
         if valid(base) then return base end
@@ -764,11 +676,6 @@ end
 """
 
 
-# CanStartOperation admits deferred MOVE_TO+ATTACK orders. The shipped
-# WorldInput.lua draws GetMoveToPathEx paths using .plots/.turns and treats
-# arrival turns >1 as queued attacks. Require a complete current-turn path
-# before either advertising or submitting a melee attack; never infer it
-# from terrain costs or positive remaining movement alone.
 _LUA_MELEE_ELIGIBILITY = """
 local function meleeAttackEligibility(unit, params, strict)
     local ok, code, reason = pcall(function()
@@ -861,8 +768,6 @@ def build_attack_unit(unit_index: int, target_x: int, target_y: int, *, siege_to
     return f"""
 {_lua_get_unit(unit_index)}
 {_LUA_ATTACK_VISIBILITY}
--- Another friendly action can remove sight after the model's last query.
--- Native Map objects / MOVE_TO eligibility do not prove current visibility.
 local targetVisible=attackTargetVisibility(me,{target_x},{target_y})
 if targetVisible==nil then {_bail("ERR:TARGET_VISIBILITY_UNKNOWN|Current target visibility unavailable; no attack submitted.")} end
 if not targetVisible then {_bail("ERR:TARGET_NOT_VISIBLE|Target is no longer visible; no attack submitted.")} end
@@ -875,7 +780,6 @@ local isAir = mode == "AIR"
 local ux, uy = unit:GetX(), unit:GetY()
 local dist = Map.GetPlotDistance(ux, uy, {target_x}, {target_y})
 {city_branch}
--- Find hostile unit on target tile (prefer military over civilian)
 local enemy = nil
 local enemyName = "unknown"
 local tgtUnits = Map.GetUnitsAt({target_x}, {target_y})
@@ -902,7 +806,6 @@ end
 if enemy == nil then
     {_bail(f"ERR:NO_ENEMY|No hostile unit at ({target_x},{target_y})")}
 end
--- Check diplomatic status — can only attack units you're at war with (barbarians always attackable)
 local enemyOwner = enemy:GetOwner()
 if enemyOwner ~= 63 then
     local pDiplo = Players[me]:GetDiplomacy()
@@ -918,7 +821,6 @@ local myHP = unit:GetMaxDamage() - unit:GetDamage()
 local beforeTag = "|target_owner:" .. enemyOwner .. "|target_id:" .. enemy:GetID() .. "|attacks_before:" .. unit:GetAttacksRemaining()
 local enemyInfo = GameInfo.Units[enemy:GetType()]
 if not isRanged and not isAir and enemyInfo and enemyInfo.Combat == 0 then
-    -- 平民格进入通常不消耗攻击次数，保留提交前位置和移动力供确认。
     beforeTag = beforeTag .. "|civilian_entry:1|origin_x:" .. ux .. "|origin_y:" .. uy .. "|moves_before:" .. unit:GetMovesRemaining()
 end
 local params = {{}}
@@ -934,8 +836,6 @@ if isRanged then
     if dist > rng then
         {_bail_lua('"ERR:OUT_OF_RANGE|Target at distance " .. dist .. " but range is " .. rng .. ". Move closer first."')}
     end
-    -- LOS check: CanStartOperation with target params is authoritative;
-    -- GetOperationTargets returns empty for some valid targets (naval units, etc.)
     local canRanged = UnitManager.CanStartOperation(unit, UnitOperationTypes.RANGE_ATTACK, nil, params)
     if canRanged then
         {send("RANGE_ATTACK")}
@@ -946,8 +846,6 @@ if isRanged then
     end
 end
 if isAir then
-    -- Air units (jet bombers, jet fighters, bombers, fighters): use AIR_ATTACK operation.
-    -- Combat resolves asynchronously in the UI so post-combat HP reads may be stale.
     local rng = attackRange
     if not rng or rng <= 0 then {_bail("ERR:ATTACK_CAPABILITY_UNKNOWN|Attack range unavailable")} end
     if dist > rng then
@@ -973,15 +871,6 @@ print("{SENTINEL}")
 
 
 def build_attack_followup_query(target_x: int, target_y: int, attacker_index: int | None = None, *, siege_token: str | None = None) -> str:
-    """InGame context: get actual HP of units at target tile after combat.
-
-    Also checks for city defenses (walls/garrison) at the target — when
-    attacking a walled city, damage goes to walls first so the garrison
-    unit's HP stays unchanged even though the attack succeeded.
-
-    Runs in InGame context because enemy city district APIs
-    (GetDistricts, GetMaxDamage) are not available in GameCore.
-    """
     from civ_mcp.lua.siege import build_city_attack_observation
     siege_probe = (build_city_attack_observation(attacker_index, siege_token)
                    if attacker_index is not None and siege_token else "")
@@ -1052,7 +941,6 @@ print("{SENTINEL}")
 
 
 def parse_blocked_diagnostic(lines: list[str]) -> str:
-    """Extract human-readable block reason from diagnostic Lua output."""
     for line in lines:
         if line.startswith("DIAG|"):
             parts = line.split("|", 2)
@@ -1062,14 +950,6 @@ def parse_blocked_diagnostic(lines: list[str]) -> str:
 
 
 def build_combat_estimate_query(unit_index: int, target_x: int, target_y: int, *, preview_scope: tuple | None = None, preview_token: str = "") -> str:
-    """InGame: native combat preview, without executing an attack.
-
-    UnitPanel.lua uses SimulateAttackVersus for an exact unit and
-    SimulateAttackInto for a plot. The engine evaluates conditional promotions;
-    an unavailable preview must never fall back to summing modifier amounts.
-    """
-    # The ordinary attack path keeps its existing selection and receipt.
-    # Only the independent reader requests strict actor/target/world binding.
     strict = preview_scope is not None
     binding = ""
     if strict:
@@ -1128,8 +1008,6 @@ local function preview()
     params[UnitOperationTypes.PARAM_Y] = {target_y}
     local mode, info, range = classifyUnitAttack(unit)
     if not mode then return "ESTIMATE_UNKNOWN|unit attack capability unavailable" end
-    -- Shipped UnitPanel verifies RANGED/BOMBARD and nil melee. Its air
-    -- preview mapping remains unverified; do not guess one.
     if mode == "AIR" then return "ESTIMATE_UNKNOWN|air preview mode unverified" end
 {availability}    if unit:GetMovesRemaining() <= 0 then return "ESTIMATE_UNKNOWN|unit has no moves" end
     local isRanged = mode == "RANGED" or mode == "BOMBARD"
@@ -1205,7 +1083,6 @@ local function preview()
         return side[CombatResultParameters.COMBAT_STRENGTH] + side[CombatResultParameters.STRENGTH_MODIFIER]
     end
     local attCS, defCS = strength(attacker), strength(defender)
-    -- DAMAGE_TO is damage suffered by that side, not damage it inflicts.
     local attDamage = attacker[CombatResultParameters.DAMAGE_TO]
     local defDamage = defender[CombatResultParameters.DAMAGE_TO]
     local attHP = unit:GetMaxDamage() - unit:GetDamage()
@@ -1229,7 +1106,6 @@ print("{SENTINEL}")
 def parse_combat_estimate(
     lines: list[str], att_cs: int, def_cs: int, *, allow_fractional: bool = False
 ) -> CombatEstimate | None:
-    """Read native damage preview; never infer conditional modifiers or damage."""
     for line in lines:
         if not line.startswith("NATIVE_ESTIMATE|"):
             continue
@@ -1259,16 +1135,6 @@ def parse_combat_estimate(
 
 
 def build_threat_scan_query() -> str:
-    """GameCore: scan for foreign military units visible to the player.
-
-    Scans all players (not just barbarians) but only reports units on tiles
-    the player can currently see (PlayersVisibility:IsVisible). No arbitrary
-    distance limits — fog of war is the natural filter.
-
-    Uses GameCore context but filters by fog of war — only reports units
-    on tiles the player can currently see (PlayersVisibility:IsVisible).
-    Reports owner, HP, combat strength, and distance from nearest friendly position.
-    """
     return """
 local me = Game.GetLocalPlayer()
 local pDiplo = Players[me]:GetDiplomacy()
@@ -1286,9 +1152,7 @@ for pid = 0, 63 do
     if pid ~= me and Players[pid] and Players[pid]:IsAlive() then
         local isMajor = Players[pid]:IsMajor()
         local isBarbarian = (pid == 63)
-        -- Skip city-state units unless we're at war with them
         if not isMajor and not isBarbarian and not pDiplo:IsAtWarWith(pid) then
-            -- City-state, not at war — not a threat
         else
         local ownerName = "Barbarian"
         if pid ~= 63 then
@@ -1336,17 +1200,14 @@ end
 
 
 def build_fortify_unit(unit_index: int, witness_token: str = "") -> str:
-    # Fortify turns describe historical defense, not current readiness.
     return _build_readiness_action(unit_index, "fortify", witness_token)
 
 
 def build_skip_unit(unit_index: int, witness_token: str = "") -> str:
-    """Native skip operation, without changing movement points directly."""
     return _build_readiness_action(unit_index, "skip", witness_token)
 
 
 def build_cancel_unit_move(unit_index: int, witness_token: str) -> str:
-    """Cancel one verified queued movement through the native command."""
     return LUA_TURN_READINESS + f'''
 {_lua_get_unit(unit_index)}
 if {unit_index} >= 65536 and unit:GetID() ~= {unit_index} then
@@ -1407,7 +1268,6 @@ print("{SENTINEL}")
 
 
 def build_skip_remaining_units() -> str:
-    """Read a finite candidate list; callers submit each candidate once."""
     return _LUA_UNIT_READINESS + """
 local me = Game.GetLocalPlayer()
 for _, unit in Players[me]:GetUnits():Members() do
@@ -1468,8 +1328,6 @@ if not ok or type(allowed) ~= "boolean" then
     {_bail("ERR:ELIGIBILITY_UNKNOWN|Native operation eligibility unavailable")}
 end
 if not allowed then {_bail("ERR:CANNOT_OPERATE|Native unit operation rejected")} end
--- Capture the full runtime ID before entering RequestOperation. Lost replies
--- may be confirmed only from this request's original unit and native scope.
 __civmcpReadinessRequest = {{token="{witness_token}", kind="{kind}", owner=me,
     id=unit:GetID(), turn=Game.GetCurrentGameTurn(),
     civ=PlayerConfigurations[me]:GetCivilizationTypeName(),
@@ -1553,11 +1411,6 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
 
 
 def observe_units_response(lines: list[str]) -> Observation[list[UnitInfo]]:
-    """Account for every supplied row without converting bad fields to zero.
-
-    The legacy seven-field row remains readable. Optional fields, when present,
-    must have their native types; absent optional legacy fields keep old defaults.
-    """
     value, problems = [], []
     for row in lines:
         fields = row.split("|")
@@ -1585,7 +1438,6 @@ def parse_threat_scan_response(lines: list[str]) -> list[ThreatInfo]:
         if not line.startswith("THREAT|"):
             continue
         parts = line.split("|")
-        # Format: THREAT|owner_id|owner_name|unit_type|x,y|hp/max|CS:n|RS:n|dist:n|cs:0/1|uid:N
         if len(parts) >= 9:
             x_str, y_str = parts[4].split(",")
             hp_str, max_str = parts[5].split("/")
@@ -1618,7 +1470,6 @@ def parse_threat_scan_response(lines: list[str]) -> list[ThreatInfo]:
                 )
             )
         elif len(parts) >= 7:
-            # Legacy format fallback: THREAT|unit_type|x,y|hp/max|CS:n|RS:n|dist:n
             x_str, y_str = parts[2].split(",")
             hp_str, max_str = parts[3].split("/")
             cs = int(parts[4].replace("CS:", "")) if parts[4].startswith("CS:") else 0
@@ -1644,7 +1495,6 @@ def parse_threat_scan_response(lines: list[str]) -> list[ThreatInfo]:
 
 
 def observe_threat_scan_response(lines: list[str]) -> Observation[list[ThreatInfo]]:
-    """NO_THREATS is exclusive; unreadable fields never become zero-strength."""
     if lines == ["NO_THREATS"]:
         return Observation([])
     value, problems = [], []
@@ -1670,7 +1520,6 @@ def observe_threat_scan_response(lines: list[str]) -> Observation[list[ThreatInf
 
 
 def build_fog_neighbor_query(positions: list[tuple[int, int]]) -> str:
-    """GameCore: for each position, report which adjacent tiles are in fog."""
     checks = "\n".join(f"check({x},{y})" for x, y in positions)
     return f"""
 local me = Game.GetLocalPlayer()
@@ -1698,7 +1547,6 @@ print("{SENTINEL}")
 def parse_fog_neighbor_response(
     lines: list[str],
 ) -> dict[tuple[int, int], list[str]]:
-    """Parse FOG|x,y|dir1,dir2,... lines into {(x,y): [directions]}."""
     result: dict[tuple[int, int], list[str]] = {}
     for line in lines:
         if not line.startswith("FOG|"):
@@ -1712,10 +1560,6 @@ def parse_fog_neighbor_response(
 def diff_threats(
     before: list[ThreatInfo], after: list[ThreatInfo]
 ) -> tuple[list[ThreatInfo], list[ThreatInfo], list[ThreatInfo]]:
-    """Compare threat snapshots: (disappeared, new, moved).
-
-    Match by unit_id when available, otherwise by (owner_id, unit_type, x, y).
-    """
     after_by_uid: dict[int, ThreatInfo] = {}
     after_by_key: dict[tuple, ThreatInfo] = {}
     after_matched: set[int] = set()
@@ -1748,11 +1592,6 @@ def diff_threats(
 
 
 def build_pathing_estimate_query(unit_index: int, target_x: int, target_y: int) -> str:
-    """InGame: read native path timing and movement facts, never submit orders.
-
-    GetMoveToPathEx matches move preflight's path source. MOVE_TO submits
-    coordinates/modifiers, not these preview waypoints.
-    """
     return f"""
 {_lua_get_unit(unit_index)}
 local function number(value)
@@ -1772,7 +1611,6 @@ local movement = read(function() return unit:GetMovementMovesRemaining() end, nu
 local zoc = read(function() return unit:HasMovedIntoZOC() end, boolean)
 local busy = read(function() return UI.IsGameCoreBusy() end, boolean)
 local targetOK, targetPlot = pcall(function() return Map.GetPlot({target_x}, {target_y}) end)
--- Match move target eligibility flags; only an existing war permits ATTACK.
 local flags = "unknown"
 local canTarget = read(function()
     local fog = UnitOperationMoveModifiers.MOVE_IGNORE_UNEXPLORED_DESTINATION
@@ -1813,8 +1651,6 @@ end
 if not targetOK then unavailable("Native target plot unavailable") return end
 if not targetPlot then {_bail(f"ERR:INVALID_TARGET|Target ({target_x},{target_y}) is out of bounds")} end
 if busy ~= false then unavailable("GameCore readiness unknown or busy") return end
--- Keep interpretation inside the same exception boundary as native lookup:
--- a missing plot/getter must preserve movement facts and yield unknown.
 local interpreted = pcall(function()
 local path = UnitManager.GetMoveToPathEx(unit, targetPlot:GetIndex())
 if type(path) ~= "table" or type(path.plots) ~= "table" or type(path.turns) ~= "table" then
@@ -1855,8 +1691,6 @@ for i = 1, count do
     if path.turns[i] == 1 then currentCount = currentCount + 1 end
 end
 if path.turns[1] ~= 1 then unavailable("Native path turn origin unverified") return end
--- WorldInput native turn labels start at 1 and include the origin tile.
--- Preserve native timing, never extrapolate turns from reachable tile counts.
 print("PATH_NATIVE|" .. (path.turns[count] - 1) .. "|" .. count .. "|" .. currentCount)
 print("PATH_TURNS|" .. table.concat(turns, ";"))
 print("WAYPOINTS|" .. table.concat(waypoints, ";"))
@@ -1867,7 +1701,6 @@ if not interpreted then unavailable("Native path lookup or interpretation unavai
 
 
 def parse_pathing_estimate(lines: list[str]) -> PathingEstimate:
-    """Read native previews and retain legacy rows without upgrading trust."""
     est = PathingEstimate(turns=None, total_tiles=0, reachable_this_turn=0)
     path_rows = [r for r in lines if r.startswith(("PATH|", "PATH_NATIVE|"))]
     if len(path_rows) != 1:
@@ -1930,16 +1763,7 @@ def parse_pathing_estimate(lines: list[str]) -> PathingEstimate:
     return est
 
 
-# ── Post-move visibility ────────────────────────────────────────────────
-
-
 def build_post_move_visibility_query(now_x: int, now_y: int, radius: int = 4) -> str:
-    """GameCore: scan tiles around a position and return revealed tile data.
-
-    Used after a unit move to compute newly-revealed tiles via Python-side diff.
-    Radius 4 covers all standard sight ranges (2 for most units, 3 for scouts).
-    Output: ``TILE|x,y|terrain|feature|resource:class|hills|camp|units|city``
-    """
     return f"""
 local cx, cy, r = {now_x}, {now_y}, {radius}
 local me = Game.GetLocalPlayer()
@@ -2018,11 +1842,6 @@ print("{SENTINEL}")
 def parse_post_move_visibility(
     lines: list[str],
 ) -> list[tuple[int, int, dict]]:
-    """Parse TILE| lines from post-move visibility query.
-
-    Returns (x, y, metadata) tuples where metadata contains terrain, feature,
-    resource, resource_class, hills, camp, units, and city fields.
-    """
     results: list[tuple[int, int, dict]] = []
     for line in lines:
         if not line.startswith("TILE|"):
@@ -2032,7 +1851,6 @@ def parse_post_move_visibility(
             continue
         xy = parts[1].split(",")
         x, y = int(xy[0]), int(xy[1])
-        # Parse resource into name + class
         resource = None
         resource_class = None
         if parts[4] != "none":
@@ -2055,18 +1873,11 @@ def parse_post_move_visibility(
 
 
 def build_builder_tasks_query() -> str:
-    """InGame context: scans all owned tiles for improvement tasks and all idle builders.
-
-    Outputs TASK| lines for tiles needing work and BUILDER| lines for builder units.
-    Uses hardcoded resource mapping and terrain heuristics for improvement recommendations.
-    Does NOT use CanStartOperation with remote tiles (corrupts engine state → crash).
-    """
     from civ_mcp.lua.resource_facts import LUA_RESOURCE_FACTS
     return _LUA_KNOWN_RESOURCE + LUA_RESOURCE_FACTS + _LUA_UNIT_READINESS + """
 local me = Game.GetLocalPlayer()
 local pCities = Players[me]:GetCities()
 
--- Gather all builders with charges
 local builders = {}
 for _, u in Players[me]:GetUnits():Members() do
     local entry = GameInfo.Units[u:GetType()]
@@ -2078,20 +1889,15 @@ for _, u in Players[me]:GetUnits():Members() do
     end
 end
 
--- Hardcoded resource -> improvement mapping (avoids GameInfo.Improvement_ValidResources()
--- iterator which can crash the game engine with EXCEPTION_ACCESS_VIOLATION)
 local resImpMap = {
-    -- Strategic
     RESOURCE_HORSES="IMPROVEMENT_PASTURE", RESOURCE_IRON="IMPROVEMENT_MINE",
     RESOURCE_NITER="IMPROVEMENT_MINE", RESOURCE_COAL="IMPROVEMENT_MINE",
     RESOURCE_ALUMINUM="IMPROVEMENT_MINE", RESOURCE_URANIUM="IMPROVEMENT_MINE",
     RESOURCE_OIL="IMPROVEMENT_OIL_WELL",
-    -- Luxury (mined/quarried)
     RESOURCE_DIAMONDS="IMPROVEMENT_MINE", RESOURCE_JADE="IMPROVEMENT_MINE",
     RESOURCE_MERCURY="IMPROVEMENT_MINE", RESOURCE_SALT="IMPROVEMENT_MINE",
     RESOURCE_SILVER="IMPROVEMENT_MINE", RESOURCE_AMBER="IMPROVEMENT_MINE",
     RESOURCE_GYPSUM="IMPROVEMENT_QUARRY", RESOURCE_MARBLE="IMPROVEMENT_QUARRY",
-    -- Luxury (plantation)
     RESOURCE_CITRUS="IMPROVEMENT_PLANTATION", RESOURCE_COCOA="IMPROVEMENT_PLANTATION",
     RESOURCE_COFFEE="IMPROVEMENT_PLANTATION", RESOURCE_COTTON="IMPROVEMENT_PLANTATION",
     RESOURCE_DYES="IMPROVEMENT_PLANTATION", RESOURCE_INCENSE="IMPROVEMENT_PLANTATION",
@@ -2099,22 +1905,18 @@ local resImpMap = {
     RESOURCE_SPICES="IMPROVEMENT_PLANTATION", RESOURCE_SUGAR="IMPROVEMENT_PLANTATION",
     RESOURCE_TEA="IMPROVEMENT_PLANTATION", RESOURCE_TOBACCO="IMPROVEMENT_PLANTATION",
     RESOURCE_WINE="IMPROVEMENT_PLANTATION",
-    -- Luxury (camp)
     RESOURCE_FURS="IMPROVEMENT_CAMP", RESOURCE_IVORY="IMPROVEMENT_CAMP",
     RESOURCE_TRUFFLES="IMPROVEMENT_CAMP", RESOURCE_HONEY="IMPROVEMENT_CAMP",
-    -- Bonus
     RESOURCE_BANANAS="IMPROVEMENT_PLANTATION", RESOURCE_CATTLE="IMPROVEMENT_PASTURE",
     RESOURCE_SHEEP="IMPROVEMENT_PASTURE", RESOURCE_DEER="IMPROVEMENT_CAMP",
     RESOURCE_COPPER="IMPROVEMENT_MINE", RESOURCE_STONE="IMPROVEMENT_QUARRY",
     RESOURCE_MAIZE="IMPROVEMENT_FARM", RESOURCE_RICE="IMPROVEMENT_FARM",
     RESOURCE_WHEAT="IMPROVEMENT_FARM",
-    -- Water (builders can't reach, but listed for completeness)
     RESOURCE_FISH="IMPROVEMENT_FISHING_BOATS", RESOURCE_CRABS="IMPROVEMENT_FISHING_BOATS",
     RESOURCE_PEARLS="IMPROVEMENT_FISHING_BOATS", RESOURCE_TURTLES="IMPROVEMENT_FISHING_BOATS",
     RESOURCE_WHALES="IMPROVEMENT_FISHING_BOATS",
 }
 
--- Scan city territory for tasks
 local seen = {}
 local normalCount = 0
 local resourceVisibilityKnown = true
@@ -2133,15 +1935,12 @@ for _, city in pCities:Members() do
                 local resIdx = knownResourceIndex(me, plot)
                 if resIdx == nil then resourceVisibilityKnown = false end
 
-                -- Skip tiles with districts
                 if distIdx < 0 then
-                    -- Check for pillaged improvements
                     if impIdx >= 0 then
                         local okP, pil = pcall(function() return plot:IsImprovementPillaged() end)
                         if okP and pil then
                             local impInfo = GameInfo.Improvements[impIdx]
                             local impName = impInfo and impInfo.ImprovementType or "UNKNOWN"
-                            -- Find nearest builder
                             local nearId, nearDist = -1, 999
                             for _, b in ipairs(builders) do
                                 local d = Map.GetPlotDistance(b.x, b.y, px, py)
@@ -2149,7 +1948,6 @@ for _, city in pCities:Members() do
                             end
                             print("TASK|urgent|" .. px .. "," .. py .. "|REPAIR|" .. impName:gsub("IMPROVEMENT_", "") .. "|pillaged|" .. cityName .. "|" .. nearId .. "|" .. nearDist)
                         end
-                    -- Check for unimproved resource tiles
                     elseif resIdx and resIdx >= 0 and impIdx < 0 then
                         local resInfo = GameInfo.Resources[resIdx]
                         if resInfo and resourceWorkUnit(resInfo)~='UNIT_ARCHAEOLOGIST'then
@@ -2160,9 +1958,7 @@ for _, city in pCities:Members() do
                             elseif resClass == "RESOURCECLASS_LUXURY" then priority = "high"
                             elseif resClass == "RESOURCECLASS_BONUS" then priority = "high"
                             end
-                            -- Find valid improvement via resource lookup table
                             local validImp = resImpMap[resInfo.ResourceType] or "UNKNOWN"
-                            -- Check tech prerequisite
                             if validImp ~= "UNKNOWN" then
                                 local impInfo = GameInfo.Improvements[validImp]
                                 if impInfo and impInfo.PrereqTech then
@@ -2172,7 +1968,6 @@ for _, city in pCities:Members() do
                                     end
                                 end
                             end
-                            -- Find nearest builder
                             local nearId, nearDist = -1, 999
                             for _, b in ipairs(builders) do
                                 local d = Map.GetPlotDistance(b.x, b.y, px, py)
@@ -2184,10 +1979,6 @@ for _, city in pCities:Members() do
                             end
                             print("TASK|" .. priority .. "|" .. px .. "," .. py .. "|" .. validImp .. "|" .. resName .. "|" .. classShort .. "|" .. cityName .. "|" .. nearId .. "|" .. nearDist)
                         end
-                    -- Check for empty tiles that could use standard improvements (capped)
-                    -- Uses terrain heuristics instead of CanStartOperation (which corrupts
-                    -- engine state when called with remote tile coordinates, causing
-                    -- EXCEPTION_ACCESS_VIOLATION during end_turn)
                     elseif impIdx < 0 and (resIdx == nil or resIdx < 0) then
                         local featureIdx = plot:GetFeatureType()
                         local terrIdx = plot:GetTerrainType()
@@ -2202,9 +1993,7 @@ for _, city in pCities:Members() do
                             if fName == "FEATURE_FOREST" then
                                 bestImp = "IMPROVEMENT_LUMBER_MILL"
                             end
-                            -- Jungle/marsh need removal first, skip
                         elseif terrName == "TERRAIN_DESERT" or terrName == "TERRAIN_SNOW" or terrName == "TERRAIN_TUNDRA" then
-                            -- Low-yield terrain, skip
                         else
                             bestImp = "IMPROVEMENT_FARM"
                         end
@@ -2224,10 +2013,8 @@ for _, city in pCities:Members() do
     end end
 end
 
--- Do not present a partially observed resource board as complete/empty.
 print("RESOURCE_VISIBILITY|" .. tostring(resourceVisibilityKnown))
 
--- Print builder info
 for _, b in ipairs(builders) do
     print("BUILDER|" .. b.id .. "|" .. b.idx .. "|" .. b.x .. "," .. b.y .. "|" .. b.charges .. "|" .. string.format("%.1f", b.moves) .. "|" .. (b.ready==nil and "?" or tostring(b.ready)))
 end
@@ -2238,7 +2025,6 @@ print("{SENTINEL}")
 def parse_builder_tasks(
     lines: list[str],
 ) -> BuilderTaskReport:
-    """Keep safe advice and explicitly mark incomplete resource observations."""
     resource_visibility_known = None
     if "RESOURCE_VISIBILITY|true" in lines:
         resource_visibility_known = True

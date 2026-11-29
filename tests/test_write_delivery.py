@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from civ_mcp.runtime_journal import RuntimeJournal
+from civ_api import RuntimeJournal
 from test_debug_cli import run_fake
 
 
@@ -55,7 +55,7 @@ def test_lost_purchase_confirmation_uses_original_native_id(tmp_path, wrong_acti
 
 
 def test_proof_write_failure_keeps_durable_delivery_and_blocks_new_gameplay(tmp_path, monkeypatch):
-    from civ_mcp.devtools.evidence import Evidence
+    from civ_api import Evidence
 
     write = Evidence.json
     def fail(self, name, value):

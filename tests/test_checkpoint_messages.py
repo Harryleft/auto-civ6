@@ -11,9 +11,9 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-from civ_mcp import checkpoints, game_launcher
-from civ_mcp import game_state as gs_module
-from civ_mcp.game_state import GameState
+from civ_api import checkpoints, game_launcher
+from civ_api import game_state as gs_module
+from civ_api import GameState
 
 
 def prepare(monkeypatch, tmp_path):

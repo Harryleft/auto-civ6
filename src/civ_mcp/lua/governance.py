@@ -1,5 +1,3 @@
-"""Governance domain — Lua builders and parsers."""
-
 from __future__ import annotations
 
 import math
@@ -30,8 +28,6 @@ from civ_mcp.lua.models import (
 )
 
 
-# Native UI payment facts are shared by the read-only decision surface and
-# final submission preflight. Missing APIs never imply free or affordable.
 _LUA_POLICY_PAYMENT = """
 local function finiteNonnegative(value)
     return type(value) == "number" and value == value
@@ -53,7 +49,6 @@ end
 
 
 def build_policies_query(policy_type: str | None = None) -> str:
-    """Current policy facts and the existing plan preconditions (InGame)."""
     if policy_type is not None and not re.fullmatch(r"POLICY_[A-Z0-9_]+", policy_type):
         raise ValueError("Expected a POLICY_ identifier")
     return """
@@ -136,7 +131,6 @@ print("{SENTINEL}")
 
 
 def build_governors_query(include_ineligible: bool = False) -> str:
-    """Read governor status, appointed governors, and available types (InGame context)."""
     return """
 local me = Game.GetLocalPlayer()
 local pGovs = Players[me]:GetGovernors()
@@ -216,7 +210,6 @@ print("{SENTINEL}")
 
 
 def build_unit_promotions_query(unit_id: int) -> str:
-    """Read both native promotion command checks in InGame, bound to full ID."""
     from civ_mcp.lua.unit_promotions import build
     return build(unit_id)
 
@@ -224,7 +217,6 @@ def build_unit_promotions_query(unit_id: int) -> str:
 def build_city_states_query(
     player_id: int | None = None, eligibility: dict[int, bool] | None = None,
 ) -> str:
-    """List met recipients; explicit owner/eligibility selects the core read."""
     source = """
 local me = {OWNER}
 local pInfluence = Players[me]:GetInfluence()
@@ -239,8 +231,6 @@ csTypeMap["LEADER_MINOR_CIV_TRADE"] = "Trade"
 csTypeMap["LEADER_MINOR_CIV_INDUSTRIAL"] = "Industrial"
 for i = 0, 62 do
     if Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() == false and Players[i]:IsBarbarian() == false and pDiplo:HasMet(i) then
-        -- Match CityStates.lua: free cities are non-major/non-barbarian too,
-        -- but only native influence recipients belong in the city-state list.
         local csInfluence = Players[i]:GetInfluence()
         local canReceive = csInfluence:CanReceiveInfluence()
         assert(type(canReceive) == "boolean", "CITY_STATE_IDENTITY_UNKNOWN")
@@ -261,8 +251,6 @@ for i = 0, 62 do
                 if sCfg then suzName = Locale.Lookup(sCfg:GetCivilizationShortDescription()) end
             end
             local canSend = pInfluence:GetTokensToGive()>0 and {CAN_SEND} and "1" or "0"
-            -- Optional identity must not expose an unrevealed capital or
-            -- break envoys when a context lacks city/visibility APIs.
             local capitalID = ""
             pcall(function()
                 local capital = Players[i]:GetCities():GetCapitalCity()
@@ -285,15 +273,12 @@ print("{SENTINEL}")
     ui_eligibility = 'pInfluence:CanGiveInfluence()==true and pInfluence:CanGiveTokensToPlayer(i)==true'
     if player_id is None:
         return source.replace("{OWNER}", "Game.GetLocalPlayer()").replace("{CAN_SEND}", ui_eligibility)
-    # These eligibility predicates are UI-only. The supplied UI flags are
-    # combined with GameCore's authoritative remaining tokens.
     flags = ",".join(f"[{target}]={str(allowed).lower()}" for target, allowed in (eligibility or {}).items())
     source = source.replace("{OWNER}", str(player_id)).replace("{CAN_SEND}", 'nativeCanSend[i]==true')
     return "local nativeCanSend={" + flags + "}\n" + source
 
 
 def build_unit_upgrade_query(unit_index: int) -> str:
-    """Check if a unit can upgrade and get cost/target info (InGame context)."""
     return f"""
 {_lua_get_unit(unit_index)}
 local info = GameInfo.Units[unit:GetType()]
@@ -333,7 +318,6 @@ print("{SENTINEL}")
 
 
 def build_dedications_query() -> str:
-    """Read current era age, available dedications, and active ones."""
     return """
 local me = Game.GetLocalPlayer()
 local pEras = Game.GetEras()
@@ -347,7 +331,6 @@ local goldT = pEras:GetPlayerGoldenAgeThreshold(me) or 0
 local allowed = pEras:GetPlayerNumAllowedCommemorations(me)
 local score = pEras:GetPlayerCurrentScore(me)
 print("STATUS|" .. age .. "|" .. era .. "|" .. score .. "|" .. darkT .. "|" .. goldT .. "|" .. allowed)
--- Active commemorations
 local active = pEras:GetPlayerActiveCommemorations(me)
 if active then
     for _, a in ipairs(active) do
@@ -355,7 +338,6 @@ if active then
         if row then print("ACTIVE|" .. row.CommemorationType) end
     end
 end
--- Available choices
 local choices = pEras:GetPlayerCommemorateChoices(me)
 if choices then
     for _, idx in ipairs(choices) do
@@ -373,7 +355,6 @@ print("{SENTINEL}")
 
 
 def build_available_governments_query() -> str:
-    """List unlocked governments with slot info (InGame context)."""
     return """
 local me = Game.GetLocalPlayer()
 local pCulture = Players[me]:GetCulture()
@@ -406,7 +387,6 @@ print("{SENTINEL}")
 
 
 def parse_policies_response(lines: list[str]) -> GovernmentStatus:
-    """Parse GOV|, SLOT|, AVAIL| lines from build_policies_query."""
     gov_name = "None"
     gov_type = "NONE"
     slots: list[PolicySlot] = []
@@ -488,14 +468,12 @@ def parse_policies_response(lines: list[str]) -> GovernmentStatus:
 
 
 def parse_governors_response(lines: list[str]) -> GovernorStatus:
-    """Parse STATUS|, APPOINTED|, GOV_PROMO|, AVAILABLE| lines from build_governors_query."""
     omitted_promotions = omitted_appointments = 0
     pts_avail = 0
     pts_spent = 0
     can_appoint = False
     appointed: list[AppointedGovernor] = []
     available: list[GovernorInfo] = []
-    # Collect promotions keyed by governor_type, then attach after
     promos_by_gov: dict[str, list[GovernorPromotion]] = {}
 
     for line in lines:
@@ -549,11 +527,9 @@ def parse_governors_response(lines: list[str]) -> GovernorStatus:
                     )
                 )
 
-    # Attach promotions to their governors
     for gov in appointed:
         gov.available_promotions = promos_by_gov.get(gov.governor_type, [])
 
-    # Attach promotions to available governors, split out base ability
     for gov in available:
         all_promos = promos_by_gov.get(gov.governor_type, [])
         for p in all_promos:
@@ -574,13 +550,11 @@ def parse_governors_response(lines: list[str]) -> GovernorStatus:
 
 
 def parse_unit_promotions_response(lines: list[str], unit_id: int | None = None) -> UnitPromotionStatus:
-    """Preserve native candidates, current permission, identity and unknowns."""
     from civ_mcp.lua.unit_promotions import parse
     return parse(lines, unit_id)
 
 
 def parse_city_states_response(lines: list[str]) -> EnvoyStatus:
-    """Parse TOKENS| and CS| lines from build_city_states_query."""
     tokens = 0
     city_states: list[CityStateInfo] = []
 
@@ -607,7 +581,6 @@ def parse_city_states_response(lines: list[str]) -> EnvoyStatus:
 
 
 def parse_dedications_response(lines: list[str]) -> DedicationStatus:
-    """Parse STATUS|, ACTIVE|, and CHOICE| lines from build_dedications_query."""
     age_type = "Normal"
     era = 0
     era_score = 0

@@ -1,8 +1,8 @@
 """Readiness is an observed fact, never inferred from MP or a command hint."""
 import pytest
 
-from civ_mcp import narrate
-from civ_mcp.lua.units import observe_units_response
+from civ_api import narrate
+from civ_api import observe_units_response
 from test_unit_upgrade_hint import UpgradeHintConn, read
 
 

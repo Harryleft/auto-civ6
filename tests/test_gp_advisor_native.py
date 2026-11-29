@@ -1,8 +1,8 @@
 """Activation advice uses the native Great Person component and honest scope."""
 import asyncio
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_gp_advisor
+from civ_api import GameState
+from civ_api import narrate_gp_advisor
 from test_city_yields import NativeConn
 
 

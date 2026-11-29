@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 from test_game_state import FakeConn
 
 
@@ -12,8 +12,8 @@ OVERVIEW = "41|0|Sumeria|Gilgamesh|29|12|13.2|13.5|20|Wheel|Mysticism|0|1|92"
 
 
 def test_unknown_research_duration_is_not_an_urgent_recommendation():
-    from civ_mcp.lua import TechOption, TechCivicStatus
-    from civ_mcp.narrate import narrate_tech_civics
+    from civ_api import TechOption, TechCivicStatus
+    from civ_api import narrate_tech_civics
     options = [TechOption("Unknown", "TECH_A", 10, 0, -1, False, "", ""),
                TechOption("Known", "TECH_B", 10, 0, 2, False, "", "")]
     text = narrate_tech_civics(TechCivicStatus("None", -1, "None", None, options, []))
@@ -48,7 +48,7 @@ def test_confirmed_turn_reports_missing_unit_without_inventing_a_cause():
 
 
 def test_trade_destinations_assign_domestic_food_and_production_to_origin():
-    from civ_mcp.narrate import narrate_trade_destinations
+    from civ_api import narrate_trade_destinations
 
     conn = FakeConn([("write", [
         "TDEST|Kish|Sumeria|23,16|1|0|0|0|0||0||F1P1G2|",
@@ -63,7 +63,7 @@ def test_trade_destinations_assign_domestic_food_and_production_to_origin():
 
 def test_overview_keeps_native_golden_age_separate_from_next_era_thresholds():
     from test_civilization_identity import IdentityConn
-    from civ_mcp.narrate import narrate_overview
+    from civ_api import narrate_overview
 
     conn = IdentityConn()
     conn.lua.execute('''
@@ -96,7 +96,7 @@ eras.HasDarkAge=function() return false end
 ])
 def test_overview_uses_only_complete_native_age_flags(heroic, golden, dark, expected):
     from test_civilization_identity import IdentityConn
-    from civ_mcp.narrate import narrate_overview
+    from civ_api import narrate_overview
 
     conn = IdentityConn()
     conn.lua.execute(f'''
@@ -119,7 +119,7 @@ eras.HasDarkAge=function() return {dark} end
 
 def test_missing_native_age_api_keeps_overview_available_and_age_unknown():
     from test_civilization_identity import IdentityConn
-    from civ_mcp.narrate import narrate_overview
+    from civ_api import narrate_overview
 
     overview = asyncio.run(GameState(IdentityConn()).get_game_overview())
     assert overview.current_age is None
@@ -130,7 +130,7 @@ def test_missing_native_age_api_keeps_overview_available_and_age_unknown():
 @pytest.mark.parametrize("age_suffix", ["", "|unknown", "|invalid"])
 def test_legacy_or_unrecognized_age_does_not_infer_age_from_score(age_suffix):
     from test_civilization_identity import ResponseConn
-    from civ_mcp.narrate import narrate_overview
+    from civ_api import narrate_overview
 
     overview = asyncio.run(GameState(ResponseConn([
         OVERVIEW, "ERA|Classical|999|43|56" + age_suffix,

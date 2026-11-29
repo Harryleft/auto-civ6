@@ -1,5 +1,3 @@
-"""Religion domain — Lua builders and parsers."""
-
 from __future__ import annotations
 
 from civ_mcp.lua._helpers import SENTINEL
@@ -15,7 +13,6 @@ from civ_mcp.lua.models import (
 
 
 def build_pantheon_status_query() -> str:
-    """Get pantheon status and available beliefs (InGame context)."""
     return """
 local me = Game.GetLocalPlayer()
 local pReligion = Players[me]:GetReligion()
@@ -53,7 +50,6 @@ print("{SENTINEL}")
 
 
 def build_religion_beliefs_query() -> str:
-    """Get religion founding status, available religions, and beliefs by class (InGame context)."""
     return """
 local me = Game.GetLocalPlayer()
 local pRel = Players[me]:GetReligion()
@@ -61,7 +57,6 @@ local relCreated = pRel:GetReligionTypeCreated()
 local faith = pRel:GetFaithBalance()
 local pantheon = pRel:GetPantheon()
 
--- Current religion info
 if relCreated >= 0 then
     local rRow = GameInfo.Religions[relCreated]
     if rRow then
@@ -70,7 +65,6 @@ if relCreated >= 0 then
 end
 print("STATUS|relCreated=" .. relCreated .. "|pantheon=" .. pantheon .. "|faith=" .. string.format("%.0f", faith))
 
--- 与创教提交使用相同原生判断，排除已占用信条及当前宗教的类别限制。
 local gameReligion = Game.GetReligion()
 local function beliefAvailable(index)
     local inPantheon = gameReligion:IsInSomePantheon(index)
@@ -80,7 +74,6 @@ local function beliefAvailable(index)
     return not inPantheon and not inReligion and not tooMany
 end
 
--- Collect taken religions
 local takenReligions = {}
 for i = 0, 62 do
     if Players[i] and Players[i]:IsAlive() then
@@ -94,14 +87,12 @@ for i = 0, 62 do
     end
 end
 
--- Available religions (non-custom, not taken)
 for row in GameInfo.Religions() do
     if row.ReligionType ~= "RELIGION_PANTHEON" and not row.ReligionType:find("CUSTOM") and not takenReligions[row.Index] then
         print("RELIGION|" .. row.ReligionType .. "|" .. Locale.Lookup(row.Name))
     end
 end
 
--- Available beliefs by class (excluding pantheon and taken)
 local classes = {"BELIEF_CLASS_FOLLOWER", "BELIEF_CLASS_FOUNDER", "BELIEF_CLASS_ENHANCER", "BELIEF_CLASS_WORSHIP"}
 for _, cls in ipairs(classes) do
     for belief in GameInfo.Beliefs() do
@@ -117,7 +108,6 @@ print("{SENTINEL}")
 
 
 def parse_religion_beliefs_response(lines: list[str]) -> ReligionFoundingStatus:
-    """Parse the output of build_religion_beliefs_query."""
     status = ReligionFoundingStatus(
         has_religion=False,
         religion_type=None,
@@ -160,7 +150,6 @@ def parse_religion_beliefs_response(lines: list[str]) -> ReligionFoundingStatus:
 
 
 def parse_pantheon_status_response(lines: list[str]) -> PantheonStatus:
-    """Parse STATUS| and BELIEF| lines from build_pantheon_status_query."""
     has_pantheon = False
     current_belief = None
     current_belief_name = None
@@ -196,7 +185,6 @@ def parse_pantheon_status_response(lines: list[str]) -> PantheonStatus:
 
 
 def build_religion_status_query() -> str:
-    """InGame: owned/revealed city religion status for met major civilizations."""
     return """
 local me = Game.GetLocalPlayer()
 local pVis = PlayersVisibility[me]

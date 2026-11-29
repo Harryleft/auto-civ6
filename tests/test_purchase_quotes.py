@@ -3,8 +3,8 @@ import asyncio
 
 import pytest
 
-from civ_mcp import narrate, server
-from civ_mcp.game_state import GameState
+from civ_api import narrate, server
+from civ_api import GameState
 from test_item_purchase_confirmation import PurchaseConn
 from test_server import make_ctx
 
@@ -182,7 +182,7 @@ def test_targeted_lookup_reports_existing_building_and_missing_item_explicitly()
 
 
 def test_named_quote_parameters_validate_against_real_schema():
-    from civ_mcp.devtools.commands import parse_command
+    from civ_api import parse_command
     from jsonschema import Draft202012Validator
     intent=parse_command('city production 65537 --item-type UNIT --item UNIT_APOSTLE')
     assert intent.arguments=={'city_id':65537,'item_type':'UNIT','item_name':'UNIT_APOSTLE'}
@@ -214,7 +214,7 @@ def test_trader_capacity_is_shared_with_pre_submit_and_never_spends():
 
 
 def test_legacy_price_does_not_claim_eligibility_and_repair_remains_distinct():
-    from civ_mcp.lua.cities import parse_city_production_response
+    from civ_api import parse_city_production_response
     data=parse_city_production_response(['UNIT|UNIT_WARRIOR|40|2|100',
                                         'BUILDING|BUILDING_MONUMENT|0|1|-1|REPAIR'])
     text=narrate.narrate_city_production(data)

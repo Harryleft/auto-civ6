@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 from test_unit_readiness import ReadyConn
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 
 class PillageConn(ReadyConn):
@@ -147,7 +147,7 @@ def test_lost_reply_or_cancel_retains_attempt_and_repeat_only_confirms(error):
     '__civmcpPillageRequest.token="another"',
 ])
 def test_unknown_pillage_cannot_confirm_in_different_scope_or_target(tamper, monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, 'ACTION_CONFIRM_TIMEOUT', .005)
     conn = PillageConn()
     conn.lua.execute('deferred=true')
@@ -163,7 +163,7 @@ def test_unknown_pillage_cannot_confirm_in_different_scope_or_target(tamper, mon
 
 
 def test_movement_or_yields_without_damage_never_confirm_pillage(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, 'ACTION_CONFIRM_TIMEOUT', .005)
     conn = PillageConn()
     conn.lua.execute('deferred=true')
@@ -178,7 +178,7 @@ def test_movement_or_yields_without_damage_never_confirm_pillage(monkeypatch):
 
 
 def test_native_failure_after_entry_preserves_owned_attempt_until_damage_is_observed(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, 'ACTION_CONFIRM_TIMEOUT', .005)
     conn = PillageConn()
     conn.lua.execute('fail_request=true;addUnit(65537,true,0,0)')
@@ -198,7 +198,7 @@ def test_native_failure_after_entry_preserves_owned_attempt_until_damage_is_obse
     'district_type=3', 'district_pillaged=true',
 ])
 def test_district_confirmation_requires_same_complete_target_and_one_changed_layer(tamper, monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, 'ACTION_CONFIRM_TIMEOUT', .005)
     conn = PillageConn()
     conn.lua.execute('deferred=true;improvement=-1;district_type=2;buildings={[9]=false,[10]=false}')
@@ -219,9 +219,9 @@ def test_stale_composite_id_never_targets_replacement_unit():
 
 
 def test_mcp_repeat_of_unknown_pillage_confirms_original_without_a_second_layer(monkeypatch):
-    from civ_mcp import server
+    from civ_api import server
     from test_server import make_ctx, app_of
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, 'ACTION_CONFIRM_TIMEOUT', .005)
     conn = PillageConn()
     conn.lua.execute('deferred=true;improvement=-1;district_type=2;buildings={[9]=false,[10]=false};pillage_layer=10')
@@ -240,9 +240,9 @@ def test_mcp_repeat_of_unknown_pillage_confirms_original_without_a_second_layer(
     ('heal', {}), ('sleep', {}), ('trade_route', {'target_x': 1, 'target_y': 2}),
 ])
 def test_mcp_other_units_cannot_cross_unconfirmed_pillage_gate(action, kwargs, monkeypatch):
-    from civ_mcp import server
+    from civ_api import server
     from test_server import make_ctx, app_of
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, 'ACTION_CONFIRM_TIMEOUT', .005)
     conn = PillageConn()
     conn.lua.execute('deferred=true;addUnit(65537,true,0,0)')
@@ -258,9 +258,9 @@ def test_mcp_other_units_cannot_cross_unconfirmed_pillage_gate(action, kwargs, m
     ('upgrade_unit', (65537,)), ('promote_unit', (65537, 'PROMOTION_BATTLECRY')),
 ])
 def test_separate_unit_mcp_tools_respect_unconfirmed_pillage_gate(tool, args, monkeypatch):
-    from civ_mcp import server
+    from civ_api import server
     from test_server import make_ctx, app_of
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, 'ACTION_CONFIRM_TIMEOUT', .005)
     conn = PillageConn()
     ctx = make_ctx()
@@ -306,7 +306,7 @@ def test_invalid_building_id_list_refuses_pillage_before_submission(ids):
 
 @pytest.mark.parametrize('ids', ['{[1]=9,[2]=10,[4]=11}', '{9,10,10}', '{9,10,other=11}'])
 def test_invalid_confirmation_building_list_keeps_original_pending_without_resubmit(ids, monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, 'ACTION_CONFIRM_TIMEOUT', .005)
     conn = PillageConn()
     conn.lua.execute('deferred=true;improvement=-1;district_type=2;buildings={[9]=false,[10]=false}')

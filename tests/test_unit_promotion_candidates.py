@@ -6,10 +6,10 @@ import math
 import pytest
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp import narrate, server
-from civ_mcp.connection import LuaError
-from civ_mcp.game_state import GameState
-from civ_mcp.lua import unit_promotions
+from civ_api import narrate, server
+from civ_api import LuaError
+from civ_api import GameState
+from civ_api import unit_promotions
 from test_server import make_ctx
 
 
@@ -225,7 +225,7 @@ def test_invalid_id_is_rejected_without_native_query(value):
 
 
 def test_cli_and_public_mcp_keep_same_read_only_entrypoint():
-    from civ_mcp.devtools.commands import parse_command
+    from civ_api import parse_command
     intent = parse_command("unit promotions 1441796")
     assert intent.tool == "get_unit_promotions" and intent.arguments == {"unit_id": 1441796}
     tool = server.mcp._tool_manager.get_tool(intent.tool)
@@ -289,7 +289,7 @@ def test_mixed_error_response_preserves_pending_and_does_not_retry_native_query(
 
 
 def test_single_report_accepts_transport_stripped_or_one_trailing_sentinel():
-    from civ_mcp.lua._helpers import SENTINEL
+    from civ_api import SENTINEL
     conn = PromotionReadConn()
     conn.lua.execute(unit_promotions.build(1441796))
     rows = [r for r in conn.rows if r.startswith("UNIT_PROMOTIONS|")]
@@ -302,7 +302,7 @@ def test_single_report_accepts_transport_stripped_or_one_trailing_sentinel():
 
 
 def test_sentinel_before_report_or_duplicate_sentinels_are_unexplained_frames():
-    from civ_mcp.lua._helpers import SENTINEL
+    from civ_api import SENTINEL
     conn = PromotionReadConn()
     conn.lua.execute(unit_promotions.build(1441796))
     rows = [r for r in conn.rows if r.startswith("UNIT_PROMOTIONS|")]
@@ -331,6 +331,7 @@ server.GameState=lambda connection:game
 class Logger:
  async def log_tool_call(self,*args):persist()
 server.GameLogger=Logger
+server.runtime_directory=lambda:Path(sys.argv[1]).resolve().parent / "runtime-journal"
 server.main()
 '''
 
@@ -340,8 +341,8 @@ def test_named_promotions_real_stdio_uses_one_native_read_and_no_submission(tmp_
     from pathlib import Path
     import sys
     from mcp import StdioServerParameters
-    from civ_mcp.devtools.debug import serve
-    from civ_mcp.devtools.evidence import Evidence
+    from civ_api import serve
+    from civ_api import Evidence
     project = Path(__file__).resolve().parents[1]
     driver = tmp_path / "driver.py"
     driver.write_text(STDIO_DRIVER)

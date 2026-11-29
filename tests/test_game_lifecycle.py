@@ -10,6 +10,7 @@ monkeypatched — no game is launched and no real save directory is touched.
 """
 
 from __future__ import annotations
+from civ_api import patch_runtime
 
 import asyncio
 import os
@@ -21,9 +22,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from civ_mcp import checkpoints
-from civ_mcp import game_launcher
-from civ_mcp import game_lifecycle as gl
+from civ_api import checkpoints
+from civ_api import game_launcher
+from civ_api import game_lifecycle as gl
 
 run = asyncio.run
 
@@ -113,7 +114,7 @@ class FakeConn:
         return self.on_write(lua)
 
     async def execute_in_named_state(self, name, lua, timeout=5.0):
-        from civ_mcp.connection import LuaStateUnavailable
+        from civ_api import LuaStateUnavailable
         raise LuaStateUnavailable("native context not present in this fixture")
 
     async def execute_in_state(self, state_index, lua, timeout=5.0):
@@ -267,7 +268,7 @@ class TestSaveGame:
     @pytest.mark.parametrize("relation", ["case", "hardlink"])
     @pytest.mark.parametrize("outcome", ["unknown", "refused", "confirmed"])
     def test_overwrite_disarms_all_legacy_spellings_before_save(self, relation, outcome):
-        from civ_mcp.game_state import GameState
+        from civ_api import GameState
         directory = Path(game_launcher.SINGLE_SAVE_DIR)
         original = directory / "Round21.Civ6Save"
         original.write_bytes(b"old checkpoint")
@@ -1292,7 +1293,7 @@ def test_missing_popup_state_refreshes_once_without_guessing_indexes():
 
 def test_native_load_that_throws_after_submission_keeps_game_state_gate_and_never_replays(monkeypatch):
     from lupa.lua51 import LuaRuntime
-    from civ_mcp.game_state import GameState
+    from civ_api import GameState
 
     class NativeLoadConn(FakeConn):
         def __init__(self):
@@ -1334,7 +1335,7 @@ Network={LoadGame=function() loads=loads+1; error("engine exception after load d
     Path(game_launcher.SINGLE_SAVE_DIR, "checkpoint.Civ6Save").write_bytes(b"offline checkpoint")
     checkpoints.mark_complete("checkpoint")
     assert checkpoints.record_checkpoint("checkpoint", ("sumeria", 719665280), 50) is None
-    monkeypatch.setattr("civ_mcp.game_state.LOAD_TIMEOUT", 0.01)
+    patch_runtime(monkeypatch, "game_state.LOAD_TIMEOUT", 0.01)
     conn = NativeLoadConn()
     gs = GameState(conn)
     first = run(gs.load_game_save("checkpoint"))

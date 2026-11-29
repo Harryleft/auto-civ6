@@ -1,5 +1,3 @@
-"""End-turn execution: blockers, one request, bounded confirmation, and events."""
-
 from __future__ import annotations
 
 import asyncio
@@ -21,7 +19,6 @@ from civ_mcp.lua.turn_readiness import build_turn_readiness_query
 from civ_mcp.lua.notifications import LUA_TURN_WORLD, build_turn_reopened_query, observe_end_turn_blocking
 
 class TurnContext(Protocol):
-    """The deliberate collaboration used by turn advancement, not all GameState."""
 
     conn: GameConnection
 
@@ -38,9 +35,6 @@ class TurnContext(Protocol):
 
 END_TURN_TIMEOUT_SECONDS = 180.0
 POLL_INTERVAL_SECONDS = 2.0
-# A dialogue stops AI processing until the model responds. Check on the normal
-# bounded polling cadence instead of adding a separate ten-second blind window.
-# Already-completed turns break before this read-only probe, so pay no extra I/O.
 DIPLOMACY_PROBE_SECONDS = POLL_INTERVAL_SECONDS
 INFORMATION_PROBE_SECONDS = 5.0
 CONGRESS_PROBE_SECONDS = 5.0
@@ -59,7 +53,6 @@ _TURN_REFUSAL_REASONS = LOCAL_ACTION_REASONS | {
 
 
 def _native_turn_refusal(rows: list[str]) -> str | None:
-    """Recognize only a complete pre-request receipt from build_end_turn."""
     replies = [row for row in rows if not row.startswith("END_TURN_DETAIL|")]
     if len(replies) == 1:
         prefix = "END_TURN|NOT_SUBMITTED|"
@@ -108,7 +101,6 @@ def _world_observation(rows: list[str]) -> tuple[WorldIdentity, int]:
 
 
 def _world_evidence(rows: list[str]) -> list[WorldIdentity]:
-    """Retain witnessed changes even when a native block cannot certify stability."""
     worlds = []
     for row in rows:
         if row.startswith(("TURN_WORLD|", "TURN_WORLD_SEEN|")):
@@ -170,7 +162,6 @@ class TurnStatus:
 async def read_turn_status(
     gs: TurnContext, *, world_observer: Callable[[list[WorldIdentity]], None] | None = None,
 ) -> TurnStatus:
-    """Pure observations; hand known worlds to their owner before another await."""
     status = TurnStatus()
     try:
         lines = await gs.conn.execute_read(LUA_TURN_WORLD + f"""
@@ -251,7 +242,6 @@ print("{lq.SENTINEL}")
 
 
 async def read_turn_state(gs: TurnContext) -> tuple[int | None, bool | None]:
-    """Compatibility view used by loading; detailed facts remain available above."""
     status = await read_turn_status(gs)
     return status.observed_turn, status.ready
 
@@ -275,16 +265,8 @@ def _game_over_result(gameover: lq.GameOverStatus) -> str:
 async def _check_mid_turn_diplomacy(
     gs: TurnContext, lua: str, turn_before: int | None,
 ) -> tuple[str | None, bool]:
-    """Report a paused encounter; leave its response and original request intact.
-
-    The signature is retained for callers that previously shared this probe.
-    Nothing here reissues ACTION_ENDTURN or chooses a diplomatic response.
-    """
-    # Civ6Common.lua uses these pure session lookups. Avoid the full dialogue
-    # query's ContextPtr/UI control traversal while other players are active.
-    # InGame context availability still needs platform-specific live validation.
     observed = await gs.conn.execute_write(f"""
--- DIPLOMACY_PROBE: read-only, no session response or UI control traversal
+-- DIPLOMACY_PROBE
 local me = Game.GetLocalPlayer()
 local found = false
 for i = 0, 62 do
@@ -352,7 +334,6 @@ def _turn_blocked(message: str, code: str, next_command: str, **facts) -> Result
 
 
 async def _check_blockers(gs: TurnContext, turn: int) -> ResultText | None:
-    """Check actual game prerequisites; leave all selections to the model."""
     sessions = await gs.get_diplomacy_sessions()
     if sessions.status != "NONE":
         return _turn_blocked("Cannot end turn: diplomacy must be inspected.\n" + nr.narrate_diplomacy_sessions(sessions),
@@ -391,12 +372,6 @@ async def _check_blockers(gs: TurnContext, turn: int) -> ResultText | None:
 
 
 class TurnProgress:
-    """Own one submitted turn and its immutable reporting baseline.
-
-    Cache refreshes belong to observations; only this module may retire a
-    submitted request after later-turn readiness, terminal outcome, or the
-    exact native same-turn reopening cycle confirms its result.
-    """
 
     def __init__(self) -> None:
         self.reset()
@@ -467,11 +442,6 @@ class TurnProgress:
         return "match" if status.world == self.world else "mismatch"
 
     def allows_diplomacy_world(self, world: WorldIdentity | None) -> bool:
-        """Permit pending-turn interactions only in the request's original world.
-
-        Fresh query caches cannot establish or repair an old request's binding.
-        A witnessed mismatch latches exactly as it does during turn confirmation.
-        """
         if not self.pending:
             return True
         if self._scope_invalid or self.world is None or self.from_turn is None or world is None:
@@ -522,12 +492,11 @@ class TurnProgress:
         )
 
     def invalidate_scope(self, identity: tuple[str, int] | None = None) -> None:
-        """Invalidate against the request, never against a stale observation cache."""
         if not self.pending:
             return
         if identity is not None:
             if self.world is None:
-                return  # A legacy request stays unknown; never backfill its owner.
+                return
             civ, seed, _ = self.world
             if identity == (civ.removeprefix("CIVILIZATION_").lower(), seed):
                 return
@@ -541,12 +510,6 @@ class TurnProgress:
 
     def _outcome(self, message: str, *, status: str, code: str | None = None,
                  **facts) -> ResultText:
-        """The returning branch declares its outcome; pending alone is insufficient.
-
-        Another owner may block an unsubmitted turn, while our own pending can
-        simply be waiting for players or an explicit interaction. Neither prose
-        nor a single pending flag can distinguish these cases.
-        """
         return ResultText(message, kind="action", status=status, code=code,
                           data={"pending": self.pending, "from_turn": self.from_turn,
                                 "submitted": False if status == "not_submitted" else self.submission_confirmed,
@@ -555,8 +518,6 @@ class TurnProgress:
     async def _report_advance(self, gs: TurnContext, before: int, after: int) -> str:
         if self._scope_invalid:
             return self._scope_error()
-        # Retire the request before presentation. No report failure may restore
-        # a confirmed mutation or cause it to be sent again.
         previous = self.baseline
         complete_submission(self.journal_id)
         self.reset()
@@ -569,7 +530,6 @@ class TurnProgress:
                                 "next_command": "state decision"})
 
     async def execute(self, gs: TurnContext) -> str:
-        """Send at most one request and preserve uncertainty until advancement is seen."""
         confirming = self.pending
         if confirming:
             observe_submission(self.journal_id)
@@ -601,14 +561,10 @@ class TurnProgress:
                 blocked = await _check_blockers(gs, turn_before)
                 if blocked:
                     return blocked
-                # A missing snapshot limits the report, but must not hide whether
-                # the request was sent. Store the baseline before writing it.
                 try:
                     self.baseline = await gs.capture_turn_snapshot()
                 except (OSError, TimeoutError, LuaError, ValueError):
                     self.baseline = None
-                # Queries can race an external UI action. Never send from an old
-                # turn after taking its snapshot and inspecting its notifications.
                 current_status = await read_turn_status(gs)
                 current, ready = current_status.observed_turn, current_status.ready
                 if current_status.world != initial_status.world:
@@ -617,11 +573,9 @@ class TurnProgress:
                 if current is None:
                     return self._outcome("Cannot end turn: current turn cannot be confirmed. Read game state before retrying.", status="not_submitted")
                 if current > turn_before:
-                    # An external UI request advanced the game during inspection.
-                    # Confirm its readiness below without sending another request.
                     self.pending = True
                     self.from_turn = turn_before
-                    self.submitted_at = None  # External submit time was not observed.
+                    self.submitted_at = None
                 elif current != turn_before:
                     return self._outcome("Cannot end turn: game turn changed during inspection. Read game state before retrying.", status="not_submitted")
                 elif ready is not True:
@@ -657,8 +611,6 @@ class TurnProgress:
                             self.reset()
                             details = [row.split("|", 1)[1] for row in receipt if row.startswith("END_TURN_DETAIL|")]
                             return self._outcome(f"Cannot end turn: NOT_SUBMITTED ({reason}); no end-turn request was sent. Run turn status." + "".join("\n" + detail for detail in details), status="not_submitted")
-                        # The native UI has already sent complete. Preserve a
-                        # monitor; its original submission time is unknown.
                         self.submitted_at = None
                     elif receipt != ["END_TURN|SUBMITTED"]:
                         return (self._outcome(f"End-turn result unknown (from turn {turn_before}): no authoritative submission receipt. "
@@ -690,13 +642,8 @@ class TurnProgress:
         reads_failed = False
         next_game_over_check = started
         try:
-            # Deadline covers both polling and bounded read-only session probes. Query
-            # duration counts toward the budget, not only the sleep intervals.
             async with asyncio.timeout(END_TURN_TIMEOUT_SECONDS):
                 while time.monotonic() < deadline:
-                    # A victory/elimination can finish AI processing without
-                    # advancing the counter. Keep this probe in GameCore so a
-                    # pending request never switches into the InGame UI to check.
                     if time.monotonic() >= next_game_over_check:
                         next_game_over_check = time.monotonic() + 10.0
                         try:
@@ -706,7 +653,7 @@ class TurnProgress:
                                 self.invalidate_scope()
                             if self._scope_invalid:
                                 return self._scope_error()
-                            _world_observation(status)  # Require a stable identity, not only separate sightings.
+                            _world_observation(status)
                             if not any(line == "GAME_ACTIVE" or line.startswith("GAME_OVER|") for line in status):
                                 reads_failed = True
                                 self.read_failures += 1
@@ -787,8 +734,6 @@ class TurnProgress:
                         try:
                             popups = await visible_information_popups(gs.conn)
                             if popups:
-                                # A simultaneous information overlay must not hide
-                                # a pending encounter or choose its response.
                                 if not diplomacy_checked:
                                     message, _ = await _check_mid_turn_diplomacy(gs, "", turn_before)
                                     if message:
@@ -803,11 +748,6 @@ class TurnProgress:
                                 reads_failed = True
                                 self.read_failures += 1
                             elif advance_ready:
-                                # Project completion can leave active/complete
-                                # true and UI processing false while its native
-                                # popup still pauses next-turn entity updates.
-                                # Only this fresh, complete empty visibility
-                                # observation permits retiring the request.
                                 advance_confirmed = True
                                 break
                         except (OSError, TimeoutError, LuaError, ValueError):
@@ -817,7 +757,7 @@ class TurnProgress:
                     if remaining > 0:
                         await asyncio.sleep(min(POLL_INTERVAL_SECONDS, remaining))
         except TimeoutError:
-            pass  # Observation budget expiry is not an actual failed native read.
+            pass
         if self._scope_invalid:
             return self._scope_error()
         if advance_confirmed:

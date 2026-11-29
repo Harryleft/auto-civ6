@@ -4,8 +4,8 @@ import asyncio
 import pytest
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_trade_destinations
+from civ_api import GameState
+from civ_api import narrate_trade_destinations
 
 
 class TradeConn:
@@ -179,7 +179,7 @@ def test_native_operation_rejection_is_not_replaced_by_a_yield_preview():
     ('allowed={}', 'No legal trade route destinations'),
 ])
 def test_public_tool_keeps_unavailable_unknown_and_empty_distinct(native_state, expected):
-    from civ_mcp import server
+    from civ_api import server
     from test_server import make_ctx
 
     conn = TradeConn()

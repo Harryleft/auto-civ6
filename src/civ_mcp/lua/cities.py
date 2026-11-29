@@ -1,5 +1,3 @@
-"""Cities domain — Lua builders and parsers."""
-
 from __future__ import annotations
 
 import re
@@ -23,8 +21,6 @@ from civ_mcp.observation import Observation
 
 
 _LUA_CITY_MAJORITY = r'''
--- Both standalone and combined decision readers execute this query in InGame.
--- Names are native (including custom names), cached only within this query.
 local majorityNames = {}
 local majorityGameRead, majorityGame = false, nil
 local function majorityNameJSON(id)
@@ -64,8 +60,6 @@ for i, c in Players[me]:GetCities():Members() do
     if bq:GetSize() > 0 then
         local h = bq:GetCurrentProductionTypeHash()
         if h == 0 then
-            -- A nonempty queue with no item hash is not evidence of idle.
-            -- Queries report the anomaly without editing the queue.
             producing = "CORRUPTED_QUEUE"
         else
             producing = hashName[h] or "UNKNOWN"
@@ -74,7 +68,6 @@ for i, c in Players[me]:GetCities():Members() do
     end
     local g = c:GetGrowth()
     local amTotal = g:GetAmenities()
-    -- City defense info
     local defStr, garHP, garMax, wallHP, wallMax = 0, 0, 0, 0, 0
     local ccIdx = GameInfo.Districts["DISTRICT_CITY_CENTER"].Index
     for _, d in c:GetDistricts():Members() do
@@ -93,8 +86,6 @@ for i, c in Players[me]:GetCities():Members() do
     local cityTargetsKnown = wallMax == 0
     if wallMax > 0 then
         local ok = pcall(function()
-            -- Native WorldInput uses paired PLOTS/MODIFIERS, not every nearby
-            -- foreign unit. Eligibility is current; the action checks it again.
             local result = CityManager.GetCommandTargets(c, CityCommandTypes.RANGE_ATTACK, {})
             assert(type(result) == "table")
             local plots = result[CityCommandResults.PLOTS]
@@ -153,7 +144,6 @@ for i, c in Players[me]:GetCities():Members() do
             end
         end
     end
-    -- Scan owned tiles for unimproved resources and pillaged improvements
     local unimproved = {}
     local archaeology = {}
     local resourceVisibilityKnown = true
@@ -163,8 +153,6 @@ for i, c in Players[me]:GetCities():Members() do
         local px, py = cx2 + dx, cy2 + dy
         local plot = Map.GetPlot(px, py)
         if plot and plot:GetOwner() == me then
-            -- A placed district already reserves its tile, even while unfinished.
-            -- Missing native district facts cannot prove an improvement candidate.
             local okDistrict, district = pcall(function() return plot:GetDistrictType() end)
             if (px ~= cx2 or py ~= cy2) and okDistrict and district == -1 then
                 local res = knownResourceIndex(me, plot)
@@ -226,8 +214,6 @@ for i, c in Players[me]:GetCities():Members() do
     if #allBuildings > 0 then
         print("CITYBLDG|" .. c:GetID() .. "|" .. table.concat(allBuildings, ","))
     end
-    -- Emit completion facts only when the native observation is complete.
-    -- Missing facts remain unknown; placed districts can still be unfinished.
     pcall(function()
         local completed = {}
         for _, d in c:GetDistricts():Members() do
@@ -241,7 +227,6 @@ for i, c in Players[me]:GetCities():Members() do
         local cityId, cityOwner = c:GetID(), c:GetOwner()
         print("CITYFACTS|" .. cityId .. "|" .. cityOwner .. "|" .. civ .. "|" .. tostring(seed) .. "|" .. table.concat(completed, ";"))
         local majority = nil
-        -- Never inspect a foreign city returned by an inconsistent collection.
         if cityOwner == me then
             pcall(function()
                 local value = c:GetReligion():GetMajorityReligion()
@@ -263,7 +248,6 @@ print("{SENTINEL}")
 
 
 def build_city_attack(city_id: int, target_x: int, target_y: int, *, witness_token: str | None = None) -> str:
-    """InGame context: fire city ranged attack at a target tile."""
     witness = ""
     if witness_token is not None:
         witness = f'''
@@ -292,9 +276,6 @@ q.handler = function(cityOwnerID, cityID, districtOwnerID, districtID, commandTy
         local currentCfg = PlayerConfigurations[q.owner]
         if currentCfg:GetCivilizationTypeName() ~= q.civ
             or GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED") ~= q.seed then return end
-        -- Native events echo neither nonce nor target. Attribution relies on
-        -- this prearmed actual target and one serialized unresolved command.
-        -- iData1 is untyped; never interpret it as a target or plot ID.
         q.started = true
         q.rawCommand, q.rawData = tostring(commandType), tostring(iData1)
         pcall(function() Events.CityCommandStarted.Remove(q.handler) end)
@@ -322,7 +303,6 @@ local targetTag = "|target_owner:" .. enemy:GetOwner() .. "|target_id:" .. enemy
 local params = {{}}
 params[CityCommandTypes.PARAM_X] = {target_x}
 params[CityCommandTypes.PARAM_Y] = {target_y}
--- Pre-checks for specific error messages
 local ccIdx = GameInfo.Districts["DISTRICT_CITY_CENTER"].Index
 local hasWalls = false
 local cityCenter = nil
@@ -340,8 +320,6 @@ end
 if dist > 2 then
     {_bail_lua('"ERR:OUT_OF_RANGE|Target is " .. dist .. " tiles away (city attack range is 2)"')}
 end
--- Match native WorldInput's paired arrays. Other numeric results do not
--- authorize a shot; an empty set cannot diagnose already-fired versus LOS.
 local validTargets = CityManager.GetCommandTargets(pCity, CityCommandTypes.RANGE_ATTACK, {{}})
 local plots = validTargets and validTargets[CityCommandResults.PLOTS]
 local modifiers = validTargets and validTargets[CityCommandResults.MODIFIERS]
@@ -370,7 +348,6 @@ print("{SENTINEL}")
 
 
 def build_city_attack_followup(city_id: int, target_x: int, target_y: int, witness_token: str) -> str:
-    """Read this prearmed native request record and the ordinary target facts."""
     from civ_mcp.lua.units import build_attack_followup_query
 
     return f'''
@@ -401,9 +378,6 @@ pcall(function()
         .. "|rawCommand:" .. tostring(q.rawCommand) .. "|rawData:" .. tostring(q.rawData))
     if UI.IsGameCoreBusy() ~= false then return end
     local changedHP = false
-    -- A started command can outlive the defender; its cleanup must not
-    -- depend on looking up the vanished unit. The legacy HP path also
-    -- requires the same visible tile used by ordinary combat followup.
     if not q.started then
         local plot = Map.GetPlot(q.targetX, q.targetY)
         local visibility = PlayersVisibility[me]
@@ -423,8 +397,6 @@ end)
 
 
 def build_city_production_query(city_id: int, item_type: str | None = None, item_name: str | None = None) -> str:
-    """Returns Lua that lists what the city can produce. Actual production setting
-    needs the item type, so this is a two-step process: list, then set."""
     return f"""
 {_lua_get_city(city_id)}
 {LUA_PURCHASE_FACTS}
@@ -442,8 +414,6 @@ local productionPrefix={{UNIT='Unit',BUILDING='Building',DISTRICT='District',PRO
 local productionName={{UNIT='UnitType',BUILDING='BuildingType',DISTRICT='DistrictType',PROJECT='ProjectType'}}
 local function printProduction(kind,item,canProduce,goldCost,repair,x,y)
  local prefix=productionPrefix[kind];local name=item[productionName[kind]]
- -- These are the Index-based getters used by ProductionPanel/CitySupport.
- -- A missing current quote is not the static base cost, including repairs.
  local cost=productionNumber(function()return bq['Get'..prefix..'Cost'](bq,item.Index)end)
  local progress=productionNumber(function()return bq['Get'..prefix..'Progress'](bq,item.Index)end)
  local turns=nil
@@ -503,7 +473,6 @@ for proj in GameInfo.Projects() do
         printProduction('PROJECT',proj,true,-1)
     end
 end
--- Pillaged districts/buildings that can be repaired via production queue
 print("REPAIRS:")
 local pBuildings = pCity:GetBuildings()
 for _, d in pCity:GetDistricts():Members() do
@@ -542,17 +511,11 @@ def build_produce_item(
     item_name: str,
     target_x: int | None = None,
     target_y: int | None = None,
+    *, building_token: str | None = None,
 ) -> str:
-    """Set production for a city via CityManager.RequestOperation (InGame context).
-
-    item_type is UNIT/BUILDING/DISTRICT, item_name is e.g. UNIT_WARRIOR.
-    Uses .Hash for item refs and VALUE_REPLACE_AT position 0 to replace current production.
-    For districts, pass target_x/target_y to specify placement tile.
-    """
     itype = item_type.upper()
     table_name = _ITEM_TABLE_MAP.get(itype, "Units")
     param_key = _ITEM_PARAM_MAP.get(itype, "PARAM_UNIT_TYPE")
-    # Districts require placement coordinates
     if itype == "DISTRICT" and (target_x is None or target_y is None):
         return (
             f'print("ERR:MISSING_COORDS|{item_name} is a district and requires '
@@ -560,17 +523,23 @@ def build_produce_item(
             f"'{item_name}') to find the best tile.\")\n"
             f'print("{SENTINEL}")'
         )
-    # Extra params for district placement
     xy_params = ""
     if target_x is not None and target_y is not None:
         xy_params = f"tParams[CityOperationTypes.PARAM_X] = {target_x}\ntParams[CityOperationTypes.PARAM_Y] = {target_y}"
+    submit = "CityManager.RequestOperation(pCity, CityOperationTypes.BUILD, tParams)"
+    if building_token is not None:
+        submit = f"""
+local placement = {{token={json.dumps(building_token)}, returned=false}}
+__civmcpBuildingPlacement = placement
+placement.returned = {submit} ~= false
+if not placement.returned then {_bail("ERR:OUTCOME_UNKNOWN|Native production returned false after entry")} end
+"""
     return f"""
 {_lua_get_city(city_id)}
 local item = GameInfo.{table_name}["{item_name}"]
 if item == nil then {_bail(f"ERR:ITEM_NOT_FOUND|{item_name}")} end
 local bq = pCity:GetBuildQueue()
 if "{itype}" ~= "DISTRICT" and not bq:CanProduce(item.Hash, true) then
-    -- Diagnose why production is blocked
     local reason = ""
     pcall(function()
         if item.PrereqDistrict then
@@ -585,7 +554,6 @@ if "{itype}" ~= "DISTRICT" and not bq:CanProduce(item.Hash, true) then
             reason = " (requires " .. item.PrereqBuildingType .. ")"
         end
         if reason == "" then
-            -- Check if building is already built in this city
             local buildings = pCity:GetBuildings()
             if buildings and buildings:HasBuilding(item.Index) then
                 reason = " (already built)"
@@ -622,8 +590,6 @@ end
 local tParams = {{}}
 tParams[CityOperationTypes.{param_key}] = item.Hash
 {xy_params}
--- Check exactly the operation that will be submitted, including replacement
--- mode. A reliable refusal is a completed rejection, never a pending action.
 tParams[CityOperationTypes.PARAM_INSERT_MODE] = CityOperationTypes.VALUE_EXCLUSIVE
 local checkOk, canStart, checkResults = pcall(function()
     return CityManager.CanStartOperation(pCity, CityOperationTypes.BUILD, tParams, true)
@@ -636,8 +602,6 @@ if not checkOk or type(canStart) ~= "boolean" then
 end
 if canStart == false then
     local facts = {{}}
-    -- This enum differs by context/build. Do not assume Command and Operation
-    -- result keys are interchangeable, or turn missing reasons into a guess.
     pcall(function()
         local reasonKey = CityOperationResults and CityOperationResults.FAILURE_REASONS
         local reasons = reasonKey and type(checkResults) == "table" and checkResults[reasonKey]
@@ -673,9 +637,32 @@ if canStart == false then
     print("{SENTINEL}")
     return
 end
-CityManager.RequestOperation(pCity, CityOperationTypes.BUILD, tParams)
+{submit}
 local turnsLeft = bq:GetTurnsLeft(item.Hash)
 print("OK:PRODUCING|{item_name}|" .. turnsLeft .. " turns")
+print("{SENTINEL}")
+"""
+
+
+def build_verify_building_at(city_id: int, item_name: str, position: tuple[int, int], token: str) -> str:
+    x, y = position
+    return f"""
+{_lua_get_city(city_id)}
+local request = __civmcpBuildingPlacement
+if not request or request.token ~= {json.dumps(token)} or request.returned ~= true then return end
+local item = GameInfo.Buildings[{json.dumps(item_name)}]
+if not item or type(item.Hash) ~= "number" or item.Hash == 0
+    or pCity:GetBuildQueue():GetCurrentProductionTypeHash() ~= item.Hash then return end
+if item.IsWonder == true or item.IsWonder == 1 then
+    local plot = Map.GetPlot({x}, {y})
+    if not plot or plot:GetX() ~= {x} or plot:GetY() ~= {y} or plot:GetOwner() ~= me
+        or type(item.Index) ~= "number" or item.Index < 0 or plot:GetWonderType() ~= item.Index then return end
+    local city = Cities.GetPlotPurchaseCity(plot)
+    if not city or city:GetOwner() ~= me or city:GetID() ~= pCity:GetID() then return end
+elseif item.IsWonder ~= false and item.IsWonder ~= 0 then
+    return
+end
+print("BUILDING_PRODUCTION|" .. request.token)
 print("{SENTINEL}")
 """
 
@@ -683,19 +670,12 @@ print("{SENTINEL}")
 def build_verify_production(
     city_id: int, item_name: str, district_position: tuple[int, int] | None = None
 ) -> str:
-    """Read-only verification after RequestOperation, in the native Lua context.
-
-    District entity coordinates and queue hashes require InGame. Other
-    production keeps the existing GameCore CurrentlyBuilding() readback.
-    """
     if district_position is not None:
         current_item = '''
 local productionHash = bq:GetCurrentProductionTypeHash()
 local row = productionHash and productionHash ~= 0 and GameInfo.Districts[productionHash]
 local cur = row and row.DistrictType
 '''
-        # Queue identity alone cannot prove which tile received a district.
-        # Report city-owned district entities; GameState matches the exact intent.
         verification = '''
 print("PRODUCTION|" .. tostring(cur))
 for _, district in pCity:GetDistricts():Members() do
@@ -764,7 +744,6 @@ if not ok then print("ERR:FOCUS_STATE_UNKNOWN|City identity or complete Citizens
 
 
 def build_city_yield_focus_query(city_id: int, focus: str = "DEFAULT", *, witness_token: str | None = None, expected_city: str = "", expected_goal: str = "") -> str:
-    """Read complete native citizen flags; optionally confirm one entered request."""
     code = _city_focus_state(city_id, focus)
     if witness_token is not None:
         return code + f"""
@@ -784,7 +763,6 @@ print("{SENTINEL}")
 
 
 def build_set_yield_focus(city_id: int, yield_type: str, *, expected_city: str, expected_current: str, expected_goal: str, witness_token: str) -> str:
-    """Submit an atomic target-state plan using official SET_FOCUS parameters."""
     return _city_focus_state(city_id, yield_type) + f"""
 if state.city~={json.dumps(expected_city)} or state.current~={json.dumps(expected_current)} or state.goal~={json.dumps(expected_goal)} then print("ERR:FOCUS_CHANGED_NO_SUBMIT|City or citizen preferences changed"); print("{SENTINEL}"); return end
 if type(CityManager.RequestCommand)~="function" or CityCommandTypes.SET_FOCUS==nil or CityCommandTypes.PARAM_FLAGS==nil or CityCommandTypes.PARAM_DATA0==nil or CityCommandTypes.PARAM_YIELD_TYPE==nil then print("ERR:FOCUS_COMMAND_NO_SUBMIT|Native SET_FOCUS unavailable"); print("{SENTINEL}"); return end
@@ -800,7 +778,6 @@ local function setFlag(index,flag,value)
  CityManager.RequestCommand(pCity,CityCommandTypes.SET_FOCUS,params)
 end
 for _,row in ipairs(state.rows) do
- -- Official CityPanel SetYieldIgnore clears an ignored target before favoring it.
  if row.ignored~=row.wantedIgnored then setFlag(row.index,1,row.wantedIgnored) end
  if row.favored~=row.wantedFavored then setFlag(row.index,0,row.wantedFavored) end
 end
@@ -811,13 +788,10 @@ print("{SENTINEL}")
 
 
 def _parse_tile_hints(value: str) -> list[str]:
-    # Old rows also used commas between entries. Match complete NAME@x,y
-    # tokens so their y coordinate can never become a separate resource.
     return re.findall(r"(?:^|[;,])([A-Z][A-Z0-9_]*@-?\d+,-?\d+)(?=$|[;,])", value)
 
 
 def _attach_city_majorities(lines: list[str], cities: list[CityInfo]) -> None:
-    """Bind only one unambiguous native extension to an existing owned-city row."""
     records: dict[int, list[list[str]]] = {}
     facts: dict[int, int] = {}
     counts: dict[int, int] = {}
@@ -837,7 +811,7 @@ def _attach_city_majorities(lines: list[str], cities: list[CityInfo]) -> None:
         else:
             records.setdefault(cid, []).append(parts)
     if records.keys() - counts.keys():
-        return  # An unexplained city frame cannot certify owned-city religion.
+        return
     for city in cities:
         entries = records.get(city.city_id, [])
         if len(entries) != 1 or facts.get(city.city_id) != 1 or counts[city.city_id] != 1:
@@ -869,7 +843,6 @@ def _attach_city_majorities(lines: list[str], cities: list[CityInfo]) -> None:
 
 
 def parse_cities_response(lines: list[str]) -> tuple[list[CityInfo], list[str]]:
-    """Returns (cities, distance_lines) where distance_lines are 'A|B|N' strings."""
     return observe_cities_response(lines).value
 
 
@@ -888,7 +861,7 @@ def observe_cities_response(lines: list[str], *, require_count: bool = False) ->
                 problems.append("City count is invalid")
             continue
         if line.startswith("CITYRELIGION|"):
-            continue  # Parsed after all city identity facts; name is JSON text.
+            continue
         if line.startswith("DIST|"):
             p = line.split("|")
             if len(p) >= 4:
@@ -929,7 +902,7 @@ def observe_cities_response(lines: list[str], *, require_count: bool = False) ->
                     city.game_identity = (p[3].removeprefix("CIVILIZATION_").lower(), seed)
                     city.completed_districts = [d for d in p[5].split(";") if d]
             except (IndexError, ValueError):
-                pass  # Partial/malformed observation cannot prove completion.
+                pass
             continue
         if line.startswith("CITYBLDG|"):
             p = line.split("|")
@@ -1015,7 +988,6 @@ def observe_cities_response(lines: list[str], *, require_count: bool = False) ->
 
 
 def parse_city_production_response(lines: list[str]) -> list[ProductionOption]:
-    """Parse available production options from build_city_production_query query."""
     options = []
     indexed = {}
     def number(value):
@@ -1086,7 +1058,11 @@ def confirm_city_focus(rows: list[str], city: str, name: str, token: str, goal: 
     return None
 
 
-def confirm_production(rows: list[str], receipt: str, item: str, target: tuple[int, int] | None) -> str | None:
+def confirm_production(rows: list[str], receipt: str, item: str, target: tuple[int, int] | None,
+                       *, building_token: str | None = None) -> str | None:
+    if building_token is not None:
+        records = [row for row in rows if row.startswith("BUILDING_PRODUCTION|")]
+        return receipt if records == [f"BUILDING_PRODUCTION|{building_token}"] else None
     if target is None:
         return receipt if any(line.startswith("CONFIRMED|") for line in rows) else None
     if f"PRODUCTION|{item}" not in rows:

@@ -1,7 +1,7 @@
 """`civ6 tuner status` classifies tuner/socket facts without guessing ownership."""
 from __future__ import annotations
 
-from civ_mcp.devtools import tuner
+from civ_api import devtools_tuner as tuner
 
 
 class FakeEvidence:

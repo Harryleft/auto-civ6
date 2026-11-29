@@ -1,5 +1,3 @@
-"""Read the standalone knowledge CLI without using game state or rebuilding data."""
-
 import asyncio
 import hashlib
 import importlib.util
@@ -27,16 +25,6 @@ APPLICABILITY = {
 
 
 def read_snapshot(root: Path, *, topics=None):
-    """Load the standalone reader from this checkout, not from the data root.
-
-    The CLI remains independently runnable. This adapter deliberately avoids
-    sys.path changes and loading arbitrary helpers from CIV6_KNOWLEDGE_DIR;
-    that directory's query.py still runs only in the existing bounded child.
-    Data is freshly verified for every call; only the child protocol is trusted
-    for query semantics, so its response is separately checked below.
-    """
-    # Wheels carry the same standalone source as a trusted package resource;
-    # editable checkouts use its source location. Never import from data roots.
     source = DEFAULT_ROOT / 'reader.py'
     if not source.is_file():
         bundled = importlib.util.find_spec('_civ6_knowledge_reader')
@@ -71,7 +59,6 @@ async def _query(arguments: list[str], *, entry_id: str | None = None,
         source = read_snapshot(root, topics=())
         process = await asyncio.create_subprocess_exec(
             sys.executable, '-X', 'utf8', '-B', str(script), '--root', str(root), *arguments,
-            # 知识 CLI 不读取输入，避免继承 MCP 管道并在 Windows 下阻塞。
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
@@ -130,8 +117,6 @@ async def _query(arguments: list[str], *, entry_id: str | None = None,
         return _error(str(exc))
 
 
-# Only these established environment catalogs are factored out. Unknown future
-# profile fields, including structured warnings, remain visible until reviewed.
 SEARCH_PROFILE_DETAILS = frozenset({
     'configuration_enabled_mods', 'installed_catalog_gaps', 'derived_tables',
     'language_preference', 'missing_optional_tables',

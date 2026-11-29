@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import pytest
 from mcp.types import CallToolResult, ListToolsResult, TextContent
 
-from civ_mcp import server
-from civ_mcp.devtools.debug import DebugSession
-from civ_mcp.devtools.evidence import Evidence
+from civ_api import server
+from civ_api import DebugSession
+from civ_api import Evidence
 from test_attack_mode_lua import state_for
 from test_unit_attack_city import terminal_capture_conn
 
@@ -176,7 +176,7 @@ def test_default_entity_queries_preserve_their_entity_return_contract(query, pos
 @pytest.mark.parametrize("tool,error", [("get_units", ValueError), ("get_cities", TimeoutError)])
 @pytest.mark.usefixtures("fast_action_confirmation")
 def test_entity_failure_keeps_the_original_confirmed_receipt(tool, error):
-    from civ_mcp import lua
+    from civ_api import lua
 
     conn = queryable_capture()
     game = state_for(conn)

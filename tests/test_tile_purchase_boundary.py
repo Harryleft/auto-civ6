@@ -4,10 +4,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from civ_mcp import lua, server
-from civ_mcp.game_state import GameState
-from civ_mcp.native_action_recovery import NativePurchaseWitness
-from civ_mcp.runtime_journal import RuntimeJournal
+from civ_api import lua, server
+from civ_api import GameState
+from civ_api import NativePurchaseWitness
+from civ_api import RuntimeJournal
 from test_server import app_of, make_ctx
 from test_tile_purchase_confirmation import TileConn
 
@@ -55,7 +55,7 @@ def test_journal_write_error_stops_tile_before_native_dispatch(tmp_path):
 
 
 def test_tile_witness_binds_exact_id_even_among_identical_intents(tmp_path):
-    from civ_mcp.actions import _ActionScope
+    from civ_api import _ActionScope
 
     journal = RuntimeJournal(tmp_path)
     try:

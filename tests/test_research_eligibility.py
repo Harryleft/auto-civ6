@@ -1,14 +1,15 @@
 """Research selection through GameState and the native Lua 5.1 boundary."""
+from civ_api import patch_runtime
 
 import asyncio
 
 import pytest
 from lupa.lua51 import LuaError as NativeLuaError
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx
-from civ_mcp.connection import LuaError
+from civ_api import LuaError
 from test_civic_progress import CivicConn
 
 
@@ -107,8 +108,8 @@ NotificationManager={GetList=function() return {} end}
 
 @pytest.fixture(autouse=True)
 def quick_confirmation(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 @pytest.mark.parametrize('category',['tech','civic'])

@@ -1,5 +1,3 @@
-"""Readback for one native combat request."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -66,18 +64,14 @@ class CombatEvidence:
             except (KeyError, ValueError):
                 pass
         if civilian_entry:
-            # 只确认原指令已进入平民所在格，不将目标消失推断为击杀或俘获。
             return receipt + "|CIVILIAN_TILE_ENTERED|Target fate unknown; no kill or capture reward measured."
         if (changed or consumed or city_started) and core_status == "false":
             damage = f"|damage dealt:{pre_hp-post_hp}" if pre_hp is not None and post_hp is not None else ""
-            # Missing from the original tile is not evidence of death. The
-            # consumed attack can be confirmed while the target stays unknown.
             observed = _format_attack_followup([target_line] if target_line else [], attacker_owner=self.owner)
             return receipt + damage + "\n  Post-combat: " + observed
         return None
 
     def _city_attack_witness(self, rows: list[str], metadata_before: dict[str, int]) -> bool:
-        """Only a pre-submission native record can confirm a missing target."""
         token = self.city_token
         if self.entity[0] != "city" or not token:
             return False
@@ -106,21 +100,12 @@ class CombatEvidence:
 
 
 def _format_attack_followup(lines: list[str], attacker_owner: int = 0) -> str:
-    """Format the GameCore follow-up read after an attack.
-
-    Filters out units belonging to ``attacker_owner`` so that after a melee
-    kill (where the attacker moves onto the target tile) we don't misreport
-    our own unit's HP as the defender's.
-
-    Also includes city wall/garrison HP when attacking a walled city.
-    """
     parts = []
     for line in lines:
         if line.startswith("UNIT|"):
             fields = line.split("|")
             if len(fields) >= 4:
-                # fields: UNIT|TYPE|hp/max|owner:N
-                owner_str = fields[3]  # "owner:N"
+                owner_str = fields[3]
                 try:
                     owner_id = int(owner_str.split(":")[1])
                 except (IndexError, ValueError):
@@ -142,12 +127,9 @@ def _format_attack_followup(lines: list[str], attacker_owner: int = 0) -> str:
 
 
 def _extract_pre_hp(result: str) -> int | None:
-    """Extract pre-attack enemy HP from attack result line."""
-    # Native ranged/city acknowledgement includes pre_hp:80/100.
     m = re.search(r"pre_hp:(\d+)/", result)
     if m:
         return int(m.group(1))
-    # Melee: enemy HP:100 -> 80/100
     m = re.search(r"enemy HP:(\d+) ->", result)
     if m:
         return int(m.group(1))
@@ -155,13 +137,6 @@ def _extract_pre_hp(result: str) -> int | None:
 
 
 def _extract_post_hp(followup_lines: list[str], attacker_owner: int = 0) -> int | None:
-    """Extract post-combat *enemy* HP from followup query lines.
-
-    Followup format: UNIT|UNIT_TYPE|hp/max|owner:N
-    Skips units belonging to ``attacker_owner`` (after melee kill, attacker
-    occupies the target tile and would otherwise be misread as defender).
-    Returns HP of first enemy unit found (None if eliminated).
-    """
     for line in followup_lines:
         if line.startswith("UNIT|"):
             parts = line.split("|")
@@ -171,7 +146,7 @@ def _extract_post_hp(followup_lines: list[str], attacker_owner: int = 0) -> int 
                 except (IndexError, ValueError):
                     owner_id = -1
                 if owner_id == attacker_owner:
-                    continue  # our unit, not the target
+                    continue
             if len(parts) >= 3:
                 hp_part = parts[2].split("/")[0]
                 try:
@@ -184,14 +159,8 @@ def _extract_post_hp(followup_lines: list[str], attacker_owner: int = 0) -> int 
 def _extract_city_defense(
     followup_lines: list[str],
 ) -> tuple[int, int, int, int] | None:
-    """Extract wall and garrison HP from CITY_DEF followup line.
-
-    Returns ``(wall_hp, wall_max, garrison_hp, garrison_max)`` or *None*
-    when the target tile has no city defenses.
-    """
     for line in followup_lines:
         if line.startswith("CITY_DEF|"):
-            # CITY_DEF|wall:74/100|garrison:197/200
             wall_hp = wall_max = gar_hp = gar_max = 0
             for part in line.split("|")[1:]:
                 if part.startswith("wall:"):

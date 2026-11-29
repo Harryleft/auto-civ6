@@ -7,8 +7,8 @@ These checks do not claim to execute Civ6 Lua or validate native availability.
 
 import asyncio
 
-from civ_mcp.connection import LuaError
-from civ_mcp.game_state import GameState
+from civ_api import LuaError
+from civ_api import GameState
 from action_scope_support import scope_rows, with_action_identity
 
 

@@ -1,8 +1,3 @@
-"""Native built-district observations and the current Rationalism rule graph.
-
-CitySupport reads district:GetAdjacencyYield, not a placement formula. The plot
-getter has different modifier semantics; retain both instead of substituting.
-"""
 from urllib.parse import unquote
 
 from civ_mcp.lua._helpers import SENTINEL
@@ -10,7 +5,6 @@ from civ_mcp.lua.notifications import LUA_TURN_WORLD
 
 
 def build_engine_query(city_id=None):
-    """GameCore's official Modifiers tuner reader, restricted to our policy."""
     return LUA_TURN_WORLD + r'''
 local before=turnWorld()
 local me=Game.GetLocalPlayer()
@@ -47,9 +41,6 @@ local ok,err=pcall(function()
     for _,obj in ipairs(tracked) do
      if GameEffects.GetObjectsPlayerId(obj)==me then
       local typ=GameEffects.GetObjectType(obj);local name=GameEffects.GetObjectName(obj);local debug=GameEffects.GetObjectString(obj)
-      -- This is the engine's component diagnostic, not a localized city label.
-      -- Bind only its exact supported format, owner, live city ID and raw name;
-      -- format changes stay unbound rather than falling back to name matching.
       local cid,co,rawName=tostring(debug):match('^City %((%d+)%), Owner: (%d+), Name: (.*)$')
       cid=tonumber(cid);co=tonumber(co)
       local c=cid and cities[cid]
@@ -154,8 +145,6 @@ end)
 if not slotScan then slotted=nil;canSlot=nil end
 emit('CY_POLICY','POLICY_RATIONALISM',boolean(read(function()return culture:IsPolicyUnlocked(policy.Hash)end)),canSlot,slotted)
 
--- Export actual current rows once, including flags and unfamiliar fields.
--- This is graph collection, not a generic rule interpreter.
 local seen={}
 local function record(tab,key,row)
  if seen[tab..':'..key] then return end;seen[tab..':'..key]=true
@@ -163,10 +152,6 @@ local function record(tab,key,row)
  local fields={};for k in pairs(row) do fields[#fields+1]=k end;table.sort(fields)
  for _,k in ipairs(fields) do
   local v=row[k];local typ=type(v)
-  -- GameInfo augments SQL rows with cached relation tables (for example a
-  -- Policies row's PolicyModifiers). Traverse actual relation tables below,
-  -- once, rather than recursively copying these cached objects. SQL scalar
-  -- columns, including NULL, remain complete and explicit.
   if typ=='table' then emit('CY_RELATION',tab,key,k)
   else
    assert(typ=='string' or typ=='number' or typ=='boolean' or typ=='nil','RULE_FIELD_UNSUPPORTED:'..tab..':'..tostring(k)..':'..typ)

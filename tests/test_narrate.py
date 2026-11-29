@@ -1,7 +1,7 @@
 """Victory output reports game facts without assigning strategic scores."""
 
-from civ_mcp import lua as lq
-from civ_mcp.narrate import narrate_map, narrate_victory_progress
+from civ_api import lua as lq
+from civ_api import narrate_map, narrate_victory_progress
 
 
 def player(**changes):

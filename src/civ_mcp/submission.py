@@ -1,4 +1,3 @@
-"""Dispatch-local evidence of possible native submission and owner completion."""
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
@@ -20,7 +19,6 @@ class SubmissionTracker:
 
     def enter(self, *, external: bool = False) -> int | None:
         if self.state == "not_entered":
-            # Persist the boundary before granting permission for the native call.
             if self.on_enter is not None and self.journal_id is not None:
                 self.on_enter(self.journal_id)
             self.state = "entered"
@@ -42,7 +40,6 @@ def track_submission(tracker: SubmissionTracker) -> Iterator[None]:
 
 @contextmanager
 def audited_observation() -> Iterator[None]:
-    """Dispatch gates may read original receipts before admitting an opaque tool."""
     tracker = _current.get()
     if tracker is None:
         yield
@@ -50,13 +47,10 @@ def audited_observation() -> Iterator[None]:
     audited_before = tracker.audited
     tracker.audited = True
     yield
-    # If observation raised, the opaque target never ran. Its failure still
-    # has the proven read-only boundary.
     tracker.audited = audited_before
 
 
 def begin_preparation() -> None:
-    """The real owner has taken control and marks its own native writes."""
     tracker = _current.get()
     if tracker is not None:
         tracker.audited = True
@@ -73,14 +67,12 @@ def enter_submission(*, external: bool = False) -> int | None:
 
 
 def enter_untracked_send() -> None:
-    """Opaque Lua has no proven read-only preparation phase."""
     tracker = _current.get()
     if tracker is not None and tracker.journal_id is not None and not tracker.audited:
         tracker.enter()
 
 
 def continue_submission(journal_id: int | None) -> None:
-    """A later native stage still belongs to the original persisted request."""
     tracker = _current.get()
     if tracker is None:
         return
@@ -91,7 +83,6 @@ def continue_submission(journal_id: int | None) -> None:
 
 
 def observe_submission(journal_id: int | None) -> None:
-    """Read back someone else's attempt without assigning its effect to this call."""
     tracker = _current.get()
     if tracker is not None and journal_id is not None and tracker.journal_id != journal_id:
         tracker.continued.add(journal_id)

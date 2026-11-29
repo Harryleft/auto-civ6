@@ -1,9 +1,3 @@
-"""On-demand city yield facts; focused Rationalism comparisons, no strategy.
-
-The two documented predicate shapes are compared to current observations only.
-Unfamiliar flags/arguments/graphs remain unknown and are available in full.
-These comparisons never claim a native modifier receipt or net science gain.
-"""
 import json
 import math
 from urllib.parse import unquote
@@ -37,7 +31,6 @@ def _arguments(rows):
 
 
 def compare_conditions(data):
-    """Keep each modifier separate; no universal requirement evaluator."""
     rules = data['rules']
     modifiers = []
     for link in _rows(rules, 'PolicyModifiers'):
@@ -65,8 +58,6 @@ def compare_conditions(data):
             rargs = _arguments(_rows(rules, 'RequirementArguments', 'RequirementId', rid))
             spec = dict(id=rid, definition=row, arguments=rargs)
             requirements.append(spec)
-        # Rationalism's documented graph has one simple city predicate per
-        # branch. Any extra/nested condition is displayed but not silently run.
         supported &= requirement_set.get('RequirementSetType') == 'REQUIREMENTSET_TEST_ALL' and len(requirements) == 1
         r = requirements[0] if len(requirements) == 1 else {}
         definition, rargs = r.get('definition', {}), r.get('arguments')
@@ -115,7 +106,6 @@ def compare_conditions(data):
 
 
 def bind_engine_conditions(data):
-    """Interpret engine observations after exact owned-city component binding."""
     rows = data.get('engine', [])
     if not data.get('stable_world_turn') or not rows or rows[-1] != ['CY_ENGINE_SCAN', 'true', '~']:
         return
@@ -237,7 +227,7 @@ async def read_context(game, city_id=None, view='brief'):
     complete = stable and data['scan_complete'] and data['requested_city_found'] and data['rules_complete'] and data['native_fields_complete'] and bool(data['policy']) and all(v is not None for v in data['policy'].values())
     data['status'] = 'ready' if complete else 'unknown'
     if not stable or not data['scan_complete']:
-        data['rules_complete'] = False  # Unstable observations cannot support comparisons.
+        data['rules_complete'] = False
     compare_conditions(data)
     bind_engine_conditions(data)
     data['native_conditions_complete'] = None

@@ -6,15 +6,11 @@ typed dataclasses. These tests verify the parsing logic with realistic fixtures.
 
 import pytest
 
-from civ_mcp.lua.overview import parse_gameover_response, parse_overview_response
-from civ_mcp.lua.units import (
-    parse_combat_estimate,
-    parse_threat_scan_response,
-    parse_units_response,
-)
-from civ_mcp.lua.cities import parse_cities_response
-from civ_mcp.lua.map import parse_map_response
-from civ_mcp.lua.notifications import parse_end_turn_blocking
+from civ_api import parse_gameover_response, parse_overview_response
+from civ_api import parse_combat_estimate, parse_threat_scan_response, parse_units_response
+from civ_api import parse_cities_response
+from civ_api import parse_map_response
+from civ_api import parse_end_turn_blocking
 
 
 # ---------------------------------------------------------------------------

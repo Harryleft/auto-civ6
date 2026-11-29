@@ -4,7 +4,7 @@ import json
 import pytest
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp.lua import public_reports
+from civ_api import public_reports
 
 
 def engine(extra=""):
@@ -161,7 +161,7 @@ GameInfo.Resources={[0]={ResourceType="RESOURCE_ANTIQUITY_SITE",Name="古迹"}}
 
 def test_invalid_report_does_not_access_game_connection():
     import asyncio
-    from civ_mcp.game_state import GameState
+    from civ_api import GameState
     class NoConnection:
         async def execute_in_named_state(self, *args):
             pytest.fail('Invalid query must be rejected before game access')

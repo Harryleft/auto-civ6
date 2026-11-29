@@ -4,9 +4,9 @@ import asyncio
 
 import pytest
 
-from civ_mcp import lua as lq
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_victory_progress
+from civ_api import lua as lq
+from civ_api import GameState
+from civ_api import narrate_victory_progress
 from test_end_turn import GameStateConn
 from test_victory_lua_execution import VictoryConn
 

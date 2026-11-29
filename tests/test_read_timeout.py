@@ -11,7 +11,7 @@ import asyncio
 
 import pytest
 
-from civ_mcp import server
+from civ_api import server
 
 
 def run(coro):

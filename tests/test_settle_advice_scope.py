@@ -3,8 +3,8 @@ import asyncio
 
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_settle_candidates
+from civ_api import GameState
+from civ_api import narrate_settle_candidates
 
 
 class SettleConn:

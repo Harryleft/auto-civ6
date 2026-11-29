@@ -19,19 +19,11 @@ import asyncio
 
 import pytest
 
-import civ_mcp.game_lifecycle as game_lifecycle
+from civ_api import game_lifecycle
 from action_scope_support import scope_rows, with_action_identity
-from civ_mcp import lua as lq
-from civ_mcp.lua.combat_evidence import (
-    _extract_city_defense,
-    _extract_post_hp,
-    _extract_pre_hp,
-    _format_attack_followup,
-)
-from civ_mcp.game_state import (
-    GameState,
-    _action_result,
-)
+from civ_api import lua as lq
+from civ_api import _extract_city_defense, _extract_post_hp, _extract_pre_hp, _format_attack_followup
+from civ_api import GameState, _action_result
 
 run = asyncio.run
 
@@ -1376,7 +1368,7 @@ class TestDistrictAdvisor:
 class TestSaveCheckpoint:
     def prepare(self, monkeypatch, tmp_path, *, turns=(12, 12), identities=None):
         from types import SimpleNamespace
-        from civ_mcp import checkpoints, game_launcher
+        from civ_api import checkpoints, game_launcher
         monkeypatch.setattr(game_launcher, "SINGLE_SAVE_DIR", str(tmp_path))
         monkeypatch.setattr(checkpoints, "CHECKPOINT_DIR", tmp_path / "metadata")
         monkeypatch.setitem(checkpoints._BASELINES, "test_babylon", ("0" * 64, ("babylon", 42, 1)))
@@ -1429,7 +1421,7 @@ class TestSaveCheckpoint:
         assert saves == [] and not gs.save_pending
 
     def test_same_map_run_rotation_during_save_cannot_register_completed_file(self, monkeypatch, tmp_path):
-        from civ_mcp import checkpoints
+        from civ_api import checkpoints
         gs, _, saves = self.prepare(monkeypatch, tmp_path)
         save = game_lifecycle.save_game_result
         async def finish_after_rotation(connection, name):
@@ -1478,7 +1470,7 @@ class TestSaveCheckpoint:
 class TestSessionReset:
     def test_unknown_diplomacy_status_is_not_an_empty_session(self):
         gs, _ = _gs([("write", [])])
-        from civ_mcp.connection import LuaError
+        from civ_api import LuaError
         import pytest
         with pytest.raises(LuaError, match="unknown"):
             run(gs.get_diplomacy_sessions())

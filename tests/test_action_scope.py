@@ -4,8 +4,8 @@ import re
 
 import pytest
 
-from civ_mcp.game_state import GameState
-from civ_mcp.lua import TurnSnapshot
+from civ_api import GameState
+from civ_api import TurnSnapshot
 
 
 class ScopeEngine:

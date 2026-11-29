@@ -1,5 +1,3 @@
-"""One foreground client and one owned MCP process for a complete debug session."""
-
 from __future__ import annotations
 
 import asyncio
@@ -59,7 +57,6 @@ def _command_help(line: str) -> str:
 
 
 class ObservedRead:
-    """Expose stream closure while the foreground is waiting for terminal input."""
     def __init__(self, stream, closed: asyncio.Event):
         self.stream, self.closed = stream, closed
 
@@ -97,8 +94,6 @@ async def next_line(source: TextIO, closed: asyncio.Event, interrupted: threadin
 
 
 async def readline(source: TextIO, interrupted: threading.Event | None = None) -> str:
-    # A daemon input reader lets a broken MCP transport unwind while stdin is
-    # still open. The default executor would wait for that blocked read at exit.
     loop = asyncio.get_running_loop()
     future = loop.create_future()
 
@@ -119,9 +114,6 @@ async def readline(source: TextIO, interrupted: threading.Event | None = None) -
                 signalled = interrupted is not None and interrupted.is_set()
                 if signalled:
                     interrupted.clear()
-                # Windows console ^C can return zero bytes instead of raising.
-                # Retry that terminal read; real EOF and piped EOF keep their
-                # original explicit shutdown semantics. Never replace the MCP.
                 if value == "" and source.isatty() and signalled:
                     continue
                 break
@@ -166,7 +158,6 @@ def strict_json(value: str) -> dict:
 
 
 def compact_result(result: dict) -> dict:
-    """Drop only a provable duplicate; retain structured-only fields and errors."""
     content = result.get("content", [])
     structured = result.get("structuredContent")
     if (len(content) == 1 and content[0].get("type") == "text"
@@ -180,7 +171,6 @@ def compact_result(result: dict) -> dict:
     return result
 
 
-# Compatibility import for callers; interpretation has one owner.
 from civ_mcp.results import command_disposition, explicit_outcome, result_error as tool_error
 
 
@@ -200,7 +190,6 @@ def _owns_client_request(row: dict, token: str) -> bool:
 
 
 def _matches_write_delivery(receipt, unknown: dict, session_id: str) -> bool:
-    """Bind delivery to this RPC, and a confirming query to its original native action."""
     token = unknown.get("client_request_id")
     if (not isinstance(token, str) or re.fullmatch(r"[0-9a-f]{32}", token) is None or not isinstance(receipt, dict)
             or type(receipt.get("journal_id")) is not int or receipt["journal_id"] < 1
@@ -234,8 +223,6 @@ def _matches_write_delivery(receipt, unknown: dict, session_id: str) -> bool:
         if action_id and "request_id" in outcome["data"] and outcome["data"]["request_id"] != action_id:
             return False
         return outcome["status"] == "confirmed" and outcome["code"] is None
-    # An entity list may fail to parse *after* its independent owner already
-    # confirmed the native action. Only the nested action outcome can prove it.
     confirmation = explicit_outcome({"structuredContent": {"outcome": outcome["data"].get("action_confirmation")}})
     return (receipt.get("tool") in {"get_units", "get_cities"} and receipt.get("checkpoint_recovery") is False
             and outcome["kind"] == "query" and confirmation is not None and confirmation["code"] is None
@@ -248,8 +235,6 @@ def keep_session_on_interrupt():
     interrupted = threading.Event()
 
     def interrupt(signum, frame):
-        # The SDK isolates the child process group on POSIX. Do not cancel an
-        # in-flight MCP call or replace its process when the terminal sends ^C.
         interrupted.set()
         print("\nSession retained; the current request continues. Use pending or quit when it returns.",
               file=sys.stderr, flush=True)
@@ -359,8 +344,6 @@ class DebugSession:
         if self.identity is None:
             self.identity = (session_id, process_id)
         if self.shared_pending_path is not None:
-            # Experimental hotseat has an additional cross-seat owner on disk.
-            # Inspect it without clearing it or relabelling it as server memory.
             try:
                 shared = json.loads(self.shared_pending_path.read_text(encoding="utf-8"))
                 if not isinstance(shared, dict) or not shared:
@@ -417,8 +400,6 @@ class DebugSession:
             await self.acknowledge_runtime_result(receipt["journal_id"])
         elif proof is None:
             return None
-        # With no receipt, only our already recorded proof can resolve a lost
-        # acknowledgement reply. runtime() verifies the same process/session.
         self.transport_unknown = None
         self.saved_write_delivery = None
         self.state.pop("transport_unknown", None)
@@ -434,8 +415,6 @@ class DebugSession:
                                hint="Use the authorized existing run with civ6 debug --hotseat-seat N --hotseat-run DIR; normal turn end cannot hand off a human seat.")
         if tool not in self.tools:
             raise CommandError("UNKNOWN_TOOL", f"Unknown tool: {tool}; use tools")
-        # Validate before sending even for normal calls, so invalid arguments have
-        # stable field paths and repair instructions rather than opaque RPC text.
         from jsonschema import Draft202012Validator
         from referencing import Registry
         schema = self.tools[tool].inputSchema
@@ -497,7 +476,6 @@ class DebugSession:
             self.transport_unknown["abandonment"] = restart
         self.state["tool_calls"] += 1
         try:
-            # No retries, process replacement or client-side action confirmation.
             metadata = {"meta": {"civ6/requestId": binding["client_request_id"]}} if binding else {}
             result = await self.client.call_tool(tool, arguments, **metadata)
         except Exception as exc:
@@ -593,7 +571,6 @@ class DebugSession:
         return True
 
     async def execute_command(self, line: str) -> bool:
-        """Frame timing around the entire command, including verification RPCs."""
         started, tick = time.time(), time.monotonic()
         self.command_events = []
         first = self.event("command", input=line.rstrip("\r\n"))
@@ -624,8 +601,6 @@ class DebugSession:
                         stream.write(json.dumps(self.timing.commands[-1], ensure_ascii=False, allow_nan=False) + "\n")
                 self.timing.checkpoint(self.evidence.path)
             except Exception as error:
-                # Never change a game receipt, discard pending, or append an
-                # unframed stdout event because optional statistics failed.
                 print(f"Timing export failed: {error}", file=sys.stderr)
 
     async def command(self, line: str) -> bool:
@@ -640,8 +615,6 @@ class DebugSession:
                 self.event("help", topic=head, **help_request.document)
             else:
                 if intent.execute:
-                    # A single explicit intent: schema failure raises before submission.
-                    # The real call retains every policy and Runtime gate.
                     await self.call(intent.tool, intent.arguments, dry_run=True, help_command=_command_help(line))
                 await self.call(intent.tool, intent.arguments, dry_run=intent.dry_run,
                                 changes=intent.changes, since=intent.since, help_command=_command_help(line))
@@ -821,7 +794,6 @@ async def serve(evidence: Evidence, state: dict, *, offline: bool, timeout: floa
 
 
 def hotseat_server(project: Path, seat: int, run: Path):
-    """Reuse the existing experiment; never replace it with single-player end_turn."""
     from mcp import StdioServerParameters
 
     run = run.expanduser().resolve()
@@ -866,7 +838,6 @@ def run_debug(evidence: Evidence, state: dict, *, offline: bool, timeout: float,
 
 
 def run_session(operation):
-    """Keep actionable protocol errors when the SDK wraps task groups."""
     try:
         return asyncio.run(operation)
     except ExceptionGroup as group:

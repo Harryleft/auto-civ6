@@ -1,8 +1,9 @@
 """City decisions through public MCP/GameState and real Lua 5.1."""
+from civ_api import patch_runtime
 import asyncio
 import pytest
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx, app_of
 from test_unit_readiness import ReadyConn
 
@@ -75,8 +76,8 @@ CityManager={GetCityAt=cityAt,
 
 @pytest.fixture(autouse=True)
 def quick_confirmation(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT',.01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL',.001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT',.01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL',.001)
 
 
 def test_requested_city_must_match_native_pending_full_identity():

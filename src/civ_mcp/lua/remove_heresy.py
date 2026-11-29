@@ -1,4 +1,3 @@
-"""Native inquisitor operation with bound city pressure and charge evidence."""
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
@@ -24,8 +23,6 @@ local function entity(r,value,before,religious)
  return known and not r.invalid
 end
 local function pressures(city)
- -- CityBannerManager calls these rows LifetimePressure; the separate
- -- GetTotalPressureOnCity is incoming flow, not the accumulated stock.
  local rows=city:GetReligion():GetReligionsInCity()
  assert(type(rows)=="table","PRESSURE_UNAVAILABLE")
  local values={}
@@ -37,8 +34,6 @@ local function pressures(city)
  return values
 end
 local function cityTarget(unit,operation,owner)
- -- UnitPanel's self-action can return description-only results. An exact
- -- owned city center is authoritative then; no adjacent/nearest-city guess.
  local x,y=unit:GetX(),unit:GetY()
  assert(scopeIndex(x) and scopeIndex(y),"UNIT_POSITION_UNAVAILABLE")
  local center=CityManager.GetCityAt(x,y)
@@ -56,8 +51,6 @@ local function cityTarget(unit,operation,owner)
     and current:GetX()==x and current:GetY()==y,"CITY_TARGET_CHANGED")
   end
  end
- -- Missing/colliding native enum keys cannot prove that coordinate targets
- -- are absent: nil/nil would otherwise silently activate the center fallback.
  local plotsKey,modifiersKey,targetMarker=UnitOperationResults.PLOTS,
   UnitOperationResults.MODIFIERS,UnitOperationResults.MODIFIER_IS_TARGET
  assert(scopeInteger(plotsKey) and scopeInteger(modifiersKey) and scopeInteger(targetMarker)
@@ -76,8 +69,6 @@ local function cityTarget(unit,operation,owner)
   confirmCenter()
   return center
  end
- -- If either coordinate field is supplied, all native target facts must be
- -- readable and agree with the center. Never hide partial/conflicting rows.
  assert(type(plots)=="table" and type(modifiers)=="table","NATIVE_TARGET_UNCONFIRMED")
  for i,plot in pairs(plots) do
   assert(scopeIndex(i) and scopeIndex(plot) and modifiers[i]~=nil,"NATIVE_TARGET_UNCONFIRMED")
@@ -105,8 +96,6 @@ local function cityTarget(unit,operation,owner)
  return target
 end
 local function facts(r)
- -- Inspect every readable original identity even when another lookup is
- -- unknown, so a valid mismatch remains sticky after later restoration.
  local known=true
  local function read(fn)
   local ok,value=pcall(fn)
@@ -190,8 +179,6 @@ local ready,actor=pcall(function()
  assert(armed,"OBSERVER_UNAVAILABLE")
  local known,unit,owned,city=facts(r)
  assert(known and unit and owned,"IDENTITY_OR_SCOPE_UNKNOWN_OR_CHANGED")
- -- UnitPanel's generic action checks native strict eligibility with NO_TARGETS;
- -- submission below deliberately omits spread religion's coordinate params.
  assert(UnitManager.CanStartOperation(unit,r.operation,nil,false,OperationResultsTypes.NO_TARGETS)==true,
   "CANNOT_REMOVE_HERESY")
  local target=cityTarget(unit,r.operation,r.owner)
@@ -257,8 +244,6 @@ local ok,detail=pcall(function()
  return "religion:"..r.religion.."|charges_remaining:"..remaining.."|city:"..r.city.owner..":"..r.city.id
   .."|foreign_pressure:"..table.concat(parts,",")
  end)
- -- Always re-observe identity after effect getters, even if one was unknown.
- -- A lost reply or an unrelated unreadable pressure must not erase a change.
  local finalKnown=facts(r)
  assert(finalKnown,"IDENTITY_OR_SCOPE_UNKNOWN_OR_CHANGED")
  assert(effectOK,effect)

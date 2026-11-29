@@ -1,4 +1,3 @@
-"""Single native governor requests and their title/target evidence."""
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
@@ -123,8 +122,6 @@ local ok,detail=pcall(function()
   local assigned=governor:GetAssignedCity()
   assert(assigned and assigned:GetID()==r.city and assigned:GetOwner()==r.targetOwner
    and assigned:GetX()==r.cityX and assigned:GetY()==r.cityY,"ASSIGNMENT_UNCONFIRMED")
-  -- Assignment finishes here; establishment is a later game process. Missing
-  -- progress metadata must not keep an already assigned governor pending.
   local reportOK,established,turns=pcall(function()
    local established=governor:IsEstablished()
    assert(type(established)=="boolean")

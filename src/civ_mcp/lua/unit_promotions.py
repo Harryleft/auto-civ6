@@ -1,4 +1,3 @@
-"""Read the native UI/current promotion sets without performing a command."""
 from __future__ import annotations
 
 import json
@@ -87,8 +86,6 @@ local ok,result=pcall(function()
   end
   table.sort(list);return allowed,list
  end
- -- Official UnitPanel/UnitPromotionPopup use true for UI candidates; the
- -- existing write preflight uses false for permission to execute now.
  local uiAllowed,ui=candidates(true,"ui")
  local currentAllowed,current=candidates(false,"current")
  local catalog={};local options=array()
@@ -168,8 +165,6 @@ def _object(pairs):
 
 def parse(lines: list[str], unit_id: int | None = None) -> UnitPromotionStatus:
     try:
-        # Production transport removes the sentinel; direct Lua fixtures may
-        # retain one trailing sentinel. Every other frame must be explained.
         frames = lines[:-1] if lines and lines[-1] == SENTINEL else lines
         if len(frames) != 1 or not isinstance(frames[0], str) or not frames[0].startswith("UNIT_PROMOTIONS|"):
             raise ValueError("Expected one native promotion report without extra response frames")

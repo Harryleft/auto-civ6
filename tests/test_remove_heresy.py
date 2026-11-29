@@ -1,10 +1,11 @@
 """Remove heresy through public MCP/GameState and executed native Lua adapters."""
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx
 from test_unit_effect_confirmation import EffectConn
 
@@ -49,8 +50,8 @@ end
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 def test_public_remove_heresy_binds_native_owned_city_and_all_foreign_pressure_stocks():

@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from civ_mcp import game_launcher, knowledge, platform_paths, version
+from civ_api import game_launcher, knowledge, platform_paths, version
 from test_knowledge_queries import build
 
 

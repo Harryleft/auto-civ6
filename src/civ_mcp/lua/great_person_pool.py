@@ -1,4 +1,3 @@
-"""Great Person pool requests bind the original individual and resource baseline."""
 import json
 import math
 
@@ -39,8 +38,6 @@ local ok,r=pcall(function()
  for _,e in ipairs(gp:GetTimeline()) do
   if e.Individual=={individual} then assert(entry==nil,"AMBIGUOUS_CANDIDATE");entry=e end
  end
- -- The native current-timeline UI uses each operation's Can* result. Claimant
- -- may already be the local player before recruitment; it is not eligibility.
  assert(entry,"CANDIDATE_UNAVAILABLE")
  local class=entry.Class
  assert(type(class)=="number" and class>=0 and class%1==0,"CLASS_UNAVAILABLE")
@@ -125,10 +122,6 @@ local ok,unitID,pointsNetChange=pcall(function()
  end
  local function advancedClass() return exhaustedClass() or successorClass() end
  if not exactCost then
-  -- T181 Prophet, T239 exhausted Engineer and T195 Scientist-with-successor
-  -- receipts differ from the point quote. The original request, exact new
-  -- ownership and native pool transition prove recruitment; report quote/net
-  -- change without inferring a discount, minimum balance or actual paid cost.
   local class=GameInfo.GreatPersonClasses and GameInfo.GreatPersonClasses[r.class]
   assert(r.kind=="recruit_great_person" and r.currency=="GP_POINTS" and class
    and type(class.GreatPersonClassType)=="string" and #class.GreatPersonClassType>0)
@@ -150,8 +143,6 @@ local ok,unitID,pointsNetChange=pcall(function()
   end
  end
  if r.kind=="reject_great_person" then
-  -- InGameText LOC_GREAT_PEOPLE_PASS_DETAILS spends class points. The candidate
-  -- can remain available to other players; global pool advancement is not proof.
   reason="ORIGINAL_REJECTION_UNCONFIRMED"
   local gp=Game.GetGreatPeople()
   assert(found==nil and gp:CanRejectPerson(r.owner,r.individual)==false

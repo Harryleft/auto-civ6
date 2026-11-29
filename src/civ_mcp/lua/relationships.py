@@ -1,4 +1,3 @@
-"""Retain each native relationship phase; confirmations never replay diplomacy."""
 import json
 from civ_mcp.lua import diplomacy
 from civ_mcp.lua._helpers import SENTINEL
@@ -61,7 +60,6 @@ local function submit()
   assert(type(r.cost)=="number" and r.cost==r.cost and r.cost<math.huge and r.cost>=0 and type(r.gold)=="number" and r.gold==r.gold and r.gold<math.huge and r.gold>=r.cost,"ACCESS_COST_UNKNOWN_OR_UNAFFORDABLE")
  end
  if r.action=="DIPLOMATIC_DELEGATION" or r.action=="RESIDENT_EMBASSY" or r.action=="DECLARE_FRIENDSHIP" then
-  -- 仅采信本请求、当前世界与回合中的原生明确拒绝，不能用未扣费推断拒绝。
   local turn=Game.GetCurrentGameTurn()
   local seed=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")
   local civ=PlayerConfigurations[r.owner]:GetCivilizationTypeName()

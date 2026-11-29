@@ -3,8 +3,8 @@ import asyncio
 
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp.game_state import GameState
-from civ_mcp.lua.cities import build_city_attack
+from civ_api import GameState
+from civ_api import build_city_attack
 
 
 def _city_runtime():

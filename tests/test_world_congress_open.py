@@ -1,7 +1,7 @@
 """Explicit native Congress UI entry at the GameState/FireTuner boundary."""
 import asyncio
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 from action_scope_support import scope_rows
 
 

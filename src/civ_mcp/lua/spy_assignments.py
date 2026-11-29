@@ -1,4 +1,3 @@
-"""Confirm spy assignment starts independently of their multi-turn results."""
 import json
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
 from civ_mcp.lua.espionage import _SPY_OP_HASHES
@@ -42,7 +41,6 @@ local ok,r=pcall(function()
  local civ=PlayerConfigurations[owner]:GetCivilizationTypeName()
  local seed,turn=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),Game.GetCurrentGameTurn()
  local spy=spyFor(owner,{unit_id})
- -- GetSpyOperation is an index; direct GameInfo indexing works even when its iterator is empty.
  local op=GameInfo.UnitOperations[{json.dumps(OPERATIONS[mission])}]
  assert(op and type(op.Hash)=="number" and op.OperationType=={json.dumps(OPERATIONS[mission])},"OPERATION_UNAVAILABLE")
  integer(op.Index)
@@ -115,8 +113,6 @@ r.handler=function(owner,id,operation)
   and operation==r.operation and sameScope(r) then r.started=true end
 end
 r.removalHandler=function(owner,id)
- -- Native travel can remove the map unit before emitting OperationStarted.
- -- Both exact events are required at confirmation; neither proves the other.
  if __civmcpSpyAssignment==r and r.entered==true and owner==r.owner and id==r.id
   and sameScope(r) then r.removed=true end
 end
@@ -134,8 +130,6 @@ local ready,current=pcall(function()
  local target=plot and Cities.GetPlotPurchaseCity(plot)
  assert(plot and plot:GetIndex()==r.plot and target and target:GetID()==r.city
   and target:GetOwner()==r.cityOwner and target:GetX()==r.cityX and target:GetY()==r.cityY,"TARGET_CITY_CHANGED")
- -- No native identity/target getter may sit between this final scope check
- -- and entry. Submit the unit that was just verified, not the earlier handle.
  assert(sameScope(r),"SCOPE_CHANGED_BEFORE_ENTRY")
  return current
 end)
@@ -179,9 +173,6 @@ local ok,finish,nativeAssignment=pcall(function()
   end
  end
  assert(known and not r.invalid)
- -- Submission preflight requires an idle spy. T233 exposed an exact active
- -- own-city COUNTERSPY assignment without the matching Started witness. Its
- -- operation/target/future deadline below prove assignment, not mission outcome.
  local stateProof=r.mission=="COUNTERSPY" and r.cityOwner==r.owner
  if not r.noop then
   assert(r.entered==true and r.returned==true)
@@ -220,8 +211,6 @@ local ok,finish,nativeAssignment=pcall(function()
    end
   end
   assert(found and sameScope(r))
-  -- Retain the normalized identity even if this confirmation reply is lost.
-  -- Later readable changes cannot be cleared by restoring the old values.
   if not r.offMapIdentity then r.offMapIdentity={{key=foundKey,row=found}} end
   return found.finish
  end
@@ -235,14 +224,10 @@ local ok,finish,nativeAssignment=pcall(function()
  assert(index==r.index and operation and operation.Hash==r.operation)
  local ends=integer(spy:GetSpyOperationEndTurn())
  assert(ends>r.turn,"ASSIGNMENT_START_UNCONFIRMED")
- -- Travel can stay at its origin or use the native in-transit coordinates.
- -- The exact request, started event and current operation prove assignment, not arrival.
  if r.mission~="TRAVEL" then assert(spy:GetX()==r.x and spy:GetY()==r.y) end
  assert(sameScope(r));return ends,stateProof and r.started~=true
 end)
 if ok then
- -- Confirmation is read-only. A lost reply must leave all original observers
- -- and scope invalidation available for a later confirmation-only call.
  print("SPY_ASSIGNMENT_CONFIRMED|{token}|{unit_id}|{mission}|"..r.id.."|"..r.cityOwner..","..r.city.."|{x},{y}|"..finish.."|"..(r.noop and "SPY_ALREADY_AT_DESTINATION" or "SPY_ASSIGNMENT_STARTED")..(nativeAssignment and "|proof:native_counterspy_assignment" or ""))
 else print("SPY_ASSIGNMENT_OBSERVED|{token}|UNKNOWN") end
 print("{SENTINEL}")

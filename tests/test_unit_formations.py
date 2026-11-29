@@ -1,13 +1,14 @@
 """Public formation entrypoints execute real Lua; only native APIs are simulated."""
+from civ_api import patch_runtime
 import asyncio
 import json
 
 import pytest
 from jsonschema import validate
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
-from civ_mcp.devtools.commands import parse_command
+from civ_api import server
+from civ_api import GameState
+from civ_api import parse_command
 from test_server import make_ctx, app_of
 from test_unit_readiness import ReadyConn
 
@@ -96,8 +97,8 @@ def ctx_for(state):
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .005)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .005)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 @pytest.mark.parametrize('action', ['link', 'unlink', 'corps', 'army'])

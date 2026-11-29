@@ -1,13 +1,40 @@
-"""Internal support for bounded native JSON queries.
-
-Encoding and world witnesses belong here; domain completeness, visibility,
-pagination and pending ownership remain with their existing readers.
-"""
 from __future__ import annotations
+
+import json
+import math
+
+
+def _finite_number(raw: str) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("Native public report contains a non-finite number")
+    return value
+
+
+def parse_json_observation(rows: list[str], *, payload_key: str, payload_type: type) -> dict:
+    values = [row.split("|", 1)[1] for row in rows if row.startswith("PUBLIC_REPORT|")]
+    if len(values) != 1:
+        return {"status": "unknown", "error": "Native public report unavailable", payload_key: None}
+    value = json.loads(values[0], parse_float=_finite_number, parse_constant=_finite_number)
+    if not isinstance(value, dict):
+        raise ValueError("Native public report is not a JSON object")
+    status = value.get("status")
+    identity, fields = value.get("identity"), value.get("unknown_fields")
+    if (type(value.get("schema_version")) is not int or value["schema_version"] != 1
+            or status not in ("ready", "partial", "unknown") or payload_key not in value
+            or not isinstance(identity, dict) or not {"civilization", "seed", "player_id", "turn"} <= identity.keys()
+            or not isinstance(fields, list) or any(not isinstance(field, str) for field in fields)):
+        raise ValueError("Native public report is missing its version, status, identity or unknown-field list")
+    payload = value[payload_key]
+    if status == "unknown":
+        if payload is not None or not isinstance(value.get("error"), str) or not value["error"]:
+            raise ValueError("Native public report lacks an explanation for the unknown result")
+    elif not isinstance(payload, payload_type):
+        raise ValueError("Native public report is missing its section data")
+    return value
 
 
 def json_query_header(*, precise_numbers: bool = False) -> str:
-    """Preserve the caller's wire precision without editing shared Lua source."""
     number = "string.format('%.17g',v)" if precise_numbers else "tostring(v)"
     return "local function encodeQueryNumber(v)return " + number + " end\n" + _LUA_JSON + _WORLD_START
 

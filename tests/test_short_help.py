@@ -2,7 +2,7 @@
 
 import pytest
 
-from civ_mcp.devtools.commands import HelpRequested, parse_command
+from civ_api import HelpRequested, parse_command
 from test_debug_cli import MOVE, run_fake
 
 

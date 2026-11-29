@@ -1,5 +1,3 @@
-"""Tech domain — Lua builders and parsers."""
-
 from __future__ import annotations
 
 from civ_mcp.lua._helpers import SENTINEL
@@ -25,9 +23,6 @@ if techIdx >= 0 then
     techName = Locale.Lookup(GameInfo.Technologies[techIdx].Name)
     techTurns = te:GetTurnsToResearch(techIdx)
 end
--- One read per civic keeps the current header and candidate facts identical.
--- These APIs mirror this installation's CivicsTree.lua. Native progress already
--- includes inspiration; applying the boost again would double count it.
 local function readNumber(fn)
     local ok, value = pcall(fn)
     if ok and type(value) == "number" and value == value
@@ -76,14 +71,12 @@ if civicIdx >= 0 then
     civicTurns, civicPct, civicTurnsSource = facts.turns, facts.pct, facts.turnsSource
 end
 print("CURRENT|" .. techName .. "|" .. techTurns .. "|" .. civicName .. "|" .. field(civicTurns) .. "|" .. field(civicPct) .. "|" .. civicTurnsSource)
--- Build boost lookup
 local boostsByTech = {}
 local boostsByCivic = {}
 for b in GameInfo.Boosts() do
     if b.TechnologyType then boostsByTech[b.TechnologyType] = b end
     if b.CivicType then boostsByCivic[b.CivicType] = b end
 end
--- Build tech prereqs lookup
 local techPrereqs = {}
 pcall(function()
     for row in GameInfo.TechnologyPrereqs() do
@@ -157,8 +150,6 @@ for civic in GameInfo.Civics() do
     if not cu:HasCivic(civic.Index) then
         local civicEra = eraLookup[civic.EraType] or 99
         if civicEra <= curEra + 2 then
-            -- CivicsTree/CivicsChooser use CanProgress for this game's tree.
-            -- Static CivicPrereqs do not describe randomized future branches.
             local checked, canProgress = pcall(function() return cu:CanProgress(civic.Index) end)
             if not checked or type(canProgress) ~= "boolean" then
                 print("ERR:ELIGIBILITY_UNKNOWN|" .. civic.CivicType)
@@ -185,7 +176,6 @@ for civic in GameInfo.Civics() do
         end
     end
 end
--- Locked civics: within curEra + 2 only (skip far-future clutter)
 for civic in GameInfo.Civics() do
     local civicEra = eraLookup[civic.EraType] or 99
     if civicEligibility[civic.Index] == false and civicEra <= curEra + 2 then
@@ -207,7 +197,6 @@ for civic in GameInfo.Civics() do
         end
     end
 end
--- Locked techs: within curEra + 2 only (skip far-future clutter)
 for tech in GameInfo.Technologies() do
     local techEra = eraLookup[tech.EraType] or 99
     if techEligibility[tech.Index] == false and techEra <= curEra + 2 then
@@ -234,7 +223,6 @@ print("{SENTINEL}")
 
 
 def _optional_int(value: str) -> int | None:
-    """The new query emits UNKNOWN; legacy numeric response fields still parse."""
     try:
         return int(value)
     except (ValueError, TypeError):

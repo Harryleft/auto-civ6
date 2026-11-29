@@ -3,9 +3,9 @@ import asyncio
 
 import pytest
 
-from civ_mcp.game_state import GameState
-from civ_mcp.lua.models import PathingEstimate
-from civ_mcp.narrate import narrate_pathing_estimate
+from civ_api import GameState
+from civ_api import PathingEstimate
+from civ_api import narrate_pathing_estimate
 
 
 @pytest.mark.parametrize('rows',[[],['ERR:UNIT_NOT_FOUND'],['WAYPOINTS|'],['PATH|0|3|2']])

@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from civ_mcp import decision, server
-from civ_mcp.game_state import GameState
-from civ_mcp.devtools.commands import parse_command
+from civ_api import decision, server
+from civ_api import GameState
+from civ_api import parse_command
 from test_server import make_ctx
 
 
@@ -61,8 +61,8 @@ def test_one_request_keeps_identity_facts_and_does_not_create_a_reporting_cache(
 def test_brief_uses_existing_reports_while_structured_preserves_raw_fields():
     brief, _, _ = read()
     raw, _, _ = read(view="structured")
-    from civ_mcp.narrate import narrate_units
-    from civ_mcp.lua import UnitInfo
+    from civ_api import narrate_units
+    from civ_api import UnitInfo
     assert brief["sections"]["units"]["data"] == narrate_units([
         UnitInfo(**raw["sections"]["units"]["data"][0])])
     assert "Turn 12 | Rome" in brief["sections"]["overview"]["data"]
@@ -162,7 +162,7 @@ def test_named_contract_validates_optional_reads_against_real_tool_schema(view):
 
 def test_composed_native_threat_reader_keeps_barbarians_distinct_and_hides_fog():
     from lupa.lua51 import LuaRuntime
-    from civ_mcp import lua as lq
+    from civ_api import lua as lq
     lua = LuaRuntime()
     rows = []
     lua.globals().print = lambda row: rows.append(str(row))
@@ -208,7 +208,7 @@ def test_real_stdio_pending_action_is_not_confirmed_by_decision_reader(tmp_path,
 
 @pytest.mark.parametrize('view', ['brief', 'compact', 'structured'])
 def test_actual_decision_envelope_is_timing_anchor_without_extra_queries(view):
-    from civ_mcp.devtools.turn_timing import TurnTiming
+    from civ_api import TurnTiming
     from test_turn_timing import record
     value, _, conn = read(view=view)
     timing = TurnTiming()
@@ -240,8 +240,8 @@ def test_malformed_completed_section_stays_unknown_through_game_state(section, r
 
 def test_failed_native_notification_read_is_unknown_in_decision_context():
     from test_notification_details import NotificationConn
-    from civ_mcp.lua.notifications import build_notifications_query
-    from civ_mcp.lua import SENTINEL
+    from civ_api import build_notifications_query
+    from civ_api import SENTINEL
 
     native = NotificationConn()
     native.lua.execute('entry.GetMessage=function() error("native read failed") end')

@@ -3,13 +3,14 @@
 Exercise public MCP/GameState and generated Lua. Faults replace only native
 identity getters at the outer identity probe or at the retained Lua receipt.
 """
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
-from civ_mcp.connection import LuaError
+from civ_api import server
+from civ_api import GameState
+from civ_api import LuaError
 from test_server import make_ctx
 from test_tile_purchase_confirmation import TileConn
 from test_item_purchase_confirmation import PurchaseConn
@@ -30,8 +31,8 @@ from test_policy_lua_execution import PolicyConn
 
 @pytest.fixture(autouse=True)
 def quick_confirmation(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 def pending_purchase():

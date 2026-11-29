@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.connection import LuaError
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import LuaError
+from civ_api import GameState
 from test_congress_eligibility import CongressConn, proposal_status
 from test_server import app_of, make_ctx
 
@@ -370,9 +370,9 @@ def test_missing_open_context_is_known_zero_submission_and_does_not_leave_a_gate
 
 
 def test_invalid_ballot_and_unreadable_scope_leave_next_vote_available(tmp_path):
-    from civ_mcp.devtools.commands import parse_command
-    from civ_mcp.devtools.evidence import CommandError
-    from civ_mcp.runtime_journal import RuntimeJournal
+    from civ_api import parse_command
+    from civ_api import CommandError
+    from civ_api import RuntimeJournal
 
     conn, state, ctx = setup()
     journal = RuntimeJournal(tmp_path)

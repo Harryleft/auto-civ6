@@ -5,8 +5,8 @@ import asyncio
 from lupa.lua51 import LuaRuntime
 import pytest
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_notifications
+from civ_api import GameState
+from civ_api import narrate_notifications
 
 
 class NotificationConn:

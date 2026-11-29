@@ -1,6 +1,7 @@
 """MCP tool dispatch and protocol tests with isolated game transport and logs."""
 
 from __future__ import annotations
+from civ_api import patch_runtime
 
 import asyncio
 import json
@@ -8,9 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from civ_mcp import server, game_launcher, game_lifecycle
-from civ_mcp.connection import LuaError
-from civ_mcp.lua import GameOverview, GameOverStatus, PathingEstimate, TileInfo, UnitInfo
+from civ_api import server, game_launcher, game_lifecycle
+from civ_api import LuaError
+from civ_api import GameOverview, GameOverStatus, PathingEstimate, TileInfo, UnitInfo
 
 run = asyncio.run
 
@@ -306,7 +307,7 @@ class TestGetUnits:
 
 class TestGetCities:
     def test_empty_empire(self):
-        from civ_mcp.observation import Observation
+        from civ_api import Observation
 
         ctx = make_ctx()
         app_of(ctx).game.script["observe_cities"] = Observation(([], []))
@@ -735,7 +736,7 @@ class TestSetPolicies:
         assert gs.calls == []
 
     def test_a_non_numeric_slot_is_mapped_to_an_error_string(self, tmp_path):
-        from civ_mcp.runtime_journal import RuntimeJournal
+        from civ_api import RuntimeJournal
 
         journal = RuntimeJournal(tmp_path)
         ctx = make_ctx(journal=journal)
@@ -1014,7 +1015,7 @@ def isolated_server(monkeypatch, tmp_path):
     monkeypatch.setattr(game_launcher, "SAVE_DIR", str(tmp_path / "auto"))
     monkeypatch.setattr(game_launcher, "SINGLE_SAVE_DIR", str(tmp_path))
 
-    from civ_mcp import checkpoints
+    from civ_api import checkpoints
     from pathlib import Path
     monkeypatch.setattr(checkpoints, "CHECKPOINT_DIR", tmp_path / "records")
     monkeypatch.setitem(checkpoints._BASELINES, "test_origin", ("0" * 64, ("rome", 4242, 1)))
@@ -1174,7 +1175,7 @@ class TestEndTurn:
 class TestSaveTools:
     @pytest.mark.parametrize("pending", ["save", "end_turn", "action"])
     def test_direct_menu_load_cannot_bypass_unresolved_work(self, pending, fast_action_confirmation):
-        from civ_mcp.game_state import _PendingAction
+        from civ_api import _PendingAction
         ctx, gs = self.prepare_real_menu_load()
         if pending == "action":
             gs._pending_action = _PendingAction("move", ("unit", 7), "probe")
@@ -1191,7 +1192,7 @@ class TestSaveTools:
         assert len(gs.conn.load_calls) == 1
 
     def test_load_reports_native_aggregate_refresh_with_unchanged_categories(self):
-        from civ_mcp import checkpoints
+        from civ_api import checkpoints
         ctx, gs = self.prepare_real_menu_load()
         saved_score = {"official": 72, "categories": {
             "CATEGORY_CIVICS": 21, "CATEGORY_EMPIRE": 18,
@@ -1224,7 +1225,7 @@ class TestSaveTools:
 
     def prepare_real_menu_load(self, failed_query=None):
         """Run real GameState over the existing isolated transport seam."""
-        from civ_mcp.game_state import GameState
+        from civ_api import GameState
 
         ctx = make_ctx()
         conn = FakeConn(gamecore_index=None)
@@ -1259,7 +1260,7 @@ class TestSaveTools:
     @pytest.mark.parametrize("failed_query", ["units", "cities"])
     def test_incomplete_loaded_snapshot_keeps_barrier_without_replaying_load(self, monkeypatch, failed_query):
         ctx, gs = self.prepare_real_menu_load(failed_query)
-        monkeypatch.setattr("civ_mcp.game_state.LOAD_TIMEOUT", 0.01)
+        patch_runtime(monkeypatch, "game_state.LOAD_TIMEOUT", 0.01)
         result = run(server.load_game_save(ctx, "MySave"))
         assert result.startswith("ERR:OUTCOME_UNKNOWN")
         assert gs.replacement_pending is True
@@ -1322,7 +1323,7 @@ class TestSaveTools:
             return await read(query, timeout)
 
         gs.conn.execute_write, gs.conn.execute_read = change_identity, change_turn
-        monkeypatch.setattr("civ_mcp.game_state.LOAD_TIMEOUT", 0.01)
+        patch_runtime(monkeypatch, "game_state.LOAD_TIMEOUT", 0.01)
         result = run(server.load_game_save(ctx, "MySave"))
         assert result.startswith("ERR:OUTCOME_UNKNOWN")
         assert gs.replacement_pending is True
@@ -1367,7 +1368,7 @@ class TestSaveTools:
         assert len(gs.conn.load_calls) == 1
 
     def test_previous_run_checkpoint_is_rejected_before_restart_or_load(self):
-        from civ_mcp import checkpoints
+        from civ_api import checkpoints
         ctx, gs = self.prepare_menu_load()
         assert checkpoints.begin_baseline_run() is None
         assert "no restart performed" in run(server.restart_and_load(ctx, "MySave"))
@@ -1389,7 +1390,7 @@ class TestSaveTools:
         assert not gs.replacement_pending
 
     def test_verified_checkpoint_recovery_preserves_run_ownership(self):
-        from civ_mcp import checkpoints
+        from civ_api import checkpoints
         ctx, gs = self.prepare_menu_load()
         assert run(server.load_game_save(ctx, "MySave")).startswith("Loaded MySave:")
         assert checkpoints.expected_checkpoint("MySave") == ("rome", 4242, 12)
@@ -1397,7 +1398,7 @@ class TestSaveTools:
     @pytest.mark.parametrize("name,seed", [("benchmark_turn_1", 719665280), ("benchmark_gold_tun_1", -1896272000)])
     @pytest.mark.parametrize("matches", [True, False])
     def test_only_verified_baseline_load_rotates_current_run(self, monkeypatch, tmp_path, matches, name, seed):
-        from civ_mcp import checkpoints
+        from civ_api import checkpoints
         from pathlib import Path
         ctx, gs = self.prepare_menu_load()
         original = Path(__file__).resolve().parents[1] / "fixtures" / "saves" / f"{name}.Civ6Save"
@@ -1492,7 +1493,7 @@ class TestSaveTools:
         ctx, gs = self.prepare_menu_load()
         gs.conn.reconnect_states = []
         gs.conn.load_response = []
-        monkeypatch.setattr("civ_mcp.game_state.LOAD_TIMEOUT", 0.01)
+        patch_runtime(monkeypatch, "game_state.LOAD_TIMEOUT", 0.01)
         result = run(server.load_game_save(ctx, "MySave"))
         assert result.startswith("ERR:OUTCOME_UNKNOWN")
         assert len(gs.conn.load_calls) == 1
@@ -1527,7 +1528,7 @@ class TestSaveTools:
         ctx, gs = self.prepare_menu_load()
         gs.conn.lua_states = {}
         gs.conn.reconnect_states = []
-        monkeypatch.setattr("civ_mcp.game_state.LOAD_TIMEOUT", 0.01)
+        patch_runtime(monkeypatch, "game_state.LOAD_TIMEOUT", 0.01)
         result = run(server.load_game_save(ctx, "MySave"))
         assert "no load command was sent" in result
         assert gs.conn.state_calls == []
@@ -1576,7 +1577,7 @@ class TestLifecycleTools:
     @pytest.mark.parametrize(("when", "loads"), [("startup", 0), ("metadata", 0), ("after_load", 1)])
     def test_cold_restart_binds_original_file_even_if_replacement_has_same_world(
             self, tmp_path, monkeypatch, when, loads):
-        from civ_mcp import checkpoints
+        from civ_api import checkpoints
 
         ctx, gs = TestSaveTools().prepare_real_menu_load()
         def replace_file_and_record():
@@ -1610,7 +1611,7 @@ class TestLifecycleTools:
     @pytest.mark.parametrize("cancel_at", ["stop", "start", "load"])
     def test_cold_restart_cancellation_holds_replacement_and_retires_only_stopped_owner(
             self, monkeypatch, cancel_at):
-        from civ_mcp.game_state import _PendingAction
+        from civ_api import _PendingAction
 
         ctx, gs = TestSaveTools().prepare_real_menu_load()
         original = gs._actions
@@ -1647,7 +1648,7 @@ class TestLifecycleTools:
         assert len(gs.conn.load_calls) == (1 if cancel_at == "load" else 0)
 
     def test_held_replacement_does_not_poll_old_congress_from_gameplay(self, monkeypatch):
-        from civ_mcp.congress import CongressRequest
+        from civ_api import CongressRequest
 
         ctx, gs = TestSaveTools().prepare_real_menu_load()
         request = CongressRequest("votes", "old", "[]", ("0", "CIVILIZATION_ROME", "4242"), 12, "STAGE1")
@@ -1705,7 +1706,7 @@ class TestMcpProtocol:
         """
         import anyio
         from mcp import ClientSession
-        from civ_mcp.logger import GameLogger
+        from civ_api import GameLogger
 
         conn = FakeConn()
         conn.is_connected = True
@@ -1843,7 +1844,7 @@ class TestMenuReload:
 
     @pytest.mark.parametrize("pending", ["action", "save", "load", "end_turn"])
     def test_unresolved_operation_prevents_exit_or_load(self, pending, fast_action_confirmation):
-        from civ_mcp.game_state import _PendingAction
+        from civ_api import _PendingAction
         ctx, gs = TestSaveTools().prepare_real_menu_load()
         gs.conn.frontend = False
         if pending == "action":
@@ -1907,7 +1908,7 @@ class TestMenuReload:
                 gs.conn.frontend = frontend
             return result
         gs.conn.execute_in_state = exit_without_confirmation
-        monkeypatch.setattr("civ_mcp.game_state.LOAD_TIMEOUT", 0.01)
+        patch_runtime(monkeypatch, "game_state.LOAD_TIMEOUT", 0.01)
         result = run(server.reload_game_save(ctx, "MySave"))
         assert result.startswith("ERR:OUTCOME_UNKNOWN")
         assert gs.replacement_pending is True
@@ -1958,7 +1959,7 @@ class TestMenuReload:
         gs.conn.frontend = False
         old_snapshot = object()
         gs._last_snapshot = old_snapshot
-        monkeypatch.setattr("civ_mcp.game_state.LOAD_TIMEOUT", 0.01)
+        patch_runtime(monkeypatch, "game_state.LOAD_TIMEOUT", 0.01)
         assert run(server.reload_game_save(ctx, "MySave")).startswith("ERR:OUTCOME_UNKNOWN")
         assert gs.replacement_pending is True
         assert gs._last_snapshot is not old_snapshot
@@ -1982,7 +1983,7 @@ class TestMenuReload:
     def test_unknown_frontend_never_uses_directory_as_ready_fact(self, monkeypatch, tool):
         ctx, gs = TestSaveTools().prepare_real_menu_load()
         gs.conn.frontend = None
-        monkeypatch.setattr("civ_mcp.game_state.LOAD_TIMEOUT", 0.01)
+        patch_runtime(monkeypatch, "game_state.LOAD_TIMEOUT", 0.01)
         assert "no load command was sent" in run(getattr(server, tool)(ctx, "MySave"))
         assert gs.conn.load_calls == []
         assert gs.replacement_pending is False
@@ -1999,7 +2000,7 @@ class TestMenuReload:
 
 
     def test_explicit_cold_recovery_can_replace_an_unknown_session(self, monkeypatch):
-        from civ_mcp.game_state import _PendingAction
+        from civ_api import _PendingAction
         ctx, gs = TestSaveTools().prepare_real_menu_load()
         gs._pending_load = gs._pending_save = gs._pending_end_turn = True
         gs._pending_action = _PendingAction("move", ("unit", 7), "probe")
@@ -2059,7 +2060,7 @@ def test_pending_ordinary_turn_allows_explicit_congress_open_without_another_tur
 @pytest.mark.parametrize("tool,args", [("unit_action", (7, "fortify")), ("save_game", ("preserved_world",))])
 def test_world_mismatch_keeps_mcp_gameplay_and_save_gates_closed(tool, args):
     from test_end_turn import GameStateConn
-    from civ_mcp.game_state import GameState
+    from civ_api import GameState
     conn = GameStateConn()
     gs = GameState(conn)
     ctx = make_ctx(game=gs)

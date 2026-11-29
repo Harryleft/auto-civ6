@@ -1,5 +1,3 @@
-"""Validate detached movement, combat, and end-turn witnesses."""
-
 import re
 from dataclasses import dataclass
 

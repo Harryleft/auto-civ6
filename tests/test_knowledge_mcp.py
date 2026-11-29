@@ -13,7 +13,7 @@ import anyio
 import pytest
 from mcp import ClientSession
 
-from civ_mcp import server
+from civ_api import server
 from test_knowledge_queries import build
 from test_server import FakeConn, FakeGameState, FakeLogger, app_of, make_ctx
 
@@ -226,7 +226,7 @@ def test_broken_knowledge_or_cli_is_explicit_error_and_is_not_repaired(monkeypat
 
 
 def test_cli_timeout_is_bounded_and_reaps_its_child_without_repair_or_retry(monkeypatch, tmp_path):
-    from civ_mcp import knowledge
+    from civ_api import knowledge
 
     spawned = []
     ready_times = []
@@ -371,7 +371,7 @@ def test_mcp_civilization_unique_unit_ability_keeps_inactive_grant_and_condition
 
 @pytest.mark.parametrize('query,limit', [('TECH_', 1), ('writing', 5), ('NO_SUCH_ENTRY', 2)])
 def test_search_brief_preserves_results_and_expands_profile_without_entry_id(monkeypatch, tmp_path, query, limit):
-    from civ_mcp import knowledge
+    from civ_api import knowledge
     from test_knowledge_queries import snapshot
     data = snapshot()
     data['profile'].update(configuration_enabled_mods=[{'id': 'conditional', 'active': None}],
@@ -401,7 +401,7 @@ def test_search_brief_preserves_results_and_expands_profile_without_entry_id(mon
 
 
 def test_search_view_schema_and_named_cli_default_are_distinct(monkeypatch, tmp_path):
-    from civ_mcp.devtools.commands import parse_command
+    from civ_api import parse_command
     root = build(tmp_path)
     monkeypatch.setenv('CIV6_KNOWLEDGE_DIR', str(root))
     default = parse_command('knowledge search writing')

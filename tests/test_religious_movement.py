@@ -2,8 +2,8 @@
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx
 from test_move_target_lua import TargetMovementConn, run, short_confirmation
 

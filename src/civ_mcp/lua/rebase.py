@@ -1,5 +1,3 @@
-"""Native aircraft rebasing; destination capacity belongs to the engine."""
-
 import json
 import math
 
@@ -7,11 +5,7 @@ from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
 
 
 def build_rebase(unit_id: int, x: int, y: int, token: str) -> str:
-    # WorldInput.lua/AirUnitReBase uses REBASE with PARAM_X/Y, not MOVE_TO.
-    # Its operation targets include cities, airfields and carriers; ground-unit
-    # stacking and movement-path checks would incorrectly reject valid bases.
     return _LUA_ACTION_SCOPE + f'''
--- ACTION_REBASE_SUBMIT
 local token={json.dumps(token)}
 local ok,r=pcall(function()
  assert(__civmcpRebase==nil or type(__civmcpRebase)=="table","RECEIPT_STORAGE_UNAVAILABLE")
@@ -68,7 +62,6 @@ print("{SENTINEL}")
 
 def build_rebase_query(unit_id: int, x: int, y: int, token: str) -> str:
     return _LUA_ACTION_SCOPE + f'''
--- ACTION_REBASE_QUERY
 local r=__civmcpRebase
 local ok,moves=pcall(function()
  assert(type(r)=="table" and r.token=={json.dumps(token)} and r.id=={unit_id}
@@ -84,7 +77,6 @@ local ok,moves=pcall(function()
  assert(sameScope(r),"SCOPE_CHANGED")
  return remaining
 end)
--- A late getter can observe a known world change even when another read fails.
 if type(r)=="table" and r.token=={json.dumps(token)} and not sameScope(r) then ok=false end
 if ok then
  r.closed=true

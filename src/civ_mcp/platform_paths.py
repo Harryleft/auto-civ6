@@ -1,12 +1,9 @@
-"""按平台定位存档与 Steam，保留 macOS 原有默认路径。"""
-
 import os
 from pathlib import Path
 import sys
 
 
 def windows_registry_path(hive: str, key: str, value: str) -> str | None:
-    """注册表仅提供路径候选，不存在或不可读时继续使用默认位置。"""
     try:
         import winreg
 

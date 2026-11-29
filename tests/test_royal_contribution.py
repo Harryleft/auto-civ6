@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 from test_unit_readiness import ReadyConn
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 run = asyncio.run
 
@@ -58,7 +58,7 @@ end
 
 @pytest.fixture(autouse=True)
 def quick_confirmation(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, 'ACTION_CONFIRM_TIMEOUT', .008)
     monkeypatch.setattr(module, 'ACTION_CONFIRM_INTERVAL', .001)
 
@@ -89,7 +89,7 @@ def test_removed_builder_confirms_only_with_bound_project_effect(completed):
 
 
 def test_mcp_preserves_full_identity_and_repeat_only_confirms_original():
-    from civ_mcp import server
+    from civ_api import server
     from test_server import make_ctx, app_of
     conn = ContributionConn();ctx = make_ctx();state = GameState(conn);app_of(ctx).game = state
     conn.lua.execute('deferred=true')
@@ -102,7 +102,7 @@ def test_mcp_preserves_full_identity_and_repeat_only_confirms_original():
 
 @pytest.mark.parametrize('action', ['sleep', 'heal', 'automate'])
 def test_mcp_other_units_cannot_cross_unconfirmed_contribution_gate(action):
-    from civ_mcp import server
+    from civ_api import server
     from test_server import make_ctx, app_of
     conn = ContributionConn();ctx = make_ctx();state = GameState(conn);app_of(ctx).game = state
     conn.lua.execute('deferred=true;addUnit(65537,true,0,0)')
@@ -315,8 +315,8 @@ def test_reports_actual_partial_charge_change_without_assuming_six():
 def test_real_memory_mcp_session_repeats_confirmation_without_replaying_command(monkeypatch, tmp_path):
     import anyio
     from mcp import ClientSession
-    from civ_mcp import server
-    from civ_mcp.logger import GameLogger
+    from civ_api import server
+    from civ_api import GameLogger
 
     class MemoryConn(ContributionConn):
         async def disconnect(self):
@@ -359,7 +359,7 @@ end''')
 
 
 def test_mcp_write_without_unit_id_cannot_cross_unconfirmed_contribution():
-    from civ_mcp import server
+    from civ_api import server
     from test_server import make_ctx, app_of
     conn = ContributionConn();ctx = make_ctx();state = GameState(conn);app_of(ctx).game = state
     conn.lua.execute('''deferred=true;tile_purchases=0

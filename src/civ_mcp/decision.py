@@ -1,9 +1,3 @@
-"""On-demand decision facts from existing readers, without policy or a cache.
-
-Compose the InGame getters in one bounded transport request. Each reader keeps
-its parser and visibility rules; isolated functions prevent local collisions.
-Scope witnesses detect a changed world/turn, not an atomic engine transaction.
-"""
 from dataclasses import asdict, is_dataclass
 import time
 
@@ -99,7 +93,6 @@ async def read_context(game, include=(), city_ids=(), view="brief"):
     result = {"schema_version": 1, "status": "blocked", "pending": pending,
               "scope": "owned entities and current public/visible facts; not an atomic snapshot",
               "identity": None, "checks": {}, "sections": {}}
-    # Entity readers must not reconcile an original owner's pending request.
     if any(pending.values()):
         result.update(error="Decision facts were not collected because the Runtime has a pending request. Run pending to see its recovery route.",
                       submitted=False, next_command="pending")

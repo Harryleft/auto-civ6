@@ -1,5 +1,3 @@
-"""Great People domain — Lua builders and parsers."""
-
 from __future__ import annotations
 
 import math
@@ -12,7 +10,6 @@ from civ_mcp.lua.models import GPAdvisorCity, GPAdvisorResult, GreatPersonInfo, 
 
 
 def build_great_people_query(individual_id: int | None = None, class_type: str | None = None) -> str:
-    """Filter the current native timeline before reading per-person details."""
     if individual_id is not None and (type(individual_id) is not int or individual_id < 0):
         raise ValueError('individual_id must be a nonnegative integer')
     if class_type is not None and (not isinstance(class_type, str) or not re.fullmatch(r'GREAT_PERSON_CLASS_[A-Z0-9_]+', class_type)):
@@ -53,8 +50,6 @@ local function incomplete(reason)
  if not reasons[reason]then reasons[reason]=true;print('GP_TIMELINE_ERROR|'..reason)end
 end
 local function getAbility(entry,ind)
-    -- The native popup consumes timeline text including usage and passive
-    -- conditions. Modifier-name substrings cannot prove those mechanics.
     local parts={}
     for _,pair in ipairs({{"action",entry.ActionNameText},{"usage",entry.ActionUsageText},
         {"effect",entry.ActionEffectText},{"passive",entry.PassiveEffectText}}) do
@@ -66,8 +61,6 @@ local function getAbility(entry,ind)
     if #parts==0 then parts[1]="Native timeline description unavailable; expand current rules before judging effects" end
     return table.concat(parts,"; ")
 end
--- A hole, malformed row or missing definition may hide the requested ID.
--- Such a scan cannot establish that a filter has no current match.
 local slots={};local nativeTotal=0
 for key in pairs(timeline)do
  nativeTotal=nativeTotal+1
@@ -84,8 +77,6 @@ for _,key in ipairs(slots)do
  if type(entry)~='table'or not integer(entry.Class)then
   incomplete('ENTRY_IDENTITY_UNKNOWN')
  elseif entry.Individual==nil and entry.Cost==2147483647 then
-  -- The native popup's noneAvailable row closes this class. It is not a
-  -- person or an unknown identity; never synthesize an individual from DB.
   local bound,classInfo=pcall(function()return GameInfo.GreatPersonClasses[entry.Class]end)
   local currentClass=bound and classInfo and classInfo.GreatPersonClassType
   if type(currentClass)~='string'or not currentClass:match('^GREAT_PERSON_CLASS_[A-Z0-9_]+$')then
@@ -125,8 +116,6 @@ for _,key in ipairs(slots)do
         local myPoints=number(function()return Players[me]:GetGreatPeoplePoints():GetPointsTotal(entry.Class)end)
         local threshold=number(function()return entry.Cost end)
         local ability=getAbility(entry,indivInfo)
-        -- Same native enum/getters as GreatPeoplePopup and the action preflight.
-        -- Each currency is independent: one failed API cannot erase the other.
         local goldCost=number(function()return gp:GetPatronizeCost(me,entry.Individual,YieldTypes.GOLD)end)
         local faithCost=number(function()return gp:GetPatronizeCost(me,entry.Individual,YieldTypes.FAITH)end)
         local canRecruit=boolean(function()return gp:CanRecruitPerson(me,entry.Individual)end)
@@ -148,21 +137,18 @@ print('GP_TIMELINE|'..nativeTotal..'|'..matched..'|'..shown..'|'..tostring(scanC
 
 
 def parse_great_people_response(lines: list[str]) -> list[GreatPersonInfo]:
-    """Parse GP| lines from build_great_people_query."""
     results: list[GreatPersonInfo] = []
     for line in lines:
         if line.startswith("GP|"):
             parts = line.split("|")
             if len(parts) >= 7:
-                # New rows carry native class identity and escaped names;
-                # historical rows escaped only the ability field.
                 text = unquote if len(parts) > 10 else lambda value: value
                 ability = unquote(parts[7]) if len(parts) >= 8 else ""
                 gold_cost = faith_cost = can_recruit = None
                 values = {}
                 individual_id = 0
                 if len(parts) >= 10:
-                    cost_str = parts[8]  # "gold:X,faith:Y,recruit:true/false"
+                    cost_str = parts[8]
                     for kv in cost_str.split(","):
                         k, _, v = kv.partition(":")
                         if k in ('recruit', 'can_gold', 'can_faith'):
@@ -197,7 +183,6 @@ def parse_great_people_response(lines: list[str]) -> list[GreatPersonInfo]:
 
 
 def parse_great_people_report(lines: list[str]) -> GreatPeopleReport:
-    """Keep legacy rows readable, but only a complete new scan proves absence."""
     people=[]
     errors=[unquote(row.partition('|')[2]) for row in lines if row.startswith('GP_TIMELINE_ERROR|')]
     markers=[row.split('|') for row in lines if row.startswith('GP_TIMELINE|')]
@@ -261,11 +246,6 @@ def parse_great_people_report(lines: list[str]) -> GreatPeopleReport:
 
 
 def build_gp_advisor_query(unit_index: int) -> str:
-    """InGame context: list candidate cities for a Great Person activation.
-
-    Reports each city that has the matching district, with activation
-    eligibility, distance from GP, city yield, and great work slot info.
-    """
     sentinel = SENTINEL
     return f"""
 {_lua_get_unit(unit_index)}
@@ -371,7 +351,6 @@ print("{sentinel}")
 
 
 def parse_gp_advisor_response(lines: list[str]) -> GPAdvisorResult | None:
-    """Parse GP_INFO and GP_CITY lines from build_gp_advisor_query."""
     gp_name = ""
     gp_class = ""
     target_district = ""

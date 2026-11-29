@@ -1,4 +1,3 @@
-"""Native tile purchase receipt: exact city, target plot, and gold consumption."""
 import json
 import math
 import re
@@ -38,7 +37,6 @@ local ok,r,targetCity=pcall(function()
  local eligible=false
  for _,index in pairs(indices) do if index==plot:GetIndex() then eligible=true end end
  assert(eligible,"PLOT_NOT_PURCHASABLE")
- -- Native PlotInfo.OnClickPurchasePlot uses this exact command and parameter set.
  local params={{[CityCommandTypes.PARAM_PLOT_PURCHASE]=1,[CityCommandTypes.PARAM_X]={x},[CityCommandTypes.PARAM_Y]={y}}}
  assert(CityManager.CanStartCommand(city,CityCommandTypes.PURCHASE,params)==true,"CANNOT_PURCHASE")
  local cost,balance,allowed=tilePurchaseQuote(city,owner,plot)
@@ -98,7 +96,6 @@ print("{SENTINEL}")
 '''
 
 
-# Lua emits finite decimal numbers with %.17g (including scientific notation).
 _NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
 
 

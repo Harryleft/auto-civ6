@@ -1,12 +1,10 @@
 """Domain readers own completeness; callers need not interpret wire markers."""
 import pytest
 
-from civ_mcp.lua.notifications import observe_end_turn_blocking, observe_notifications_response
-from civ_mcp.lua.overview import observe_gameover_response, parse_gameover_response
-from civ_mcp.lua.units import (
-    observe_threat_scan_response, observe_units_response, parse_units_response,
-)
-from civ_mcp.lua.victory import observe_victory_progress_response
+from civ_api import observe_end_turn_blocking, observe_notifications_response
+from civ_api import observe_gameover_response, parse_gameover_response
+from civ_api import observe_threat_scan_response, observe_units_response, parse_units_response
+from civ_api import observe_victory_progress_response
 
 
 UNIT = "65536|0|Warrior|UNIT_WARRIOR|1,2|2/2|100/100"
@@ -135,7 +133,7 @@ def test_victory_completion_marker_cannot_hide_malformed_facts(bad):
 def test_complete_native_lua_victory_rows_keep_optional_unknown_facts():
     import asyncio
     from test_victory_lua_execution import VictoryConn
-    from civ_mcp.lua.victory import build_victory_progress_query
+    from civ_api import build_victory_progress_query
 
     conn = VictoryConn()
     conn.lua.execute('Players[0]:GetStats().GetScienceVictoryPoints=function()return nil end')
@@ -149,8 +147,8 @@ def test_complete_native_lua_victory_rows_keep_optional_unknown_facts():
 def test_complete_native_notification_rows_keep_summary_and_negative_location():
     import asyncio
     from test_notification_details import NotificationConn
-    from civ_mcp.lua.notifications import build_notifications_query
-    from civ_mcp.lua import SENTINEL
+    from civ_api import build_notifications_query
+    from civ_api import SENTINEL
 
     rows = asyncio.run(NotificationConn().execute_write(build_notifications_query()))
     notification, = observe_notifications_response([row for row in rows if row != SENTINEL]).require_complete()
@@ -168,8 +166,8 @@ def test_complete_native_notification_rows_keep_summary_and_negative_location():
 def test_native_notification_entry_failure_cannot_certify_an_empty_list(failure):
     import asyncio
     from test_notification_details import NotificationConn
-    from civ_mcp.lua.notifications import build_notifications_query
-    from civ_mcp.lua import SENTINEL
+    from civ_api import build_notifications_query
+    from civ_api import SENTINEL
 
     conn = NotificationConn()
     conn.lua.execute(failure)
@@ -182,8 +180,8 @@ def test_native_notification_entry_failure_cannot_certify_an_empty_list(failure)
 def test_dismissed_native_notification_is_still_a_known_empty_list():
     import asyncio
     from test_notification_details import NotificationConn
-    from civ_mcp.lua.notifications import build_notifications_query
-    from civ_mcp.lua import SENTINEL
+    from civ_api import build_notifications_query
+    from civ_api import SENTINEL
 
     conn = NotificationConn()
     conn.lua.execute('entry.IsDismissed=function() return true end')
@@ -194,8 +192,8 @@ def test_dismissed_native_notification_is_still_a_known_empty_list():
 def test_native_notification_failure_keeps_valid_neighbours_and_legacy_value():
     import asyncio
     from test_notification_details import NotificationConn
-    from civ_mcp.lua.notifications import build_notifications_query, parse_notifications_response
-    from civ_mcp.lua import SENTINEL
+    from civ_api import build_notifications_query, parse_notifications_response
+    from civ_api import SENTINEL
 
     conn = NotificationConn()
     conn.lua.execute('''

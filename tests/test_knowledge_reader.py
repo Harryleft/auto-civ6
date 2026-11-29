@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from civ_mcp import knowledge, research_catalog
+from civ_api import knowledge, research_catalog
 from test_knowledge_queries import build, cli
 
 
@@ -29,13 +29,14 @@ def test_installed_runtime_uses_bundled_reader_with_external_data(monkeypatch, t
 
 
 @pytest.mark.parametrize('corruption', ['manifest_schema', 'snapshot_schema', 'profile', 'duplicate_id', 'rule_schema',
+                                        'manifest_boolean_version', 'snapshot_float_version', 'rule_boolean_version',
                                         'count_mismatch', 'removed_topic', 'removed_rule_and_topic'])
 def test_all_readers_reject_the_same_invalid_source(monkeypatch, tmp_path, corruption):
     root = build(tmp_path)
     path = root / 'manifest.json'
     manifest = json.loads(path.read_text())
-    if corruption == 'manifest_schema':
-        manifest['schema_version'] = 999
+    if corruption in {'manifest_schema', 'manifest_boolean_version'}:
+        manifest['schema_version'] = 999 if corruption == 'manifest_schema' else True
     elif corruption == 'profile':
         manifest['profile']['game_version'] = 'different'
     elif corruption == 'count_mismatch':
@@ -45,15 +46,16 @@ def test_all_readers_reject_the_same_invalid_source(monkeypatch, tmp_path, corru
         if corruption == 'removed_rule_and_topic':
             manifest['files'].pop('rules/congress.json')
     else:
-        relative = 'sources/snapshot.json' if corruption == 'snapshot_schema' else 'rules/technologies.json'
+        snapshot = corruption in {'snapshot_schema', 'snapshot_float_version'}
+        relative = 'sources/snapshot.json' if snapshot else 'rules/technologies.json'
         content = json.loads((root / relative).read_text())
         if corruption == 'duplicate_id':
             content['cards'].append(content['cards'][0])
         else:
-            content['schema_version'] = 999
+            content['schema_version'] = {'snapshot_float_version': 1.0, 'rule_boolean_version': True}.get(corruption, 999)
         raw = json.dumps(content).encode()
         (root / relative).write_bytes(raw)
-        if corruption == 'snapshot_schema':
+        if snapshot:
             manifest['snapshot_sha256'] = hashlib.sha256(raw).hexdigest()
         else:
             manifest['files'][relative] = hashlib.sha256(raw).hexdigest()

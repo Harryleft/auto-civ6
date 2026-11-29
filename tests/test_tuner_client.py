@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from civ_mcp import tuner_client
+from civ_api import tuner_client
 from fake_tuner import FakeWriter, frame, make_reader, run
 
 # ---------------------------------------------------------------------------

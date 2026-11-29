@@ -5,7 +5,7 @@ import asyncio
 from lupa.lua51 import LuaRuntime
 import pytest
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 
 class DistrictAdvisorConn:
@@ -182,7 +182,7 @@ def test_city_and_build_eligibility_remain_required(setup, expected):
 
 
 def test_native_fraction_negative_food_and_unknown_are_preserved_in_display():
-    from civ_mcp.narrate import narrate_district_advisor
+    from civ_api import narrate_district_advisor
     conn = DistrictAdvisorConn()
     conn.lua.execute("targets={[1933683541]={1701}};plots[1701].GetAdjacencyYield=function(_,owner,cid,district,yield) if yield==0 then return -0.5 elseif yield==3 then return 4.5 elseif yield==2 then return nil else return 0 end end")
     placements = conn.advice('DISTRICT_CAMPUS')

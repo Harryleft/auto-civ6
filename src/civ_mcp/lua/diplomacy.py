@@ -1,5 +1,3 @@
-"""Diplomacy domain — Lua builders and parsers."""
-
 from __future__ import annotations
 
 import re
@@ -35,8 +33,6 @@ local function nativeAllianceEligibility(diplo,target,key)
             or not binding or binding.DiplomaticActionType~=actionType or binding.AllianceType~=key then
             return nil,"ALLIANCE_ACTION_UNAVAILABLE"
         end
-        -- Mirror DiplomacyStatementSupport. The engine owns civic and other
-        -- current rules; a different alliance action cannot authorize this one.
         local eligible=diplo:IsDiplomaticActionValid(actionType,target,true)
         if type(eligible)~="boolean" then return nil,"ALLIANCE_ELIGIBILITY_UNKNOWN" end
         return eligible,eligible and "" or "ALLIANCE_NOT_ELIGIBLE"
@@ -61,7 +57,6 @@ end
 
 
 def build_diplomacy_query() -> str:
-    """Rich diplomacy query — runs in InGame context for GetDiplomaticAI access."""
     return _native_relationship_lua() + _LUA_ALLIANCE_ELIGIBILITY + """
 local me = Game.GetLocalPlayer()
 local pDiplo = Players[me]:GetDiplomacy()
@@ -76,7 +71,6 @@ for i = 0, 62 do
         local met = pDiplo:HasMet(i) and "1" or "0"
         local war = pDiplo:IsAtWarWith(i) and "1" or "0"
         if pDiplo:HasMet(i) then
-            -- Native types are public only after meeting this player.
             local civilizationType, leaderType = "", ""
             pcall(function()
                 local value = cfg:GetCivilizationTypeName()
@@ -157,7 +151,6 @@ for i = 0, 62 do
                 if canWar then table.insert(avail, "DECLARE_WAR") end
             end
             if #avail > 0 then print("ACTIONS|" .. i .. "|" .. table.concat(avail, ",")) end
-            -- Agendas (visibility-gated: historical always, random only at SECRET+)
             local okAg, agendas = pcall(function() return Players[i]:GetAgendaTypes() end)
             if okAg and agendas then
                 local histSet = {}
@@ -189,7 +182,6 @@ for i = 0, 62 do
         end
     end
 end
--- Scan for third-party defensive pacts
 for i = 0, 62 do
     if i ~= me and Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() and pDiplo:HasMet(i) then
         for j = i+1, 62 do
@@ -204,9 +196,6 @@ print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
 
-# Working deals outlive their statement. Native ActionView shows DealView for both
-# MAKE_DEAL and MAKE_DEMAND; no cross-context active-statement getter is available.
-# 仅将界面关联到已核验的当前玩家，不使用交易缓存推断会话。
 _LUA_DIPLOMACY_CONTEXT = """
 local me = Game.GetLocalPlayer()
 local function readDiplomacyContext()
@@ -246,7 +235,6 @@ local function readDiplomacyContext()
         else invalidPair = true end
     end
     if #candidates ~= 1 then
-        -- 只有领袖界面自身的原生读取器能区分正在显示和排队的会话。
         local ok, selected = pcall(function()
             if ContextPtr:GetID() ~= "DiplomacyActionView" then return nil end
             return GetSelectedPlayerID()
@@ -282,8 +270,6 @@ local function readDiplomacyContext()
         c.reason="VIEW_UNAVAILABLE"; return c
     end
     if dealVisible then
-        -- Both roots visible is normal. Only an effectively visible conversation
-        -- conflicts with the deal; a child's own flag under a hidden root does not.
         if actionVisible and conversationVisible then c.reason="CONFLICTING_VIEWS"; return c end
         if not session.incoming then c.reason="OUTGOING_SESSION"; return c end
         local ok, deal = pcall(function()
@@ -307,7 +293,6 @@ local context = readDiplomacyContext()
 
 
 def build_diplomacy_session_query() -> str:
-    """Read current diplomacy context, without treating working caches as offers."""
     return _LUA_DIPLOMACY_CONTEXT + r"""
 local function text(path)
     local ok, value = pcall(function()
@@ -331,7 +316,6 @@ local function agreementName(item,subType,valueType)
         local readable,label=pcall(function() return Locale.Lookup(key) end)
         if readable and type(label)=="string" and label~="" then return label end
     end
-    -- Match the installed native deal view; do not infer terms from duration.
     local label=localized(function() return item:GetSubTypeNameID() end)
         or localized(function() return GameInfo.DiplomaticActions[subType].Name end)
     return label or ("Unknown Agreement (subtype:" .. tostring(subType) .. ", value:" .. tostring(valueType) .. ")")
@@ -395,7 +379,6 @@ print("{SENTINEL}")
 
 
 def build_diplomacy_choices_query(other_player_id: int) -> str:
-    """Get available dialogue choices for an open session with a specific player."""
     return f"""
 local me = Game.GetLocalPlayer()
 local sid = DiplomacyManager.FindOpenSessionID(me, {other_player_id})
@@ -415,15 +398,6 @@ print("{SENTINEL}")
 
 
 def build_diplomacy_respond(other_player_id: int, response: str) -> str:
-    """Respond to a diplomacy session.
-
-    response is 'POSITIVE', 'NEGATIVE', or 'EXIT'.
-    EXIT closes the session directly (last-resort for orphaned sessions).
-    POSITIVE/NEGATIVE sends AddResponse only — does NOT call CloseSession.
-    The C++ engine handles session lifecycle through its own callbacks.
-    Caller must check session state in a SEPARATE call to allow the engine
-    time to process the response (same-frame checks see stale state).
-    """
     return f"""
 local me = Game.GetLocalPlayer()
 local sid = DiplomacyManager.FindOpenSessionID(me, {other_player_id})
@@ -442,12 +416,6 @@ print("{SENTINEL}")
 
 
 def build_check_diplomacy_session_state(other_player_id: int) -> str:
-    """Check if a diplomacy session is still open after AddResponse.
-
-    Must be called in a SEPARATE TCP round-trip from AddResponse to give
-    the C++ engine time to process the response and transition/close
-    the session naturally.  Returns SESSION_OPEN or SESSION_CLOSED.
-    """
     return f"""
 local me = Game.GetLocalPlayer()
 local sid = DiplomacyManager.FindOpenSessionID(me, {other_player_id})
@@ -462,32 +430,12 @@ print("{SENTINEL}")
 """
 
 
-# Submission bodies below run only inside relationships.build_request, whose
-# receipt-local _rel_step and _rel_session bind all native mutations.
 def _build_send_diplo_action(other_player_id: int, action_name: str) -> str:
-    """Send a native action; access/friendship need later native witnesses.
-
-    action_name is e.g. DIPLOMATIC_DELEGATION, DECLARE_FRIENDSHIP, DENOUNCE,
-    RESIDENT_EMBASSY, DECLARE_SURPRISE_WAR, DECLARE_FORMAL_WAR, etc.
-
-    Open Borders is NOT supported here — it's a trade deal, not a diplomatic
-    action. Use propose_trade with AGREEMENT/OPEN_BORDERS items instead.
-
-    Key discovery: RequestSession uses DIFFERENT action strings from DIPLOACTION_ names:
-    - DECLARE_FRIENDSHIP -> session string "DECLARE_FRIEND" (not "DECLARE_FRIENDSHIP")
-    - Others use same name as action_name
-
-    Flow: RequestSession -> 2x AddResponse(POSITIVE) -> CloseSession
-    No AddStatement needed (that crashes on mismatched session types).
-    """
-    # Map action_name to the correct RequestSession string
-    # Game source: DiplomacyActionView.lua line 472 uses "DECLARE_FRIEND"
     session_string_map = {
         "DECLARE_FRIENDSHIP": "DECLARE_FRIEND",
         "DIPLOMATIC_DELEGATION": "DIPLOMATIC_DELEGATION",
         "RESIDENT_EMBASSY": "RESIDENT_EMBASSY",
         "DENOUNCE": "DENOUNCE",
-        # War declarations — session strings match action names
         "DECLARE_SURPRISE_WAR": "DECLARE_SURPRISE_WAR",
         "DECLARE_FORMAL_WAR": "DECLARE_FORMAL_WAR",
         "DECLARE_HOLY_WAR": "DECLARE_HOLY_WAR",
@@ -523,7 +471,6 @@ if accessOk and accessPresent == true then
 end
 """
 
-    # War declarations use CanDeclareWarOn; other actions use IsDiplomaticActionValid
     if is_war:
         validation_block = f"""
 local me = Game.GetLocalPlayer()
@@ -575,19 +522,15 @@ if not valid then
     {_bail_lua('"ERR:INVALID|" .. reasons')}
 end"""
 
-    # Leave war views to explicit, session-scoped DiplomacyViewCleanup.
     close_session_lua = "" if is_war else '    _rel_step("close", function() return DiplomacyManager.CloseSession(sid) end)'
-    cleanup_lua = ""  # Explicit view cleanup owns later UI dismissal.
+    cleanup_lua = ""
 
     return f"""
 {validation_block}
--- 开放会话可能是本回合刚触发的初次会面，不能当作残留直接取消。
--- 由模型通过现有回应／关闭入口处理，再发起新的关系意图。
 local existingSid = DiplomacyManager.FindOpenSessionID(me, target)
 if existingSid and existingSid >= 0 then
     {_bail("ERR:DIPLOMACY_SESSION_OPEN|Existing target session preserved; inspect diplomacy pending, then explicitly use diplomacy respond or diplomacy close before starting a new action")}
 end
--- Open session with the correct action string
 _rel_step("request", function() return DiplomacyManager.RequestSession(me, target, "{session_str}") end)
 local sid = DiplomacyManager.FindOpenSessionID(me, target)
 if sid and sid >= 0 then
@@ -597,12 +540,6 @@ if sid and sid >= 0 then
 {close_session_lua}
 end
 {cleanup_lua}
--- Report result.
--- NOTE: All post-state queries (HasDelegationAt, HasEmbassyAt, IsDiplomaticActionValid,
--- GetGoldBalance, GetVisibilityOn) are STALE same-frame after CloseSession. The C++ engine
--- commits state changes on the next frame. So we cannot reliably detect acceptance by
--- comparing pre/post state. Access and friendship report submission here;
--- GameState confirms native directional/bilateral state in later read-only calls.
 local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
 if action:find("_WAR") then
     local atWar = pDiplo:IsAtWarWith(target)
@@ -627,7 +564,6 @@ print("{SENTINEL}")
 
 
 def _native_relationship_lua() -> str:
-    """Official index -> StateType/hash interpretation; no guessed state ordinals."""
     return """
 local function integer(value)
     return type(value) == "number" and value == value and math.abs(value) < math.huge and value == math.floor(value)
@@ -652,7 +588,6 @@ end
 
 
 def build_check_diplomatic_access(other_player_id: int, owner_id: int, action: str, seed: int, civilization: str) -> str:
-    """Read only the local player's outgoing access to the requested target."""
     import json
 
     method = "HasDelegationAt" if action == "DIPLOMATIC_DELEGATION" else "HasEmbassyAt"
@@ -676,7 +611,6 @@ print("{SENTINEL}")
 
 
 def build_check_friendship_state(other_player_id: int, owner_id: int) -> str:
-    """Read reciprocal native indices through official StateType/hash mappings."""
     return _native_relationship_lua() + f"""
 local me = Game.GetLocalPlayer()
 local target = {other_player_id}
@@ -695,7 +629,6 @@ print("{SENTINEL}")
 
 
 def build_check_alliance_state(other_player_id: int, owner_id: int, alliance_type: str) -> str:
-    """Require bilateral ALLIED and the exact native requested alliance type."""
     import json
 
     alliance_key = json.dumps(f"ALLIANCE_{alliance_type.upper()}", ensure_ascii=False)
@@ -722,7 +655,6 @@ print("{SENTINEL}")
 
 
 def build_deal_options_query(other_player_id: int) -> str:
-    """Show what both sides can trade — resources, gold, favor, agreements (InGame)."""
     return _native_relationship_lua() + _LUA_ALLIANCE_ELIGIBILITY + f"""
 local me = Game.GetLocalPlayer()
 local target = {other_player_id}
@@ -784,7 +716,6 @@ print("{SENTINEL}")
 
 
 def parse_deal_options_response(lines: list[str]) -> DealOptions:
-    """Parse the deal options query response."""
     opts = DealOptions(other_player_id=0, other_civ_name="")
     for line in lines:
         if line.startswith("CIV|"):
@@ -848,16 +779,10 @@ def parse_deal_options_response(lines: list[str]) -> DealOptions:
 
 
 def build_pending_deals_query() -> str:
-    """Use the same current-context facts as the diplomacy encounter query."""
     return build_diplomacy_session_query()
 
 
 def _lua_deal_item(from_var: str, item: dict) -> str:
-    """Generate Lua snippet to add one item to the working deal.
-
-    from_var: Lua variable name for the player ID (e.g. "me" or "target").
-    item: dict with keys type, amount, and optionally name, duration.
-    """
     t = item["type"].upper()
     amount = item.get("amount", 0)
     duration = item.get("duration", 0)
@@ -883,7 +808,7 @@ def _lua_deal_item(from_var: str, item: dict) -> str:
             f"if fi then fi:SetAmount({amount}) end end"
         )
     elif t == "AGREEMENT":
-        subtype = item["subtype"]  # "OPEN_BORDERS", "ALLIANCE"
+        subtype = item["subtype"]
         if subtype in {"JOINT_WAR", "THIRD_PARTY_WAR"}:
             return 'error("WAR_AGREEMENT_REQUIRES_EXPLICIT_TARGET_AND_NATIVE_OPTION")'
         return (
@@ -901,7 +826,6 @@ def _lua_deal_item(from_var: str, item: dict) -> str:
 
 
 def parse_test_trade_response(lines: list[str]) -> TestTradeResult:
-    """Parse the test trade response."""
     result = TestTradeResult(
         other_player_id=0,
         other_civ_name="",
@@ -941,10 +865,6 @@ def parse_test_trade_response(lines: list[str]) -> TestTradeResult:
 
 
 def _build_form_alliance(other_player_id: int, alliance_type: str) -> str:
-    """Form an alliance with another civilization (InGame context).
-
-    alliance_type: MILITARY, RESEARCH, CULTURAL, ECONOMIC, RELIGIOUS
-    """
     import json
 
     alliance_key = json.dumps(f"ALLIANCE_{alliance_type.upper()}", ensure_ascii=False)
@@ -997,7 +917,6 @@ if sid and sid >= 0 then
     end
     _rel_step("close", function() return DiplomacyManager.CloseSession(sid) end)
 end
--- A working deal and same-frame relation are not an acceptance witness.
 print("OK:PROPOSED|" .. name)
 print("ALLIANCE_SCOPE|" .. me .. "|" .. target .. "|" .. allianceKey)
 print("{SENTINEL}")
@@ -1005,12 +924,6 @@ print("{SENTINEL}")
 
 
 def _build_propose_peace(other_player_id: int) -> str:
-    """Propose white peace to a civilization we're at war with (InGame context).
-
-    Session type is "MAKE_PEACE" (not "PROPOSE_PEACE_DEAL" which silently fails).
-    The relationship receipt owns every phase and captures the original session.
-    Later view dismissal belongs to the explicit diplomacy cleanup lifecycle.
-    """
     return f"""
 local me = Game.GetLocalPlayer()
 local target = {other_player_id}
@@ -1048,7 +961,7 @@ def parse_diplomacy_response(lines: list[str]) -> list[CivInfo]:
             if len(parts) < 13:
                 continue
             pid = int(parts[1])
-            total_score = 0  # will sum modifiers below
+            total_score = 0
             civs[pid] = CivInfo(
                 player_id=pid,
                 civ_name=parts[2],
@@ -1145,13 +1058,10 @@ def parse_diplomacy_response(lines: list[str]) -> list[CivInfo]:
         elif line.startswith("PACT|"):
             parts = line.split("|")
             if len(parts) == 3:
-                # PACT|pid|DEFENSIVE — pact between us and pid
                 pid = int(parts[1])
                 if pid in civs:
-                    # Mark that this civ has a defensive pact (with us)
-                    pass  # We don't track pacts with us specially
+                    pass
             elif len(parts) == 4:
-                # PACT|pid1|pid2|DEFENSIVE — third-party pact
                 pid1, pid2 = int(parts[1]), int(parts[2])
                 if pid1 in civs:
                     civs[pid1].defensive_pacts.append(pid2)
@@ -1164,7 +1074,6 @@ def parse_diplomacy_response(lines: list[str]) -> list[CivInfo]:
 
 
 def parse_diplomacy_sessions(lines: list[str]) -> DiplomacyContext:
-    """Keep context certainty separate from the presence of session/deal rows."""
     result = DiplomacyContext(reason="INCOMPLETE_RESPONSE")
     statuses = [line.split("|", 2) for line in lines if line.startswith("CONTEXT|")]
     if "CONTEXT_COMPLETE" not in lines or len(statuses) != 1:

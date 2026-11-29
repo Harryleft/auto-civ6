@@ -344,7 +344,7 @@ def test_unknown_diplomacy_child_preserves_parent_and_never_allows_a_new_choice(
 
 
 def test_votes_native_handoff_retires_only_exact_congress_owner(agent, monkeypatch):
-    from civ_mcp.game_state import GameState
+    from civ_api import GameState
     from test_congress_hotseat import hotseat_connection
     conn=hotseat_connection()
     async def disconnect():
@@ -388,8 +388,8 @@ def test_native_terminal_refuses_new_mutation_and_preserves_unknown_intent(agent
 
 
 def test_hotseat_refuses_invalid_ballot_before_native_or_shared_request(agent, monkeypatch):
-    from civ_mcp import server
-    from civ_mcp.runtime_journal import RuntimeJournal
+    from civ_api import server
+    from civ_api import RuntimeJournal
     from test_server import make_ctx
 
     ctx = make_ctx(journal=RuntimeJournal(agent.run / "runtime"))
@@ -403,9 +403,9 @@ def test_hotseat_refuses_invalid_ballot_before_native_or_shared_request(agent, m
 
 @pytest.mark.parametrize("tool", ["begin_hotseat_turn", "end_hotseat_turn"])
 def test_real_journal_allows_only_original_handoff_observation(agent, tmp_path, monkeypatch, tool):
-    from civ_mcp import server
-    from civ_mcp.game_state import GameState
-    from civ_mcp.runtime_journal import RuntimeJournal
+    from civ_api import server
+    from civ_api import GameState
+    from civ_api import RuntimeJournal
     from test_server import make_ctx
 
     class LostHandoff(Connection):

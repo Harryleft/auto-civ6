@@ -1,4 +1,3 @@
-"""A city decision owns one native pending city, never the next queue item."""
 import json
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
 
@@ -83,8 +82,6 @@ if r.action=="raze" then
  end
 end
 if r.expectedOwner~=nil then
- -- Shipped TutorialLoader_Expansion1 uses these as the new city owner and ID.
- -- Bind them to the original command; confirm the corresponding city at its plot.
  r.handlers.CityTransfered=function(owner,id)
   if __civmcpCityDecision==r and r.entered==true and owner==r.expectedOwner and sameScope(r) then
    if type(id)=="number" then r.transferredIds[id]=true end

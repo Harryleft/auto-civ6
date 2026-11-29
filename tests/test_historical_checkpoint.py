@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from civ_mcp import checkpoints, game_launcher
+from civ_api import checkpoints, game_launcher
 from test_server import TestSaveTools as SaveToolFixture
 from test_server import isolated_server  # Reuse its temporary save/registry paths.
 
@@ -40,6 +40,22 @@ def test_explicit_historical_source_never_becomes_ordinary_old_run_recovery(tmp_
     checkpoints.mark_complete('new')
     assert checkpoints.record_checkpoint('new',('sumeria',-1896272000),151) is None
     assert checkpoints.expected_checkpoint('new')==('sumeria',-1896272000,151)
+
+
+def test_qin_challenge_resave_has_one_historical_origin(tmp_path, monkeypatch):
+    monkeypatch.setattr(checkpoints, "CHECKPOINT_DIR", tmp_path / "records")
+    monkeypatch.setattr(game_launcher, "SINGLE_SAVE_DIR", str(tmp_path))
+    assert checkpoints.begin_baseline_run("ai_challenge_01_qin_mountains_deity_t1") is None
+    (tmp_path / "later.Civ6Save").write_bytes(b"turn two")
+    checkpoints.mark_complete("later")
+    identity = ("china", 209738326)
+    assert checkpoints.record_checkpoint("later", identity, 2) is None
+    saved = checkpoints.verified_checkpoint("later")
+    origin = checkpoints.archived_checkpoint("later", saved.run_id, saved.sha256)
+    assert origin["baseline_sha256"] == checkpoints._BASELINES["qin_mountains_deity_source"][0]
+    # An unrelated map can use the very same seeds, as the coastal rebuild did.
+    monkeypatch.setitem(checkpoints._BASELINES, "other_opening", ("0" * 64, (*identity, 1)))
+    assert checkpoints.archived_checkpoint("later", saved.run_id, saved.sha256) is None
 
 
 def test_historical_run_rejects_registration_if_source_binding_changes(tmp_path, monkeypatch):

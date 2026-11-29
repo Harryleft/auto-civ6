@@ -2,7 +2,7 @@
 import asyncio
 import pytest
 from test_unit_readiness import ReadyConn
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 
 class CancelConn(ReadyConn):
@@ -129,7 +129,7 @@ def test_lost_cancel_reply_repeats_only_confirmation_and_never_command(error):
     'UnitManager.GetQueuedDestination=function() return false end',
 ])
 def test_unconfirmed_cancel_keeps_scope_position_and_unit_gates(tamper,monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module,'ACTION_CONFIRM_TIMEOUT',.005)
     conn=CancelConn();conn.lua.execute('cancel_deferred=true');state=GameState(conn)
     assert 'OUTCOME_UNKNOWN' in asyncio.run(state.cancel_unit_move(196608))

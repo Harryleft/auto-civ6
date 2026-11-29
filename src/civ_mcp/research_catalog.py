@@ -1,4 +1,3 @@
-"""Search verified cached research rules and their unlock/effect associations."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -88,7 +87,6 @@ def search(snapshot, cards, query="", filters=None, match="any", limit=20, offse
             if (facts.get("Housing") or 0) > 0: evidence["housing"].append(reference)
             for tag, source, index in [*yield_links[entity], *effects(entity)]:
                 evidence[tag].append({"table": source, "row": index, "via": entity})
-        # Improvements can gain yields from later research without being newly unlocked.
         for index, row in enumerate(tables.get("Improvement_YieldChanges", [])):
             if card["id"] in (row.get("PrereqTech"), row.get("PrereqCivic")) and row.get("YieldType") in YIELDS and (row.get("YieldChange") or 0) > 0:
                 evidence[YIELDS[row["YieldType"]]].append({"table": "Improvement_YieldChanges", "row": index})

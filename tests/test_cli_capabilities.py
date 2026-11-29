@@ -5,8 +5,8 @@ import asyncio
 import pytest
 from jsonschema import validate
 
-from civ_mcp.devtools.commands import parse_command
-from civ_mcp import server, knowledge
+from civ_api import parse_command
+from civ_api import server, knowledge
 
 
 @pytest.mark.parametrize("line,tool,parameters", [
@@ -65,7 +65,7 @@ def test_unknown_filter_rejected_without_loading_game():
 
 @pytest.mark.parametrize('status,code', [('error','TOOL_REPORTED_ERROR'),('unknown','QUERY_UNCONFIRMED')])
 def test_structured_query_errors_remain_errors_in_cli(status,code):
-    from civ_mcp.devtools.debug import tool_error
+    from civ_api import tool_error
     from mcp.types import CallToolResult, TextContent
     result = CallToolResult(content=[TextContent(type='text',text=json.dumps({'status':status,'error':'unavailable','data':None}))])
     error = tool_error('get_public_report',result)
@@ -73,7 +73,7 @@ def test_structured_query_errors_remain_errors_in_cli(status,code):
 
 
 def test_ready_empty_report_is_not_an_error():
-    from civ_mcp.devtools.debug import tool_error
+    from civ_api import tool_error
     from mcp.types import CallToolResult, TextContent
     result = CallToolResult(content=[TextContent(type='text',text='{"status":"ready","data":{"events":[]}}')])
     assert tool_error('get_public_report',result) is None
@@ -102,7 +102,7 @@ def test_research_search_through_mcp_remains_offline_during_pending(monkeypatch,
 
 def test_research_rejects_tampered_cached_rules(tmp_path):
     from test_knowledge_queries import build
-    from civ_mcp import research_catalog
+    from civ_api import research_catalog
     root = build(tmp_path)
     rules = root / 'rules/technologies.json'
     rules.write_bytes(rules.read_bytes() + b' ')
@@ -111,7 +111,7 @@ def test_research_rejects_tampered_cached_rules(tmp_path):
 
 
 def test_research_cost_modifier_does_not_count_as_positive_yield():
-    from civ_mcp.research_catalog import search
+    from civ_api import search
     snapshot = {'tables': {
         'ModifierArguments': [{'ModifierId': 'cost', 'Name': 'YieldType', 'Value': 'YIELD_FAITH'},
                               {'ModifierId': 'cost', 'Name': 'Amount', 'Value': 25}],

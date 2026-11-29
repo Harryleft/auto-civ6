@@ -9,10 +9,10 @@ import sys
 import pytest
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp import cli, lua as lq, tuner_client
-from civ_mcp.connection import GameConnection
-from civ_mcp.game_state import GameState
-from civ_mcp.lua.notifications import observe_end_turn_blocking
+from civ_api import cli, lua as lq, tuner_client
+from civ_api import GameConnection
+from civ_api import GameState
+from civ_api import observe_end_turn_blocking
 from test_action_confirmation import Engine, no_dismiss
 from test_end_turn import FakeGameState, clock
 from test_notification_details import NotificationConn

@@ -1,8 +1,3 @@
-"""Native escort and military formations, with exact participants and receipts.
-
-UnitPanel supplies ENTER_FORMATION candidates; WorldInput supplies FORM_CORPS /
-FORM_ARMY targets. Never set formation levels or remove the consumed unit here.
-"""
 from __future__ import annotations
 
 import json
@@ -21,7 +16,6 @@ local function ownUnit(owner,id)
 end
 local function index(v)assert(scopeIndex(v),"NATIVE_VALUE_UNKNOWN:"..tostring(v));return v end
 local function military(v)
- -- Civilians may report native -1 (no military formation); soldiers use 0+.
  assert(scopeInteger(v) and v>=-1,"MILITARY_FORMATION_UNKNOWN:"..tostring(v));return v
 end
 local function facts(u)
@@ -46,8 +40,6 @@ local function candidates(u,command,link)
  return true,units
 end
 local function ownedTarget(target,owner,link)
- -- WorldInput resolves military targets through the selected player's units;
- -- unlike escort candidates, those component IDs need not carry .player.
  return target.player==owner or (not link and target.player==nil)
 end
 local function retire(r)
@@ -212,8 +204,6 @@ local armed,reason=pcall(function()
  end
 end)
 if not armed then retire(r);print("ERR:UNIT_FORMATION_REFUSED|"..tostring(reason));print("{SENTINEL}");return end
--- Getters and listener installation may dispatch events. Revalidate exact inputs
--- immediately before native entry; a refusal here still proves zero submissions.
 local valid,actorOrError=pcall(function()
  local actor=ownUnit(r.owner,r.actor.id)
  local f=facts(actor)
@@ -250,8 +240,6 @@ local ok,survivor=pcall(function()
  local actor=current(r.actor.id)
  if r.action=="link"then
   local other=current(r.target.id);assert(actor and other and r.linked)
-  -- UnitPanel defines linked as count>1. Preserve either native standalone
-  -- representation (0 or 1), while requiring the exact combined group size.
   local expected=math.max(1,r.actor.count)+math.max(1,r.target.count)
   assert(actor:GetFormationUnitCount()==expected and other:GetFormationUnitCount()==expected)
   assert(actor:GetX()==other:GetX() and actor:GetY()==other:GetY())

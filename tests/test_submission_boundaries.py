@@ -8,13 +8,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from civ_mcp import checkpoints, game_launcher, game_lifecycle, game_state, server
-from civ_mcp.actions import _ActionScope
-from civ_mcp.connection import GameConnection
-from civ_mcp.game_state import GameState, _AUDITED_GAME_METHODS, _guard_pending_mutation
-from civ_mcp.operations import OPERATIONS
-from civ_mcp.runtime_journal import RuntimeJournal
-from civ_mcp.submission import SubmissionTracker, enter_submission, track_submission
+from civ_api import checkpoints, game_launcher, game_lifecycle, game_state, server
+from civ_api import _ActionScope
+from civ_api import GameConnection
+from civ_api import GameState, _AUDITED_GAME_METHODS, _guard_pending_mutation
+from civ_api import OPERATIONS
+from civ_api import RuntimeJournal
+from civ_api import SubmissionTracker, enter_submission, track_submission
 from test_congress_confirmation import PLAN, setup
 from test_diplomacy_cleanup import NativeDiplomacy
 from test_end_turn import FakeGameState as TurnGame
@@ -222,10 +222,10 @@ def test_audited_game_methods_reach_a_native_boundary():
     # Follow the owner's actual Python call graph instead of trusting its entry
     # in the reviewed-method list. FireTuner context names say nothing about
     # whether a chunk submits an action.
-    from civ_mcp.actions import ActionLifecycle
-    from civ_mcp.congress import CongressProgress
-    from civ_mcp.diplomacy import DiplomacyProgress
-    from civ_mcp.end_turn import TurnProgress
+    from civ_api import ActionLifecycle
+    from civ_api import CongressProgress
+    from civ_api import DiplomacyProgress
+    from civ_api import TurnProgress
 
     owners = {
         "_actions": ActionLifecycle, "_turn_progress": TurnProgress,
@@ -265,8 +265,8 @@ def test_audited_game_methods_reach_a_native_boundary():
 
 @pytest.mark.parametrize("audited, expected", [(False, "entered"), (True, "not_entered")])
 def test_only_opaque_wire_sends_cross_the_conservative_boundary(monkeypatch, audited, expected):
-    from civ_mcp import tuner_client
-    from civ_mcp.submission import begin_preparation
+    from civ_api import tuner_client
+    from civ_api import begin_preparation
 
     conn = GameConnection()
     conn._reader = conn._writer = object()

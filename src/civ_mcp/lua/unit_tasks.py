@@ -1,12 +1,9 @@
-"""Native unit task selection; task start is distinct from its eventual result."""
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
 from civ_mcp.lua.units import _LUA_UNIT_READINESS
 
 
-# Native Started carries the operation hash; Added carries its row Index in
-# the fourth field. Automation start does not prove future exploration results.
 _TASKS = {
     'automate': ('AUTOMATE_EXPLORE', 'AUTOMATED', None),
     'heal': ('HEAL', 'HEALING', 'ACTIVITY_HEAL'),
@@ -74,8 +71,6 @@ local ok,r=pcall(function()
    if name=="UnitOperationAdded" then addedAvailable=true end
   end
  end
- -- Automation emitted Added but no Started in the real engine. Require its
- -- usable observer before submission, rather than hoping Started will fire.
  assert(#events>0 and ("{kind}"~="automate" or addedAvailable),"OPERATION_OBSERVER_UNAVAILABLE")
  r.op=op.Hash;r.opIndex=op.Index;r.events=events
  return r
@@ -93,8 +88,6 @@ local armed=pcall(function()
   if name=="UnitOperationStarted" then
    r.handlers[name]=function(owner,id,operationHash) accept(owner,id,operationHash==r.op) end
   else
-   -- T11 native Added carries row Index in field four; field three is not
-   -- the operation hash and is not used as task identity.
    r.handlers[name]=function(owner,id,unused,operationIndex)
     accept(owner,id,r.opIndex~=nil and operationIndex==r.opIndex)
    end
@@ -122,8 +115,6 @@ local ok=pcall(function()
  if r.noop=="ALREADY_HEALTHY" then assert(unit:GetDamage()==0);return end
  local ready=unitReady(unit)
  assert(type(ready)=="boolean")
- -- A native exploration attempt can finish immediately and leave the unit
- -- ready (T29 live capture). Its exact event below still proves acceptance.
  assert(ready==false or (r.kind=="automate" and not r.noop))
  if r.noop then
   assert(r.activity~=nil and UnitManager.GetActivityType(unit)==r.activity)
@@ -134,16 +125,11 @@ local ok=pcall(function()
   local current=UnitManager.GetActivityType(unit)
   local operation=ActivityTypes and ActivityTypes.ACTIVITY_OPERATION
   local hold=ActivityTypes and ActivityTypes.ACTIVITY_HOLD
-  -- Native alert (T16) and heal (T48) can remain OPERATION after exact start.
-  -- Alert after exhausted movement can instead remain HOLD (T57), as can
-  -- fresh HEAL after attacking with no movement left (T89).
-  -- This confirms task selection, not later sentry activity or HP recovery.
   assert(current==r.activity
    or ((r.kind=="alert" or r.kind=="heal") and scopeInteger(operation) and current==operation)
    or (r.kind=="alert" and scopeInteger(hold) and current==hold)
    or (r.kind=="heal" and scopeInteger(hold) and current==hold and unit:GetMovesRemaining()==0))
  end
- -- Native readbacks can dispatch events that invalidate the original scope.
  assert(sameScope(r))
 end)
 if ok then

@@ -1,8 +1,3 @@
-"""Identity expectations for explicit recovery, bound to exact file contents.
-
-Only our native-completion-confirmed saves can create records. Explicitly
-authorized originals are trusted by their archived SHA-256, never by name alone.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -19,8 +14,15 @@ from civ_mcp.lua.models import GameOverview
 
 CHECKPOINT_DIR = Path.home() / ".civ6-mcp" / "checkpoints"
 BASELINE_SHA256 = "688b12eddbf1ec6bdb44da4f558d39191e96a6893a538f57ccc531beb5339ffd"
-# Names select an approved original; exact file contents establish trust.
 _BASELINES = {
+    "ai_challenge_01_qin_mountains_deity_t1": (
+        "dad844be77562650820ddb01dacc72ff77fc5752f73d13da211310af083f9676",
+        ("china", 209738326, 1),
+    ),
+    "qin_mountains_deity_source": (
+        "f8bbd6e2d3553588a2986bdbda3e0530563fdb85cfcf5f56bbd25f202f377332",
+        ("china", 209738326, 1),
+    ),
     "benchmark_gold_v2": (
         "cb84122718eac4e4e21514de1e6cb9fa2f850d9036c2180656cf92b354f85dff",
         ("china", 1501391872, 1),
@@ -31,12 +33,11 @@ _BASELINES = {
         ("sumeria", -1896272000, 1),
     ),
 }
-# Short-lived evidence between native completion and GameState post-checks.
+_BASELINE_SOURCES = {"ai_challenge_01_qin_mountains_deity_t1": "qin_mountains_deity_source"}
 _completed: dict[str, str] = {}
 
 
 def is_original_baseline_name(name: str) -> bool:
-    """Protect approved original names; this alone never authorizes loading."""
     normalized = name.rstrip(" .").casefold().removesuffix(".civ6save").rstrip(" .")
     return normalized in _BASELINES
 
@@ -55,13 +56,12 @@ class Run:
 
 
 def _historical_baseline(identity: tuple[str, int]) -> str | None:
-    origins = {name for name, (_, world) in _BASELINES.items()
+    origins = {_BASELINE_SOURCES.get(name, name) for name, (_, world) in _BASELINES.items()
                if world[:2] == identity}
     return _BASELINES[origins.pop()][0] if len(origins) == 1 else None
 
 
 def current_run() -> Run | None:
-    """Read the committed run marker; legacy markers derive identity from the approved hash."""
     try:
         data = json.loads((CHECKPOINT_DIR / "current-run.json").read_text(encoding="utf-8"))
         run_id, digest = data["run_id"], data["baseline_sha256"]
@@ -84,7 +84,6 @@ def current_run() -> Run | None:
                     or type(source["turn"]) is not int or source["turn"] <= 0
                     or type(source["seed"]) is not int or (source["civilization"], source["seed"]) != identity):
                 return None
-            # The original registration is retained when branching from a historical save.
             original = json.loads(_record_path(source_name).read_text(encoding="utf-8"))
             if (type(original["seed"]) is not int or type(original["turn"]) is not int
                     or any(original[key] != source[key] for key in ("name", "run_id", "sha256", "civilization", "seed", "turn"))):
@@ -113,11 +112,6 @@ def current_run_for(identity: tuple[str, int]) -> str | None:
 
 
 def begin_baseline_run(name: str = "benchmark_turn_1") -> str | None:
-    """Rotate ownership only after the loader verifies the original baseline.
-
-    This small durable marker survives an MCP restart and checkpoint recovery;
-    loading the baseline starts a new attempt even when civ and seed match.
-    """
     baseline = _BASELINES.get(name.removesuffix(".Civ6Save"))
     if baseline is None:
         return "Error: Unregistered original cannot establish run ownership."
@@ -158,7 +152,6 @@ def check_overwrite_target(name: str) -> Path:
         return path
     if not stat.S_ISREG(target.st_mode):
         raise ValueError("Save target is not a regular file")
-    # Even a different name must not overwrite an original or a file outside Single.
     for original in _BASELINES:
         try:
             if os.path.samestat(target, _file(original).stat()):
@@ -191,21 +184,18 @@ def _same_slot(target: Path, name: str) -> bool:
     try:
         candidate = save_target(name)
     except ValueError:
-        return False  # No registration outside Single can authorize a load.
+        return False
     if target.name == candidate.name:
         return True
     try:
         return target.samefile(candidate)
     except FileNotFoundError:
-        # No inode is available for a removed file. A late native write can
-        # recreate it under either spelling on a case/normalization-insensitive volume.
         return (not target.exists() and not candidate.exists()
                 and unicodedata.normalize("NFC", target.resolve().name).casefold()
                 == unicodedata.normalize("NFC", candidate.resolve().name).casefold())
 
 
 def disarm_checkpoint(name: str) -> dict[Path, bytes]:
-    """Retire every registered spelling before the engine can mutate the file."""
     target = _file(name)
     for completed_name in list(_completed):
         if _same_slot(target, completed_name):
@@ -227,7 +217,7 @@ def disarm_checkpoint(name: str) -> dict[Path, bytes]:
                 if not isinstance(other, str) or path != _record_path(other) or not _same_slot(target, other):
                     continue
             except ValueError:
-                continue  # An unreadable registration cannot authorize recovery.
+                continue
         backups[path] = previous
 
     removed = {}
@@ -242,7 +232,6 @@ def disarm_checkpoint(name: str) -> dict[Path, bytes]:
 
 
 def restore_unsubmitted_checkpoint(previous: dict[Path, bytes]) -> None:
-    """Restore the exact legacy registrations after a proven zero submission."""
     for target, contents in previous.items():
         temporary = target.with_suffix(".tmp")
         temporary.write_bytes(contents)
@@ -254,7 +243,6 @@ def mark_complete(name: str) -> None:
 
 
 def score_evidence(overview: GameOverview) -> dict:
-    """Official native total and an optional complete positive-weight vector."""
     return {
         "official": overview.score,
         "categories": (
@@ -289,7 +277,6 @@ def _validated_score(value: object) -> dict | None:
 def record_checkpoint(
     name: str, identity: tuple[str, int], turn: int, score: dict | None = None, *, expected_run_id: str | None = None,
 ) -> str | None:
-    """Finish a checkpoint only after the caller verified identity and turn."""
     name = name.removesuffix(".Civ6Save")
     digest = _completed.pop(name, None)
     try:
@@ -338,7 +325,6 @@ def _verified_record(name: str, *, source_run_id: str | None = None) -> dict | N
 
 
 def archived_checkpoint(name: str, source_run_id: str, expected_sha256: str) -> dict | None:
-    """Explicit historical source; never change normal current-run eligibility."""
     if (not isinstance(source_run_id, str) or not isinstance(expected_sha256, str)
             or not re.fullmatch(r'[0-9a-f]{32}', source_run_id) or not re.fullmatch(r'[0-9a-f]{64}', expected_sha256)):
         return None
@@ -352,7 +338,6 @@ def archived_checkpoint(name: str, source_run_id: str, expected_sha256: str) -> 
 
 
 def begin_archived_run(name: str, source_run_id: str, expected_sha256: str) -> str | None:
-    """Called only after full native load confirmation; preserve the source record."""
     data = archived_checkpoint(name, source_run_id, expected_sha256)
     if data is None:
         return 'ERR:OUTCOME_UNKNOWN|Historical source changed during load; new test run not established.'
@@ -364,11 +349,6 @@ def begin_archived_run(name: str, source_run_id: str, expected_sha256: str) -> s
 
 
 def registered_names() -> list[str]:
-    """Checkpoint names recorded for the current run, earliest turn first.
-
-    Only a hint for error messages: names here still need expected_checkpoint
-    verification before any load; native game autosaves are never recorded.
-    """
     run = current_run()
     if run is None:
         return []
@@ -403,7 +383,6 @@ class CheckpointSource:
 
 
 def verified_checkpoint(name: str, *, allow_baseline: bool = True) -> CheckpointSource | None:
-    """Bind the verified file contents, run ownership and expected world."""
     name = name.removesuffix(".Civ6Save")
     try:
         baseline = _BASELINES.get(name)
@@ -420,12 +399,10 @@ def verified_checkpoint(name: str, *, allow_baseline: bool = True) -> Checkpoint
 
 
 def expected_checkpoint(name: str) -> tuple[str, int, int] | None:
-    """Return verified expected civ/seed/turn for callers that only display identity."""
     source = verified_checkpoint(name)
     return source.identity if source is not None else None
 
 
 def expected_score(name: str) -> dict | None:
-    """Optional save-time evidence, trusted only with the same file/run record."""
     record = _verified_record(name)
     return None if record is None else _validated_score(record.get("score"))

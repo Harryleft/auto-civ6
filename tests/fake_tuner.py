@@ -17,8 +17,8 @@ from __future__ import annotations
 import asyncio
 import struct
 
-from civ_mcp import tuner_client
-from civ_mcp.connection import GameConnection
+from civ_api import tuner_client
+from civ_api import GameConnection
 
 run = asyncio.run
 

@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from civ_mcp import decision, narrate
-from civ_mcp.game_state import GameState
-from civ_mcp.lua import cities
+from civ_api import decision, narrate
+from civ_api import GameState
+from civ_api import cities
 from test_resource_hint_visibility import ResourceConn
 
 
@@ -201,6 +201,7 @@ server.GameState=lambda connection:game
 class Logger:
  async def log_tool_call(self,*args):persist()
 server.GameLogger=Logger
+server.runtime_directory=lambda:Path(sys.argv[1]).resolve().parent / "runtime-journal"
 server.main()
 '''
 
@@ -210,8 +211,8 @@ def test_named_city_list_real_stdio_shows_each_majority_without_an_extra_query(t
     from pathlib import Path
     import sys
     from mcp import StdioServerParameters
-    from civ_mcp.devtools.debug import serve
-    from civ_mcp.devtools.evidence import Evidence
+    from civ_api import serve
+    from civ_api import Evidence
     project = Path(__file__).resolve().parents[1]
     driver = tmp_path / "driver.py"
     driver.write_text(STDIO_DRIVER)

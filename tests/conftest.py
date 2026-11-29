@@ -3,12 +3,17 @@ from pathlib import Path
 import subprocess
 import sys
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from civ_api import patch_runtime
+
 import pytest
 
 
 @pytest.fixture(autouse=True)
 def isolated_runtime_journal(monkeypatch, tmp_path):
-    from civ_mcp import server
+    from civ_api import server
 
     monkeypatch.setattr(server, "runtime_directory", lambda: tmp_path / "runtime-journal")
 
@@ -38,5 +43,5 @@ def fast_action_confirmation(monkeypatch):
     Deadline-specific tests can override these values locally. Keep enough
     budget for multiple observations without relying on a ten-millisecond run.
     """
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', 0.1)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', 0.001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', 0.1)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', 0.001)

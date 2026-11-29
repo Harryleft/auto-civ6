@@ -3,9 +3,9 @@ import asyncio
 
 import pytest
 
-from civ_mcp import lua as lq
-from civ_mcp.game_state import GameState
-from civ_mcp.results import ResultText
+from civ_api import lua as lq
+from civ_api import GameState
+from civ_api import ResultText
 from test_item_purchase_confirmation import PurchaseConn
 
 
@@ -137,7 +137,7 @@ def test_skip_batch_keeps_unknown_owner_and_completed_units_in_its_result():
 
 
 def test_skip_batch_uses_confirmed_outcome_after_display_changes(monkeypatch):
-    from civ_mcp.actions import ActionLifecycle
+    from civ_api import ActionLifecycle
     from test_unit_readiness import ReadyConn
 
     original = ActionLifecycle._confirmed_action

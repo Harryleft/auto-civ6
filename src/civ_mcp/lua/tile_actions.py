@@ -1,4 +1,3 @@
-"""Bound tile effects and the native unit/charge facts that produced them."""
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
@@ -20,6 +19,14 @@ local function unitFor(owner,id)
  assert(id<65536 or fullId==id,"UNIT_ID_CHANGED")
  return unit
 end
+local function buildsAdjacent(improvement)
+ local expansion=GameInfo.Improvements_XP2 and GameInfo.Improvements_XP2[improvement.ImprovementType]
+ return expansion~=nil and expansion.BuildOnAdjacentPlot==true
+end
+local function canStart(unit,op,params,adjacent)
+ if adjacent then return UnitManager.CanStartOperation(unit,op,nil,params) end
+ return UnitManager.CanStartOperation(unit,op,nil,params,true)
+end
 local function routeCosts(owner,unit)
  local info=GameInfo.Units[unit:GetType()]
  assert(info,"UNIT_TYPE_UNAVAILABLE")
@@ -27,8 +34,6 @@ local function routeCosts(owner,unit)
  for row in GameInfo.Route_ValidBuildUnits() do
   if row.UnitType==info.UnitType then valid[row.RouteType]=true end
  end
- -- The operation chooses the route. Capture every supported native cost now,
- -- then verify the route actually produced, without inventing a best-route API.
  for row in GameInfo.Routes_XP2() do
   if valid[row.RouteType] then
    local route=GameInfo.Routes[row.RouteType]
@@ -55,16 +60,27 @@ end
 '''
 
 
-def build_tile_action(unit_id: int, kind: str, improvement: str, token: str) -> str:
+def build_tile_action(
+    unit_id: int, kind: str, improvement: str, token: str, coordinates: tuple[int, int] | None = None,
+) -> str:
     operation, label = _OPERATIONS[kind]
+    if coordinates is not None:
+        operation = "BUILD_IMPROVEMENT_ADJACENT"
+    plot_coordinates = f"{coordinates[0]},{coordinates[1]}" if coordinates is not None else "actorX,actorY"
     return _CONTEXT + f'''
 local ok,r=pcall(function()
  assert(UI.IsGameCoreBusy()==false,"CORE_BUSY_OR_UNKNOWN")
  local owner=Game.GetLocalPlayer()
  local unit=unitFor(owner,{unit_id})
- local x,y=integer(unit:GetX()),integer(unit:GetY())
+ local actorX,actorY=integer(unit:GetX()),integer(unit:GetY())
+ local x,y={plot_coordinates}
+ local adjacent={str(coordinates is not None).lower()}
  local plot=Map.GetPlot(x,y)
  assert(plot and plot:GetX()==x and plot:GetY()==y,"PLOT_UNAVAILABLE")
+ if adjacent then
+  assert(Map.GetPlotDistance(actorX,actorY,x,y)==1,"TARGET_NOT_ADJACENT")
+  assert(PlayersVisibility[owner]:IsVisible(x,y)==true,"TARGET_NOT_VISIBLE")
+ end
  local charges=integer(unit:GetBuildCharges())
  local op=GameInfo.UnitOperations["UNITOPERATION_{operation}"]
  assert(op and type(op.Hash)=="number" and type(UnitManager.RequestOperation)=="function","OPERATION_UNAVAILABLE")
@@ -74,6 +90,11 @@ local ok,r=pcall(function()
  if "{kind}"=="improve" then
   target=GameInfo.Improvements[{json.dumps(improvement)}]
   assert(target and type(target.Index)=="number" and type(target.Hash)=="number","IMPROVEMENT_NOT_FOUND")
+  if adjacent then
+   assert(buildsAdjacent(target),"IMPROVEMENT_NOT_ADJACENT")
+  else
+   assert(not buildsAdjacent(target),"ADJACENT_TARGET_REQUIRED")
+  end
   assert(plot:IsImprovementPillaged()==false,"PILLAGED_IMPROVEMENT_USE_REPAIR")
   noop=plot:GetImprovementType()==target.Index
  elseif "{kind}"=="repair" then
@@ -100,16 +121,16 @@ local ok,r=pcall(function()
  end
  if target.Hash then params[UnitOperationTypes.PARAM_IMPROVEMENT_TYPE]=target.Hash end
  if not noop then
-  local allowed=UnitManager.CanStartOperation(unit,op.Hash,nil,params,true)
+  local allowed=canStart(unit,op.Hash,params,adjacent)
   if allowed~=true then
    local hint=""
    if "{kind}"=="improve" then
     local alternatives={{}}
     for candidate in GameInfo.Improvements() do
-     if candidate.Buildable==true then
+     if candidate.Buildable==true and buildsAdjacent(candidate)==adjacent then
       local candidateParams={{[UnitOperationTypes.PARAM_X]=x,[UnitOperationTypes.PARAM_Y]=y,
        [UnitOperationTypes.PARAM_IMPROVEMENT_TYPE]=candidate.Hash}}
-      local known,canBuild=pcall(UnitManager.CanStartOperation,unit,op.Hash,nil,candidateParams,true)
+      local known,canBuild=pcall(canStart,unit,op.Hash,candidateParams,adjacent)
       if known and canBuild==true then table.insert(alternatives,candidate.ImprovementType) end
      end
     end
@@ -134,7 +155,7 @@ local ok,r=pcall(function()
   assert(Events[name] and type(Events[name].Add)=="function" and type(Events[name].Remove)=="function","OPERATION_OBSERVER_UNAVAILABLE")
  end
  return {{token={json.dumps(token)},requested={unit_id},kind={json.dumps(kind)},improvement={json.dumps(improvement)},label={json.dumps(label)},
-  owner=owner,id=unit:GetID(),noop=noop,x=x,y=y,plot=integer(plot:GetIndex()),plotOwner=plot:GetOwner(),
+  owner=owner,id=unit:GetID(),noop=noop,actorX=actorX,actorY=actorY,x=x,y=y,plot=integer(plot:GetIndex()),plotOwner=plot:GetOwner(),
   before=before,target=target.Index,charges=charges,cost=cost,routes=routes,op=op.Hash,params=params,handlers={{}},
   civ=PlayerConfigurations[owner]:GetCivilizationTypeName(),
   seed=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),turn=Game.GetCurrentGameTurn()}}
@@ -163,12 +184,16 @@ print("{SENTINEL}")
 '''
 
 
-def build_tile_action_query(unit_id: int, kind: str, improvement: str, token: str) -> str:
+def build_tile_action_query(
+    unit_id: int, kind: str, improvement: str, token: str, coordinates: tuple[int, int] | None = None,
+) -> str:
+    target_check = f"assert(r.x=={coordinates[0]} and r.y=={coordinates[1]})" if coordinates is not None else ""
     return _CONTEXT + f'''
 local r=__civmcpTileAction
 local ok,after=pcall(function()
  assert(type(r)=="table" and r.token=={json.dumps(token)} and r.requested=={unit_id}
   and r.kind=={json.dumps(kind)} and r.improvement=={json.dumps(improvement)})
+ {target_check}
  assert(sameScope(r))
  if not r.noop then assert(r.entered==true and r.returned==true and r.started==true) end
  assert(UI.IsGameCoreBusy()==false)
@@ -188,12 +213,10 @@ local ok,after=pcall(function()
  else assert(plot:GetImprovementType()==r.target and plot:IsImprovementPillaged()==false) end
  local unit=UnitManager.GetUnit(r.owner,r.id%65536)
  if unit and unit:GetID()==r.id then
-  assert(unit:GetOwner()==r.owner and unit:GetX()==r.x and unit:GetY()==r.y)
+  assert(unit:GetOwner()==r.owner and unit:GetX()==r.actorX and unit:GetY()==r.actorY)
   local remaining=integer(unit:GetBuildCharges())
   if cost~=nil then assert(remaining==r.charges-cost)
   else
-   -- Operations without a published charge cost need completion plus actual
-   -- charge facts; zero-cost repair is not inferred from an unchanged plot.
    assert(r.ended==true and remaining<=r.charges)
    if remaining<r.charges then assert(r.chargeBefore==r.charges and r.chargeAfter==remaining) end
   end
@@ -211,10 +234,14 @@ print("{SENTINEL}")
 '''
 
 
-def parse_tile_action(lines: list[str], unit_id: int, kind: str, token: str) -> str | None:
+def parse_tile_action(
+    lines: list[str], unit_id: int, kind: str, token: str, coordinates: tuple[int, int] | None = None,
+) -> str | None:
     rows = [line.split('|') for line in lines if line.startswith('TILE_ACTION_CONFIRMED|')]
     if len(rows) == 1 and len(rows[0]) == 8:
         row = rows[0]
+        if coordinates is not None and row[6] != f"{coordinates[0]},{coordinates[1]}":
+            return None
         if row[1:4] == [token, str(unit_id), kind] and row[4].isdigit() and row[5] in {_OPERATIONS[kind][1], 'ALREADY_' + _OPERATIONS[kind][1]}:
             return f'{row[5]}|unit:{row[4]}|at:{row[6]}|{row[7]}'
     return None

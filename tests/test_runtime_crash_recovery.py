@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from civ_mcp import checkpoints, game_launcher, server
-from civ_mcp.runtime_journal import RuntimeJournal
+from civ_api import checkpoints, game_launcher, server
+from civ_api import RuntimeJournal
 from test_server import FakeLogger, TestSaveTools as SaveTools, app_of
 
 
@@ -121,8 +121,8 @@ def test_hard_exit_restores_request_or_exact_delivery(tmp_path, phase, code):
 def test_new_debug_session_saves_exact_settled_receipt_before_acknowledgement(tmp_path):
     from mcp import StdioServerParameters
 
-    from civ_mcp.devtools import debug
-    from civ_mcp.devtools.evidence import Evidence
+    from civ_api import devtools_debug as debug
+    from civ_api import Evidence
 
     journal = tmp_path / "runtime"
     original = subprocess.run([sys.executable, "-B", "-c", _CHILD, str(journal), "delivered"],

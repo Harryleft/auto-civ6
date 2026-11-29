@@ -1,5 +1,3 @@
-"""界面压力未变化时，独立核对原城市的 GameCore 信徒读数。"""
-
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
@@ -67,8 +65,6 @@ local ok,after,unitState,charges=pcall(function()
  assert(scoped and known and finalCity and scopeIndex(after) and after>=r.before and finalScope)
  local unitState,charges
  if after==r.before then
-  -- Unchanged followers are not a conversion proof. Corroborate the original
-  -- InGame charge witness with Core charges (T196), or consumption (T195).
   local unit=Players[r.owner]:GetUnits():FindID(r.id)
   if unit==nil then unitState="absent"
   else

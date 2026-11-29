@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.devtools.commands import parse_command
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import parse_command
+from civ_api import GameState
 from test_attack_mode_lua import AttackConn
 
 
@@ -303,8 +303,8 @@ end
 
 @pytest.mark.parametrize('pending_kind',['action','turn','diplomacy','congress','save','replacement','popup'])
 def test_every_pending_owner_blocks_preview_before_any_native_io_or_cleanup(pending_kind):
-    from civ_mcp.actions import _PendingAction
-    from civ_mcp.snapshot import pending_facts
+    from civ_api import _PendingAction
+    from civ_api import pending_facts
     from test_server import make_ctx
     conn=PreviewConn();state=GameState(conn)
     if pending_kind=='action':state._pending_action=_PendingAction('attack',('unit',1245192),'unread',details={'target':(19,16)})
@@ -407,6 +407,7 @@ server.GameState=lambda connection:game
 class Logger:
  async def log_tool_call(self,*args):persist()
 server.GameLogger=Logger
+server.runtime_directory=lambda:Path(sys.argv[1]).resolve().parent / "runtime-journal"
 server.main()
 '''
 
@@ -417,8 +418,8 @@ def test_named_preview_real_stdio_schema_dry_run_and_shared_owner_gate(tmp_path,
     from pathlib import Path
     import sys
     from mcp import StdioServerParameters
-    from civ_mcp.devtools.debug import serve
-    from civ_mcp.devtools.evidence import Evidence
+    from civ_api import serve
+    from civ_api import Evidence
     project=Path(__file__).resolve().parents[1]
     driver=tmp_path/'driver.py';driver.write_text(STDIO_DRIVER)
     receipt=tmp_path/'receipt.json'

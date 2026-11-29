@@ -1,10 +1,11 @@
 """Explicit local spread targets bind expectations, never SDK coordinate steering."""
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx
 from test_unit_effect_confirmation import EffectConn
 from test_spread_core_followers import CoreFollowersConn
@@ -51,8 +52,8 @@ class LocalCoreConn(CoreFollowersConn):
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT',.02)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL',.001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT',.02)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL',.001)
 
 
 def test_generic_spread_coordinates_are_not_discarded_before_dispatch():

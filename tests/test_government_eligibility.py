@@ -3,8 +3,8 @@ import asyncio
 
 import pytest
 
-from civ_mcp.game_state import GameState
-from civ_mcp.lua import public_reports
+from civ_api import GameState
+from civ_api import public_reports
 from test_player_choices import ChoiceConn
 
 

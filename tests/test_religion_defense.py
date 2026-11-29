@@ -1,12 +1,13 @@
 """Read-only religious defense via public MCP/GameState and executed Lua 5.1."""
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
 from lupa.lua51 import LuaRuntime, LuaError as NativeLuaError
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
-from civ_mcp.connection import LuaError
+from civ_api import server
+from civ_api import GameState
+from civ_api import LuaError
 from test_server import app_of, make_ctx
 
 
@@ -238,8 +239,8 @@ UnitManager.CanStartCommand=function() return false end
 
 
 def test_read_query_preserves_existing_unknown_action_and_performs_no_cleanup(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
     conn = DefenseConn()
     conn.lua.execute('''
 ActivityTypes={ACTIVITY_AWAKE=0,ACTIVITY_HOLD=2,ACTIVITY_OPERATION=3}

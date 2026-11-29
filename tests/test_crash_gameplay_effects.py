@@ -4,9 +4,9 @@ import asyncio
 
 import pytest
 
-from civ_mcp import end_turn, server
-from civ_mcp.game_state import GameState
-from civ_mcp.runtime_journal import RuntimeJournal
+from civ_api import end_turn, server
+from civ_api import GameState
+from civ_api import RuntimeJournal
 from test_attack_mode_lua import AttackConn
 from test_end_turn_native import NativeTurn
 from test_move_target_lua import TargetMovementConn

@@ -1,7 +1,3 @@
-"""Native own-spy identities shared by assignment evidence and the spy query."""
-
-# EspionageOverview.RefreshOperatives/GetNthOffMapSpy expose no unit ID.
-# Preserve raw names (not translated display names) and do not invent one.
 SPY_ROSTER = '''
 local function spyInteger(value,minimum)
  assert(type(value)=="number" and value<math.huge and value==math.floor(value)
@@ -42,14 +38,12 @@ local function offMapSpyRoster(owner,observeRow,observeKeys)
    local row=diplomacy:GetNthOffMapSpy(owner,index)
    assert(type(row)=="table","SPY_OFFMAP_ROW_UNAVAILABLE")
    local key=spyInteger(row.NameIndex,0)
-   -- Observe every identifiable bound row even if another row is unreadable.
    if observeRow then observeRow(key,row) end
    assert(rows[key]==nil,"SPY_OFFMAP_DUPLICATE_IDENTITY")
    rows[key]=row
   end)
   if not ok then complete=false end
  end
- -- Missing keys are evidence only when every native row/key was readable.
  if complete and observeKeys then observeKeys(rows) end
  assert(complete,"SPY_OFFMAP_ROSTER_UNKNOWN")
  local roster={}

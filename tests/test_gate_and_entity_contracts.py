@@ -4,10 +4,10 @@ import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.devtools.commands import parse_command
-from civ_mcp.devtools.evidence import CommandError
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import parse_command
+from civ_api import CommandError
+from civ_api import GameState
 from test_knowledge_mcp import session_run
 from test_server import FakeConn, FakeGameState, make_ctx
 
