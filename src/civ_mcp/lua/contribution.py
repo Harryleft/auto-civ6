@@ -1,10 +1,10 @@
 import re
-import json
 
-from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE, _bail, _lua_get_unit
+from civ_mcp.lua._helpers import _bail, native_integer
+from civ_mcp.lua._witness import W_CORE, emit, j, one_row
 
 
-_CONTEXT = _LUA_ACTION_SCOPE + '''
+_CONTEXT = W_CORE + '''
 local function targetAt(x,y,owner)
  local plot=Map.GetPlot(x,y)
  assert(plot and plot:GetOwner()==owner,"DISTRICT_OWNER_CHANGED")
@@ -47,97 +47,80 @@ local function prepareContribution(unit,me,id)
  return {id=id,x=x,y=y,city=city:GetID(),project=project.Index,hash=project.Hash,
          target=target,charges=charges,progress=progress,cost=cost,fingerprint=fingerprint,command=command.Hash}
 end
-local function retireContribution(r)
- if r then
-  pcall(function() Events.UnitRemovedFromMap.Remove(r.removalHandler) end)
-  pcall(function() Events.CityProjectCompleted.Remove(r.projectHandler) end)
-  pcall(function() Events.UnitCommandStarted.Remove(r.commandHandler) end)
-  pcall(function() Events.UnitChargesChanged.Remove(r.chargesHandler) end)
- end
+local function prepareContributionAt(me,id)
+ local unit=wUnit(me,id,"UNIT_ID_CHANGED")
+ return unit,prepareContribution(unit,me,id)
 end
 '''
 
 
 def build_contribution_preflight(unit_id: int) -> str:
-    return _CONTEXT + f'''
-{_lua_get_unit(unit_id)}
-local ok,state=pcall(prepareContribution,unit,me,{unit_id})
+    return emit(f'''
+local me=Game.GetLocalPlayer()
+local ok,unit,state=pcall(prepareContributionAt,me,{unit_id})
 if ok then print("CONTRIBUTION_PREPARED|"..state.fingerprint)
-else print("ERR:CONTRIBUTION_REFUSED|"..tostring(state)) end
-print("{SENTINEL}")
-'''
+else print("ERR:CONTRIBUTION_REFUSED|"..tostring(unit)) end
+''', _CONTEXT)
 
 
 def build_sacrifice_builder_charges(unit_id: int, fingerprint: str, token: str) -> str:
-    return _CONTEXT + f'''
-{_lua_get_unit(unit_id)}
-local ok,state=pcall(prepareContribution,unit,me,{unit_id})
-if not ok or state.fingerprint~={json.dumps(fingerprint)} then
+    return emit(f'''
+local me=Game.GetLocalPlayer()
+local ok,unit,state=pcall(prepareContributionAt,me,{unit_id})
+if not ok or state.fingerprint~={j(fingerprint)} then
  {_bail("ERR:CONTRIBUTION_REFUSED|Prepared identity, target or eligibility changed; no command submitted")}
 end
-local receipt={{token={json.dumps(token)},id={unit_id},owner=me,before=state,
- civ=PlayerConfigurations[me]:GetCivilizationTypeName(),seed=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),
- turn=Game.GetCurrentGameTurn(),entered=false,returned=false}}
+local receipt=wScope(me,{{token={j(token)},id={unit_id},before=state,entered=false,returned=false}})
 if __civmcpContribution~=nil and type(__civmcpContribution)~="table" then
  {_bail("ERR:CONTRIBUTION_REFUSED|Native receipt storage unavailable")}
 end
-retireContribution(__civmcpContribution)
+wRetire(__civmcpContribution)
 __civmcpContribution=receipt
 local function sequenceEvent()
  receipt.eventSequence=(receipt.eventSequence or 0)+1
  return receipt.eventSequence
 end
-receipt.commandHandler=function(owner,id,command)
- if __civmcpContribution~=receipt or not receipt.entered or owner~=receipt.owner or id~=receipt.id then return end
- if not sameScope(receipt) then return end
+receipt.handlers={{}}
+receipt.handlers.UnitCommandStarted=function(owner,id,command)
+ if not wEvent(receipt,__civmcpContribution,owner,id) then return end
  receipt.commandSeq=sequenceEvent()
  if command==state.command then receipt.started=true else receipt.invalid=true end
 end
-receipt.chargesHandler=function(owner,id,newCharges,oldCharges)
- if __civmcpContribution~=receipt or not receipt.entered
-  or owner~=receipt.owner or id~=receipt.id then return end
- if not sameScope(receipt) then return end
+receipt.handlers.UnitChargesChanged=function(owner,id,newCharges,oldCharges)
+ if not wEvent(receipt,__civmcpContribution,owner,id) then return end
  receipt.chargeEvents=(receipt.chargeEvents or 0)+1
  receipt.chargeSeq=sequenceEvent()
  receipt.rawChargeBefore=type(oldCharges)=="number" and oldCharges or nil
  receipt.rawChargeAfter=type(newCharges)=="number" and newCharges or nil
  receipt.chargeBefore=nil;receipt.chargeAfter=nil;receipt.chargeDelta=nil
 end
-receipt.removalHandler=function(owner,id)
- if __civmcpContribution~=receipt or not receipt.entered or owner~=receipt.owner or id~=receipt.id then return end
- if sameScope(receipt) then receipt.removed=true;receipt.removedSeq=sequenceEvent() end
+receipt.handlers.UnitRemovedFromMap=function(owner,id)
+ if not wEvent(receipt,__civmcpContribution,owner,id) then return end
+ receipt.removed=true;receipt.removedSeq=sequenceEvent()
 end
-receipt.projectHandler=function(owner,cityID,projectID)
- if __civmcpContribution~=receipt or not receipt.entered or owner~=receipt.owner
-  or cityID~=state.city or projectID~=state.project then return end
- if sameScope(receipt) then receipt.completed=true;receipt.completedSeq=sequenceEvent() end
+receipt.handlers.CityProjectCompleted=function(owner,cityID,projectID)
+ if cityID~=state.city or projectID~=state.project
+  or not wEvent(receipt,__civmcpContribution,owner) then return end
+ receipt.completed=true;receipt.completedSeq=sequenceEvent()
 end
-local armed=pcall(function()
- for _,event in ipairs({{Events.UnitRemovedFromMap,Events.CityProjectCompleted,Events.UnitCommandStarted,Events.UnitChargesChanged}}) do
-  assert(type(event.Add)=="function" and type(event.Remove)=="function")
- end
- Events.UnitCommandStarted.Add(receipt.commandHandler)
- Events.UnitChargesChanged.Add(receipt.chargesHandler)
- Events.UnitRemovedFromMap.Add(receipt.removalHandler)
- Events.CityProjectCompleted.Add(receipt.projectHandler)
-end)
+local armed=pcall(wCheckEv,{{"UnitRemovedFromMap","CityProjectCompleted","UnitCommandStarted","UnitChargesChanged"}},"OBSERVER_UNAVAILABLE")
+ and wArm(receipt)
 if not armed then
- retireContribution(receipt)
+ wRetire(receipt)
  {_bail("ERR:CONTRIBUTION_REFUSED|Required native observers unavailable; no command submitted")}
 end
 receipt.entered=true
 UnitManager.RequestCommand(unit,state.command)
 receipt.returned=true
 print("OK:CONTRIBUTION_REQUESTED|unit:{unit_id}")
-print("{SENTINEL}")
-'''
+''', _CONTEXT)
 
 
 def build_contribution_query(unit_id: int, fingerprint: str, token: str) -> str:
-    return _CONTEXT + f'''
+    return emit(f'''
 local receipt=__civmcpContribution
 local reason="RECEIPT_MISSING"
-local matched=type(receipt)=="table" and receipt.token=={json.dumps(token)} and receipt.id=={unit_id}
+local matched=type(receipt)=="table" and receipt.token=={j(token)} and receipt.id=={unit_id}
 local ok,consumed,effect=pcall(function()
  assert(type(receipt)=="table")
  reason="RECEIPT_BINDING_MISMATCH";assert(matched)
@@ -145,7 +128,7 @@ local ok,consumed,effect=pcall(function()
  reason="COMMAND_NOT_OBSERVED";assert(receipt.started==true)
  reason="SCOPE_CHANGED";assert(sameScope(receipt))
  local before=receipt.before
- reason="BEFORE_BINDING_MISMATCH";assert(before.fingerprint=={json.dumps(fingerprint)})
+ reason="BEFORE_BINDING_MISMATCH";assert(before.fingerprint=={j(fingerprint)})
  reason="CORE_BUSY_OR_UNKNOWN";assert(UI.IsGameCoreBusy()==false)
  reason=(receipt.chargeEvents or 0)>0 and "CHARGE_EVENT_MISMATCH" or "CHARGES_NOT_OBSERVED"
  local rawBefore,rawAfter=receipt.rawChargeBefore,receipt.rawChargeAfter
@@ -158,7 +141,7 @@ local ok,consumed,effect=pcall(function()
  reason="UNIT_LOOKUP_FAILED"
  local unit=UnitManager.GetUnit(receipt.owner,{unit_id})
  if unit then
-  reason="UNIT_IDENTITY_CHANGED";assert(unit:GetID()=={unit_id} and unit:GetOwner()==receipt.owner)
+  reason="UNIT_IDENTITY_CHANGED";unit=wUnit(receipt.owner,{unit_id},"UNIT_IDENTITY_CHANGED",true)
   reason="UNIT_POSITION_CHANGED";assert(unit:GetX()==before.x and unit:GetY()==before.y)
   local charges=unit:GetBuildCharges()
   reason="UNIT_CHARGES_MISMATCH"
@@ -195,17 +178,18 @@ print("CONTRIBUTION_OBSERVED|{token}|unit:{unit_id}|receipt:"..(matched and "mat
  .."|removed:"..tostring(facts.removed).."|removedSeq:"..tostring(facts.removedSeq)
  .."|completed:"..tostring(facts.completed).."|completedSeq:"..tostring(facts.completedSeq).."|invalid:"..tostring(facts.invalid)
  .."|reason:"..(ok and "CONFIRMED" or reason))
-if ok then retireContribution(receipt);print("CONTRIBUTION_CONFIRMED|"..receipt.token.."|{unit_id}|"..receipt.before.fingerprint.."|"..consumed.."|"..effect) end
-print("{SENTINEL}")
-'''
+if ok then wRetire(receipt);print("CONTRIBUTION_CONFIRMED|"..receipt.token.."|{unit_id}|"..receipt.before.fingerprint.."|"..consumed.."|"..effect) end
+''', _CONTEXT)
 
 
 def confirm_contribution(rows: list[str], unit_id: int, token: str, fingerprint: str) -> str | None:
-    rows = [row.split("|") for row in rows if row.startswith("CONTRIBUTION_CONFIRMED|")]
-    if len(rows) == 1 and len(rows[0]) == 6:
-        row = rows[0]
-        if (row[1:4] == [token, str(unit_id), fingerprint]
-                and row[4].isdigit() and int(row[4]) > 0
-                and re.fullmatch(r"progress:[\d.]+->[\d.]+|completed:event", row[5])):
-            return f"SACRIFICED|unit:{row[2]}|charges:{row[4]}|{row[5]}"
+    row = one_row(rows, "CONTRIBUTION_CONFIRMED|", 6)
+    if row is None or row[1:4] != [token, str(unit_id), fingerprint]:
+        return None
+    try:
+        native_integer(row[4], minimum=1)
+    except ValueError:
+        return None
+    if re.fullmatch(r"progress:[\d.]+->[\d.]+|completed:event", row[5]):
+        return f"SACRIFICED|unit:{row[2]}|charges:{row[4]}|{row[5]}"
     return None

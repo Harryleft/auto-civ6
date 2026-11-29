@@ -5,6 +5,7 @@ import uuid
 
 from civ_mcp.observation import Observation
 from civ_mcp.lua._helpers import SENTINEL
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows, valid_cells
 from civ_mcp.lua.models import GameNotification
 from civ_mcp.lua.turn_readiness import LUA_TURN_READINESS
 
@@ -262,7 +263,8 @@ print("{SENTINEL}")
 
 
 def build_notifications_query() -> str:
-    return """
+    return LUA_JSON + r"""
+local rows,emit=rowSink()
 local me = Game.GetLocalPlayer()
 local nm = NotificationManager
 local listed, list = pcall(function() return nm.GetList(me) end)
@@ -270,7 +272,7 @@ local total = 0
 local emitted = 0
 local complete = listed and type(list) == "table"
 local function notificationText(value)
-    return tostring(Locale.Lookup(value or "") or ""):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+    return tostring(Locale.Lookup(value or "") or ""):gsub("|", "/"):gsub("[\r\n]+", " ")
 end
 if complete then
     total = #list
@@ -290,43 +292,60 @@ if complete then
                 pcall(function() x, y = entry:GetLocation() end)
                 if x == nil then x = -1 end
                 if y == nil then y = -1 end
-                print("NOTIF|" .. typeName .. "|" .. msg .. "|" .. turn .. "|" .. x .. "," .. y .. "|" .. summary)
+                emit("NOTIF", typeName, msg, turn, x, y, summary)
                 emitted = emitted + 1
             end
         end)
         if not ok then complete = false end
     end
 end
-if not complete then print("NOTIFICATION_READ_INCOMPLETE") end
-print("TOTAL|" .. total .. "|" .. emitted)
+if not complete then emit("NOTIFICATION_READ_INCOMPLETE") end
+emit("TOTAL", total, emitted)
+print("NOTIF|"..encode({schema_version=1,rows=rows}))
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
 
-def parse_notifications_response(lines: list[str]) -> list[GameNotification]:
-    notifs = []
-    for line in lines:
-        if not line.startswith("NOTIF|"):
-            continue
-        parts = line.split("|")
-        if len(parts) < 5:
-            continue
+def _notification_records(lines):
+    native = bool(lines and isinstance(lines[0], list)) or any(
+        isinstance(line, str) and line.startswith("NOTIF|{") for line in lines
+    )
+    if native and not (lines and isinstance(lines[0], list)):
+        return decode_rows(lines, "NOTIF"), True
+    return (lines if native else [line.split("|") for line in lines]), native
+
+
+def _notification(parts, native: bool) -> GameNotification:
+    if native:
+        if len(parts) != 7 or not parts[1] or not valid_cells(parts[1:], "ssiiis"):
+            raise ValueError("truncated or unexpected notification fields")
+        type_name, message, turn, x, y, summary = parts[1:]
+    else:
         x_str, y_str = parts[4].split(",")
-        type_name = parts[1]
-        is_action = any(kw in type_name.upper() for kw in _ACTION_KEYWORDS)
-        hint = NOTIFICATION_TOOL_MAP.get(type_name)
-        notifs.append(
-            GameNotification(
-                type_name=type_name,
-                message=parts[2],
-                turn=int(parts[3]),
-                x=int(x_str),
-                y=int(y_str),
-                is_action_required=is_action,
-                resolution_hint=hint,
-                summary=parts[5] if len(parts) > 5 else "",
-            )
-        )
+        type_name, message, turn, x, y = parts[1], parts[2], parts[3], x_str, y_str
+        summary = parts[5] if len(parts) > 5 else ""
+    return GameNotification(
+        type_name=type_name,
+        message=message,
+        turn=int(turn),
+        x=int(x),
+        y=int(y),
+        is_action_required=any(kw in type_name.upper() for kw in _ACTION_KEYWORDS),
+        resolution_hint=NOTIFICATION_TOOL_MAP.get(type_name),
+        summary=summary,
+    )
+
+
+def parse_notifications_response(lines: list[str]) -> list[GameNotification]:
+    records, native = _notification_records(lines)
+    notifs = []
+    for parts in records:
+        if not parts or parts[0] != "NOTIF":
+            continue
+        if native:
+            notifs.append(_notification(parts, True))
+        elif len(parts) >= 5:
+            notifs.append(_notification(parts, False))
     return notifs
 
 
@@ -344,27 +363,32 @@ def parse_end_turn_blocking(lines: list[str]) -> list[tuple[str, str]]:
 
 
 def observe_notifications_response(lines: list[str]) -> Observation[list[GameNotification]]:
+    try:
+        records, native = _notification_records(lines)
+    except (ValueError, TypeError, IndexError, OverflowError) as exc:
+        return Observation([], (f"Notification completeness unknown: {exc}",))
     value, totals, problems = [], [], []
-    for row in lines:
-        parts = row.split("|")
+    for parts in records:
         try:
             if parts[0] == "TOTAL":
-                if len(parts) != 3 or not all(part.isdecimal() for part in parts[1:]):
+                if len(parts) != 3:
+                    raise ValueError("invalid notification counts")
+                if native:
+                    if not valid_cells(parts[1:], "ii") or any(type(part) is not int or part < 0 for part in parts[1:]):
+                        raise ValueError("invalid notification counts")
+                elif not all(part.isdecimal() for part in parts[1:]):
                     raise ValueError("invalid notification counts")
                 total, emitted = map(int, parts[1:])
                 if emitted > total:
                     raise ValueError("emitted notifications exceed total")
                 totals.append((total, emitted))
-            elif parts[0] == "NOTIF" and len(parts) in (5, 6) and parts[1]:
-                parsed = parse_notifications_response([row])
-                if len(parsed) != 1:
-                    raise ValueError("unparsed notification")
-                value.extend(parsed)
-            elif row == "NOTIFICATION_READ_INCOMPLETE":
+            elif parts[0] == "NOTIF" and (native or (len(parts) in (5, 6) and parts[1])):
+                value.append(_notification(parts, native))
+            elif parts == ["NOTIFICATION_READ_INCOMPLETE"]:
                 raise ValueError("native notification entry could not be read")
             else:
                 raise ValueError("malformed notification row")
-        except (ValueError, TypeError, IndexError) as exc:
+        except (ValueError, TypeError, IndexError, OverflowError) as exc:
             problems.append(f"Notification completeness unknown: {exc}")
     if len(totals) != 1 or totals[0][1] != len(value):
         problems.append("Notification completeness unknown: missing, duplicate or mismatched counts")

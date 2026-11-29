@@ -454,6 +454,25 @@ async def _narrate_tool(
     return await _logged(ctx, name, params, run)
 
 
+def _simple_tool(name: str, params: str = "", *, method: str | None = None, narrator: str | None = None, kw_only=()):
+    method = method or name
+    source = f"async def {name}(ctx: Context{', ' if params else ''}{params}) -> str:\n"
+    source += f"    return await _simple_dispatch(ctx, {name!r}, {method!r}, {narrator!r}, {kw_only!r}, locals())"
+    exec(compile(source, __file__, "exec"), globals())
+    globals()[name].__game_state_method__ = method
+    globals()[name] = _tool(name)(globals()[name])
+
+
+async def _simple_dispatch(ctx: Context, name: str, method: str, narrator: str | None, kw_only, values: dict) -> str:
+    values.pop("ctx")
+    keywords = values if kw_only == "*" else {k: v for k, v in values.items() if k in kw_only}
+    positional = [] if kw_only == "*" else [v for k, v in values.items() if k not in kw_only]
+    call = lambda: getattr(_get_game(ctx), method)(*positional, **keywords)
+    if narrator:
+        return await _narrate_tool(ctx, name, values, call, getattr(nr, narrator))
+    return await _logged(ctx, name, values, call)
+
+
 @_tool("get_game_snapshot")
 async def get_game_snapshot(ctx: Context) -> str:
     return await _json_read(ctx, "get_game_snapshot", {}, lambda: read_snapshot(_get_game(ctx)), extra={"scope": "current_player"})
@@ -572,12 +591,7 @@ async def get_game_overview(ctx: Context) -> str:
     return await _logged(ctx, "get_game_overview", {}, _run)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_combat_preview"))
-async def get_combat_preview(ctx: Context, unit_id: EntityId, target_x: int, target_y: int) -> str:
-    gs = _get_game(ctx)
-    return await _logged(ctx, "get_combat_preview",
-                         {"unit_id": unit_id, "target_x": target_x, "target_y": target_y},
-                         lambda: gs.get_combat_preview(unit_id, target_x, target_y))
+_simple_tool('get_combat_preview', 'unit_id: EntityId, target_x: int, target_y: int')
 
 
 @result_tool(mcp, annotations=tool_annotations("get_units"))
@@ -609,12 +623,7 @@ async def get_unit_formations(ctx: Context, unit_id: EntityId) -> str:
     return await _logged(ctx, "get_unit_formations", {"unit_id": unit_id}, run)
 
 
-@result_tool(mcp, annotations=tool_annotations("set_unit_formation"))
-async def set_unit_formation(ctx: Context, unit_id: EntityId, action: str,
-                             target_unit_id: EntityId | None = None) -> str:
-    params = {"unit_id": unit_id, "action": action, "target_unit_id": target_unit_id}
-    return await _logged(ctx, "set_unit_formation", params,
-                         lambda: _get_game(ctx).change_unit_formation(**params))
+_simple_tool('set_unit_formation', 'unit_id: EntityId, action: str, target_unit_id: EntityId | None=None', method='change_unit_formation', kw_only='*')
 
 
 @result_tool(mcp, annotations=tool_annotations("get_spies"))
@@ -721,9 +730,7 @@ async def get_map_area(
     return result
 
 
-@_tool("get_settle_advisor")
-async def get_settle_advisor(ctx: Context, unit_id: EntityId) -> str:
-    return await _logged(ctx, "get_settle_advisor", {"unit_id": unit_id}, lambda: _get_game(ctx).get_settle_advisor(unit_id))
+_simple_tool('get_settle_advisor', 'unit_id: EntityId')
 
 
 @_tool("get_pathing_estimate")
@@ -758,9 +765,7 @@ async def get_global_settle_advisor(ctx: Context,
     return await _logged(ctx, "get_global_settle_advisor", dict(limit=limit, offset=offset, center_x=center_x, center_y=center_y, radius=radius), _run)
 
 
-@_tool("get_builder_tasks")
-async def get_builder_tasks(ctx: Context) -> str:
-    return await _narrate_tool(ctx, "get_builder_tasks", {}, _get_game(ctx).get_builder_tasks, nr.narrate_builder_tasks)
+_simple_tool('get_builder_tasks', '', narrator='narrate_builder_tasks')
 
 
 @_tool("get_empire_resources")
@@ -771,24 +776,16 @@ async def get_empire_resources(ctx: Context) -> str:
     return await _logged(ctx, "get_empire_resources", {}, _run)
 
 
-@_tool("get_strategic_map")
-async def get_strategic_map(ctx: Context) -> str:
-    return await _narrate_tool(ctx, "get_strategic_map", {}, _get_game(ctx).get_strategic_map, nr.narrate_strategic_map)
+_simple_tool('get_strategic_map', '', narrator='narrate_strategic_map')
 
 
-@_tool("get_diplomacy")
-async def get_diplomacy(ctx: Context) -> str:
-    return await _narrate_tool(ctx, "get_diplomacy", {}, _get_game(ctx).get_diplomacy, nr.narrate_diplomacy)
+_simple_tool('get_diplomacy', '', narrator='narrate_diplomacy')
 
 
-@_tool("get_tech_civics")
-async def get_tech_civics(ctx: Context) -> str:
-    return await _narrate_tool(ctx, "get_tech_civics", {}, _get_game(ctx).get_tech_civics, nr.narrate_tech_civics)
+_simple_tool('get_tech_civics', '', narrator='narrate_tech_civics')
 
 
-@_tool("get_pending_trades")
-async def get_pending_trades(ctx: Context) -> str:
-    return await _narrate_tool(ctx, "get_pending_trades", {}, _get_game(ctx).get_pending_deals, nr.narrate_pending_deals)
+_simple_tool('get_pending_trades', '', method='get_pending_deals', narrator='narrate_pending_deals')
 
 
 @_tool("get_policies")
@@ -814,9 +811,7 @@ async def get_notifications(ctx: Context) -> str:
     return await _logged(ctx, "get_notifications", {}, read)
 
 
-@_tool("get_pending_diplomacy")
-async def get_pending_diplomacy(ctx: Context) -> str:
-    return await _narrate_tool(ctx, "get_pending_diplomacy", {}, _get_game(ctx).get_diplomacy_sessions, nr.narrate_diplomacy_sessions)
+_simple_tool('get_pending_diplomacy', '', method='get_diplomacy_sessions', narrator='narrate_diplomacy_sessions')
 
 
 @_tool("get_governors")
@@ -828,88 +823,49 @@ async def get_governors(ctx: Context, include_ineligible: bool = False) -> str:
     )
 
 
-@_tool("appoint_governor")
-async def appoint_governor(ctx: Context, governor_type: str) -> str:
-    return await _logged(ctx, "appoint_governor", {"governor_type": governor_type}, lambda: _get_game(ctx).appoint_governor(governor_type))
+_simple_tool('appoint_governor', 'governor_type: str')
 
 
-@_tool("assign_governor")
-async def assign_governor(
-    ctx: Context, governor_type: str, city_id: EntityId,
-    target_owner: Annotated[int, Field(ge=0, le=63, strict=True)] | None = None,
-) -> str:
-    return await _logged(
-        ctx, "assign_governor", {"governor_type": governor_type, "city_id": city_id, "target_owner": target_owner},
-        lambda: _get_game(ctx).assign_governor(governor_type, city_id, target_owner=target_owner),
-    )
+_simple_tool('assign_governor', 'governor_type: str, city_id: EntityId, target_owner: Annotated[int, Field(ge=0, le=63, strict=True)] | None=None', kw_only=('target_owner',))
 
 
-@_tool("promote_governor")
-async def promote_governor(ctx: Context, governor_type: str, promotion_type: str) -> str:
-    return await _logged(ctx, "promote_governor", {"governor_type": governor_type, "promotion_type": promotion_type}, lambda: _get_game(ctx).promote_governor(governor_type, promotion_type))
+_simple_tool('promote_governor', 'governor_type: str, promotion_type: str')
 
 
-@_tool("get_unit_promotions")
-async def get_unit_promotions(ctx: Context, unit_id: EntityId) -> str:
-    return await _narrate_tool(ctx, "get_unit_promotions", {"unit_id": unit_id}, lambda: _get_game(ctx).get_unit_promotions(unit_id), nr.narrate_unit_promotions)
+_simple_tool('get_unit_promotions', 'unit_id: EntityId', narrator='narrate_unit_promotions')
 
 
-@_tool("promote_unit")
-async def promote_unit(ctx: Context, unit_id: EntityId, promotion_type: str) -> str:
-    return await _logged(ctx, "promote_unit", {"unit_id": unit_id, "promotion_type": promotion_type}, lambda: _get_game(ctx).promote_unit(unit_id, promotion_type))
+_simple_tool('promote_unit', 'unit_id: EntityId, promotion_type: str')
 
 
-@_tool("get_city_states")
-async def get_city_states(ctx: Context) -> str:
-    return await _narrate_tool(ctx, "get_city_states", {}, _get_game(ctx).get_city_states, nr.narrate_city_states)
+_simple_tool('get_city_states', '', narrator='narrate_city_states')
 
 
-@_tool("send_envoy")
-async def send_envoy(ctx: Context, player_id: EntityId) -> str:
-    return await _logged(ctx, "send_envoy", {"player_id": player_id}, lambda: _get_game(ctx).send_envoy(player_id))
+_simple_tool('send_envoy', 'player_id: EntityId')
 
 
-@_tool("get_pantheon_beliefs")
-async def get_pantheon_beliefs(ctx: Context) -> str:
-    return await _narrate_tool(ctx, "get_pantheon_beliefs", {}, _get_game(ctx).get_pantheon_status, nr.narrate_pantheon_status)
+_simple_tool('get_pantheon_beliefs', '', method='get_pantheon_status', narrator='narrate_pantheon_status')
 
 
-@_tool("choose_pantheon")
-async def choose_pantheon(ctx: Context, belief_type: str) -> str:
-    return await _logged(ctx, "choose_pantheon", {"belief_type": belief_type}, lambda: _get_game(ctx).choose_pantheon(belief_type))
+_simple_tool('choose_pantheon', 'belief_type: str')
 
 
-@_tool("get_religion_beliefs")
-async def get_religion_beliefs(ctx: Context) -> str:
-    return await _narrate_tool(ctx, "get_religion_beliefs", {}, _get_game(ctx).get_religion_founding_status, nr.narrate_religion_founding_status)
+_simple_tool('get_religion_beliefs', '', method='get_religion_founding_status', narrator='narrate_religion_founding_status')
 
 
-@_tool("found_religion")
-async def found_religion(ctx: Context, religion_type: str, follower_belief: str, founder_belief: str) -> str:
-    return await _logged(
-        ctx, "found_religion", {"religion_type": religion_type, "follower_belief": follower_belief, "founder_belief": founder_belief},
-        lambda: _get_game(ctx).found_religion(religion_type, follower_belief, founder_belief),
-    )
+_simple_tool('found_religion', 'religion_type: str, follower_belief: str, founder_belief: str')
 
 
-@_tool("upgrade_unit")
-async def upgrade_unit(ctx: Context, unit_id: EntityId) -> str:
-    return await _logged(ctx, "upgrade_unit", {"unit_id": unit_id}, lambda: _get_game(ctx).upgrade_unit(unit_id))
+_simple_tool('upgrade_unit', 'unit_id: EntityId')
 
 
-@_tool("get_dedications")
-async def get_dedications(ctx: Context) -> str:
-    return await _narrate_tool(ctx, "get_dedications", {}, _get_game(ctx).get_dedications, nr.narrate_dedications)
+_simple_tool('get_dedications', '', narrator='narrate_dedications')
 
 
-@_tool("choose_dedication")
-async def choose_dedication(ctx: Context, dedication_index: EntityId) -> str:
-    return await _logged(ctx, "choose_dedication", {"dedication_index": dedication_index}, lambda: _get_game(ctx).choose_dedication(dedication_index))
+_simple_tool('choose_dedication', 'dedication_index: EntityId')
 
 
-@_tool("get_trade_options")
-async def get_trade_options(ctx: Context, other_player_id: EntityId) -> str:
-    return await _narrate_tool(ctx, "get_trade_options", {"other_player_id": other_player_id}, lambda: _get_game(ctx).get_deal_options(other_player_id), nr.narrate_deal_options)
+_simple_tool('get_trade_options', 'other_player_id: EntityId', method='get_deal_options', narrator='narrate_deal_options')
 
 
 @result_tool(mcp, annotations=tool_annotations("respond_to_trade"))
@@ -947,6 +903,21 @@ async def negotiate_incoming_trade(
     )
 
 
+def _trade_items(gold: int, gold_per_turn: int, resources: str, favor: int, open_borders: bool) -> list[dict]:
+    items = []
+    if gold > 0:
+        items.append({"type": "GOLD", "amount": gold, "duration": 0})
+    if gold_per_turn > 0:
+        items.append({"type": "GOLD", "amount": gold_per_turn, "duration": 30})
+    items.extend({"type": "RESOURCE", "name": res.strip(), "amount": 1, "duration": 30}
+                 for res in resources.split(",") if res.strip())
+    if favor > 0:
+        items.append({"type": "FAVOR", "amount": favor})
+    if open_borders:
+        items.append({"type": "AGREEMENT", "subtype": "OPEN_BORDERS"})
+    return items
+
+
 @result_tool(mcp, annotations=tool_annotations("propose_trade"))
 async def propose_trade(
     ctx: Context,
@@ -969,36 +940,8 @@ async def propose_trade(
         return "Error: joint_war_type requires an explicit joint_war_target"
     gs = _get_game(ctx)
 
-    offer_items: list[dict] = []
-    request_items: list[dict] = []
-    if offer_gold > 0:
-        offer_items.append({"type": "GOLD", "amount": offer_gold, "duration": 0})
-    if offer_gold_per_turn > 0:
-        offer_items.append(
-            {"type": "GOLD", "amount": offer_gold_per_turn, "duration": 30}
-        )
-    for res in (r.strip() for r in offer_resources.split(",") if r.strip()):
-        offer_items.append(
-            {"type": "RESOURCE", "name": res, "amount": 1, "duration": 30}
-        )
-    if offer_favor > 0:
-        offer_items.append({"type": "FAVOR", "amount": offer_favor})
-    if offer_open_borders:
-        offer_items.append({"type": "AGREEMENT", "subtype": "OPEN_BORDERS"})
-    if request_gold > 0:
-        request_items.append({"type": "GOLD", "amount": request_gold, "duration": 0})
-    if request_gold_per_turn > 0:
-        request_items.append(
-            {"type": "GOLD", "amount": request_gold_per_turn, "duration": 30}
-        )
-    for res in (r.strip() for r in request_resources.split(",") if r.strip()):
-        request_items.append(
-            {"type": "RESOURCE", "name": res, "amount": 1, "duration": 30}
-        )
-    if request_favor > 0:
-        request_items.append({"type": "FAVOR", "amount": request_favor})
-    if request_open_borders:
-        request_items.append({"type": "AGREEMENT", "subtype": "OPEN_BORDERS"})
+    offer_items = _trade_items(offer_gold, offer_gold_per_turn, offer_resources, offer_favor, offer_open_borders)
+    request_items = _trade_items(request_gold, request_gold_per_turn, request_resources, request_favor, request_open_borders)
     if joint_war_target > 0:
         war_item = {"type": "WAR_AGREEMENT", "target": joint_war_target}
         if joint_war_type is not None:
@@ -1008,39 +951,13 @@ async def propose_trade(
     if not offer_items and not request_items:
         return "Error: must specify at least one offer or request item"
 
-    if mode == "test":
-        return await _logged(
-            ctx,
-            "test_trade",
-            {
-                "other_player_id": other_player_id,
-                "offer_items": offer_items,
-                "request_items": request_items,
-            },
-            lambda: gs.test_trade(other_player_id, offer_items, request_items),
-        )
-
-    return await _logged(
-        ctx,
-        "propose_trade",
-        {
-            "other_player_id": other_player_id,
-            "offer_items": offer_items,
-            "request_items": request_items,
-        },
-        lambda: gs.propose_trade(other_player_id, offer_items, request_items),
-    )
+    tool = "test_trade" if mode == "test" else "propose_trade"
+    params = {"other_player_id": other_player_id, "offer_items": offer_items, "request_items": request_items}
+    call = gs.test_trade if mode == "test" else gs.propose_trade
+    return await _logged(ctx, tool, params, lambda: call(other_player_id, offer_items, request_items))
 
 
-@result_tool(mcp, annotations=tool_annotations("propose_peace"))
-async def propose_peace(ctx: Context, other_player_id: EntityId) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "propose_peace",
-        {"other_player_id": other_player_id},
-        lambda: gs.propose_peace(other_player_id),
-    )
+_simple_tool('propose_peace', 'other_player_id: EntityId')
 
 
 @result_tool(mcp, annotations=tool_annotations("set_policies"))
@@ -1062,26 +979,10 @@ async def set_policies(ctx: Context, assignments: str) -> str:
                          validation_error=error)
 
 
-@result_tool(mcp, annotations=tool_annotations("respond_to_diplomacy"))
-async def respond_to_diplomacy(
-    ctx: Context, other_player_id: EntityId, response: str
-) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "respond_to_diplomacy",
-        {"other_player_id": other_player_id, "response": response},
-        lambda: gs.diplomacy_respond(other_player_id, response),
-    )
+_simple_tool('respond_to_diplomacy', 'other_player_id: EntityId, response: str', method='diplomacy_respond')
 
 
-@result_tool(mcp, annotations=tool_annotations("close_diplomacy_session"))
-async def close_diplomacy_session(ctx: Context, other_player_id: EntityId) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx, "close_diplomacy_session", {"other_player_id": other_player_id},
-        lambda: gs.close_diplomacy_session(other_player_id),
-    )
+_simple_tool('close_diplomacy_session', 'other_player_id: EntityId')
 
 
 @result_tool(mcp, annotations=tool_annotations("send_diplomatic_action"))
@@ -1200,24 +1101,13 @@ async def unit_action(
                          validation_error="Error: " + issues[0]["message"] if issues else None)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_artifact_choices"))
-async def get_artifact_choices(ctx: Context) -> str:
-    return await _logged(ctx, "get_artifact_choices", {}, lambda: _get_game(ctx).get_artifact_choices())
+_simple_tool('get_artifact_choices', '')
 
 
-@result_tool(mcp, annotations=tool_annotations("choose_artifact"))
-async def choose_artifact(ctx: Context, unit_id: EntityId, artifact_index: EntityId,
-                          player_id: Annotated[int, Field(ge=0, le=63, strict=True)]) -> str:
-    return await _logged(ctx, "choose_artifact", {"unit_id": unit_id, "artifact_index": artifact_index, "player_id": player_id},
-                         lambda: _get_game(ctx).choose_artifact(unit_id, artifact_index, player_id))
+_simple_tool('choose_artifact', 'unit_id: EntityId, artifact_index: EntityId, player_id: Annotated[int, Field(ge=0, le=63, strict=True)]')
 
 
-@result_tool(mcp, annotations=tool_annotations("skip_remaining_units"))
-async def skip_remaining_units(ctx: Context) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx, "skip_remaining_units", {}, lambda: gs.skip_remaining_units()
-    )
+_simple_tool('skip_remaining_units', '')
 
 
 @result_tool(mcp, annotations=tool_annotations("set_city_production"))
@@ -1244,26 +1134,7 @@ async def set_city_production(
     )
 
 
-@result_tool(mcp, annotations=tool_annotations("purchase_item"))
-async def purchase_item(
-    ctx: Context,
-    city_id: EntityId,
-    item_type: str,
-    item_name: str,
-    yield_type: str = "YIELD_GOLD",
-) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "purchase_item",
-        {
-            "city_id": city_id,
-            "item_type": item_type,
-            "item_name": item_name,
-            "yield_type": yield_type,
-        },
-        lambda: gs.purchase_item(city_id, item_type, item_name, yield_type),
-    )
+_simple_tool('purchase_item', "city_id: EntityId, item_type: str, item_name: str, yield_type: str='YIELD_GOLD'")
 
 
 @result_tool(mcp, annotations=tool_annotations("set_research"))
@@ -1283,19 +1154,13 @@ async def set_research(ctx: Context, tech_or_civic: str, category: str = "tech")
     )
 
 
-@result_tool(mcp, annotations=tool_annotations("get_turn_status"))
-async def get_turn_status(ctx: Context) -> str:
-    return await _logged(ctx, "get_turn_status", {}, _get_game(ctx).get_turn_status)
+_simple_tool('get_turn_status', '')
 
 
-@result_tool(mcp, annotations=tool_annotations("end_turn"))
-async def end_turn(ctx: Context) -> str:
-    return await _logged(ctx, "end_turn", {}, _get_game(ctx).end_turn)
+_simple_tool('end_turn', '')
 
 
-@_tool("get_trade_routes")
-async def get_trade_routes(ctx: Context) -> str:
-    return await _narrate_tool(ctx, "get_trade_routes", {}, _get_game(ctx).get_trade_routes, nr.narrate_trade_routes)
+_simple_tool('get_trade_routes', '', narrator='narrate_trade_routes')
 
 
 @_tool("get_trade_destinations")
@@ -1323,9 +1188,7 @@ async def purchase_tile(ctx: Context, city_id: EntityId, x: int, y: int) -> str:
     return await _logged(ctx, "purchase_tile", {"city_id": city_id, "x": x, "y": y}, lambda journal_id: _get_game(ctx).purchase_tile(city_id, x, y, journal_id=journal_id), pass_journal_id=True)
 
 
-@_tool("change_government")
-async def change_government(ctx: Context, government_type: str) -> str:
-    return await _logged(ctx, "change_government", {"government_type": government_type}, lambda: _get_game(ctx).change_government(government_type))
+_simple_tool('change_government', 'government_type: str')
 
 
 @_tool("get_great_people")
@@ -1358,14 +1221,10 @@ async def reject_great_person(ctx: Context, individual_id: EntityId) -> str:
     return await _logged(ctx, "reject_great_person", {"id": individual_id}, lambda: _get_game(ctx).reject_great_person(individual_id))
 
 
-@_tool("get_world_congress")
-async def get_world_congress(ctx: Context) -> str:
-    return await _narrate_tool(ctx, "get_world_congress", {}, _get_game(ctx).get_world_congress, nr.narrate_world_congress)
+_simple_tool('get_world_congress', '', narrator='narrate_world_congress')
 
 
-@_tool("open_world_congress")
-async def open_world_congress(ctx: Context) -> str:
-    return await _logged(ctx, "open_world_congress", {}, _get_game(ctx).open_world_congress)
+_simple_tool('open_world_congress', '')
 
 
 @_tool("queue_wc_votes")
@@ -1376,9 +1235,7 @@ async def queue_wc_votes(ctx: Context, votes: str) -> str:
                          validation_error=f"Error: {issues[0]['message']}" if issues else None)
 
 
-@_tool("get_victory_progress")
-async def get_victory_progress(ctx: Context) -> str:
-    return await _narrate_tool(ctx, "get_victory_progress", {}, _get_game(ctx).get_victory_progress, nr.narrate_victory_progress)
+_simple_tool('get_victory_progress', '', narrator='narrate_victory_progress')
 
 
 @_tool("get_religion_defense")
@@ -1387,19 +1244,13 @@ async def get_religion_defense(ctx: Context) -> str:
     return await _narrate_tool(ctx, "get_religion_defense", {}, _get_game(ctx).get_religion_defense, narrate)
 
 
-@_tool("get_religion_spread")
-async def get_religion_spread(ctx: Context) -> str:
-    return await _narrate_tool(ctx, "get_religion_spread", {}, _get_game(ctx).get_religion_status, nr.narrate_religion_status)
+_simple_tool('get_religion_spread', '', method='get_religion_status', narrator='narrate_religion_status')
 
 
-@_tool("set_city_focus")
-async def set_city_focus(ctx: Context, city_id: EntityId, focus: str) -> str:
-    return await _logged(ctx, "set_city_focus", {"city_id": city_id, "focus": focus}, lambda: _get_game(ctx).set_city_focus(city_id, focus))
+_simple_tool('set_city_focus', 'city_id: EntityId, focus: str')
 
 
-@_tool("dismiss_popup")
-async def dismiss_popup(ctx: Context) -> str:
-    return await _logged(ctx, "dismiss_popup", {}, _get_game(ctx).dismiss_popup)
+_simple_tool('dismiss_popup', '')
 
 
 @_tool("run_lua")
@@ -1407,19 +1258,13 @@ async def run_lua(ctx: Context, code: str, context: str = "gamecore") -> str:
     return await _logged(ctx, "run_lua", {"context": context}, lambda: _get_game(ctx).execute_lua(code, context))
 
 
-@_tool("save_game")
-async def save_game(ctx: Context, save_name: str) -> str:
-    return await _logged(ctx, "save_game", {"save_name": save_name}, lambda: _get_game(ctx).save_game(save_name))
+_simple_tool('save_game', 'save_name: str')
 
 
-@_tool("list_saves")
-async def list_saves(ctx: Context) -> str:
-    return await _logged(ctx, "list_saves", {}, _get_game(ctx).list_saves)
+_simple_tool('list_saves', '')
 
 
-@_tool("load_save")
-async def load_save(ctx: Context, save_index: EntityId) -> str:
-    return await _logged(ctx, "load_save", {"save_index": save_index}, lambda: _get_game(ctx).load_save(save_index))
+_simple_tool('load_save', 'save_index: EntityId')
 
 
 @_tool("load_game_save")
@@ -1430,24 +1275,16 @@ async def load_game_save(ctx: Context, save_name: str,
     return await _logged(ctx, "load_game_save", {"save_name": save_name, **options}, lambda: _get_game(ctx).load_game_save(save_name, **options))
 
 
-@_tool("reload_game_save")
-async def reload_game_save(ctx: Context, save_name: str) -> str:
-    return await _logged(ctx, "reload_game_save", {"save_name": save_name}, lambda: _get_game(ctx).reload_game_save(save_name))
+_simple_tool('reload_game_save', 'save_name: str')
 
 
-@_tool("kill_game")
-async def kill_game(ctx: Context) -> str:
-    return await _logged(ctx, "kill_game", {}, _get_game(ctx).kill_game)
+_simple_tool('kill_game', '')
 
 
-@_tool("return_to_main_menu")
-async def return_to_main_menu(ctx: Context) -> str:
-    return await _logged(ctx, "return_to_main_menu", {}, _get_game(ctx).return_to_main_menu)
+_simple_tool('return_to_main_menu', '')
 
 
-@_tool("launch_game")
-async def launch_game(ctx: Context) -> str:
-    return await _logged(ctx, "launch_game", {}, _get_game(ctx).launch_game)
+_simple_tool('launch_game', '')
 
 
 @_tool("load_save_from_menu")
@@ -1465,9 +1302,7 @@ async def restart_run(ctx: Context, baseline: str, abandon_current_run: Annotate
                          validation_error="Error: " + issues[0]["message"] if issues else None)
 
 
-@_tool("restart_and_load")
-async def restart_and_load(ctx: Context, save_name: str | None = None) -> str:
-    return await _logged(ctx, "restart_and_load", {"save_name": save_name}, lambda: _get_game(ctx).restart_and_load(save_name))
+_simple_tool('restart_and_load', 'save_name: str | None=None')
 
 
 async def _narrate(query_fn: Callable[[], Awaitable[Any]], narrate_fn: Callable[..., str]) -> str:

@@ -1,8 +1,10 @@
 import re
-from civ_mcp.lua._helpers import SENTINEL, _bail, _lua_get_unit
+
+from civ_mcp.lua._helpers import _bail
+from civ_mcp.lua._witness import W_CORE, emit, j, one_row
 
 
-_LUA_PILLAGE_STATE = '''
+_LUA_PILLAGE_STATE = W_CORE + '''
 local function pillageState(unit)
     local x,y=unit:GetX(),unit:GetY()
     assert(type(x)=="number" and type(y)=="number" and x>=0 and y>=0)
@@ -75,49 +77,45 @@ end
 
 
 def build_pillage_preflight(unit_id: int) -> str:
-    return _LUA_PILLAGE_STATE + f'''
-{_lua_get_unit(unit_id)}
-if {unit_id} >= 65536 and unit:GetID() ~= {unit_id} then
-    {_bail("ERR:UNIT_ID_CHANGED|Runtime unit identity no longer matches")}
-end
-local known,state=pcall(pillageEligibility,unit,me)
+    return emit(f'''
+local me=Game.GetLocalPlayer()
+local unit
+local known,state=pcall(function()
+    unit=wUnit(me,{unit_id},"UNIT_ID_CHANGED")
+    return pillageEligibility(unit,me)
+end)
 if not known then print("ERR:PILLAGE_REFUSED|"..tostring(state))
 else print("PILLAGE_PREPARED|"..unit:GetID().."|"..state.x.."|"..state.y.."|"..state.fingerprint) end
-print("{SENTINEL}")
-'''
+''', _LUA_PILLAGE_STATE)
 
 
 def build_pillage_unit(unit_id: int, x: int, y: int, fingerprint: str, token: str) -> str:
-    return _LUA_PILLAGE_STATE + f'''
-{_lua_get_unit(unit_id)}
-if unit:GetID() ~= {unit_id} or unit:GetX() ~= {x} or unit:GetY() ~= {y} then
-    {_bail("ERR:PILLAGE_TARGET_CHANGED|Original unit or position changed; no action submitted")}
-end
-local known,state,operation=pcall(pillageEligibility,unit,me)
+    return emit(f'''
+local me=Game.GetLocalPlayer()
+local unit
+local known,state,operation=pcall(function()
+    unit=wUnit(me,{unit_id},"PILLAGE_TARGET_CHANGED",true)
+    assert(unit:GetX()=={x} and unit:GetY()=={y},"PILLAGE_TARGET_CHANGED")
+    return pillageEligibility(unit,me)
+end)
 if not known then {_bail('ERR:PILLAGE_REFUSED|Atomic eligibility or target unavailable; no action submitted')} end
-if state.fingerprint ~= "{fingerprint}" then
+if state.fingerprint ~= {j(fingerprint)} then
     {_bail("ERR:PILLAGE_TARGET_CHANGED|Original target changed; no action submitted")}
 end
-__civmcpPillageRequest={{token="{token}",owner=me,id=unit:GetID(),
-    civ=PlayerConfigurations[me]:GetCivilizationTypeName(),seed=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),
-    turn=Game.GetCurrentGameTurn(),before=state,entered=true}}
+__civmcpPillageRequest=wScope(me,{{token={j(token)},id=unit:GetID(),before=state,entered=true}})
 UnitManager.RequestOperation(unit,operation.Hash)
 print("OK:PILLAGE_REQUESTED|unit:"..unit:GetID())
-print("{SENTINEL}")
-'''
+''', _LUA_PILLAGE_STATE)
 
 
 def build_pillage_query(unit_id: int, token: str) -> str:
-    return _LUA_PILLAGE_STATE + f'''
+    return emit(f'''
 local me=Game.GetLocalPlayer()
 local record=__civmcpPillageRequest
-local unit=UnitManager.GetUnit(me,{unit_id})
 local known,state=pcall(function()
-    assert(record and record.token=="{token}" and record.entered==true)
-    assert(record.owner==me and record.turn==Game.GetCurrentGameTurn())
-    assert(record.civ==PlayerConfigurations[me]:GetCivilizationTypeName())
-    assert(record.seed==GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"))
-    assert(unit and unit:GetID()==record.id and unit:GetOwner()==me)
+    assert(record and record.token=={j(token)} and record.id=={unit_id} and record.entered==true)
+    assert(sameScope(record),"SCOPE_CHANGED_OR_UNKNOWN")
+    local unit=wUnit(me,{unit_id},"UNIT_ID_CHANGED",true)
     assert(UI.IsGameCoreBusy()==false)
     local now=pillageState(unit)
     assert(now.x==record.before.x and now.y==record.before.y)
@@ -136,15 +134,13 @@ if known then
     print("PILLAGE_DAMAGE|"..record.token.."|"..record.owner.."|"..record.id
         .."|"..record.before.x.."|"..record.before.y.."|"..record.before.fingerprint.."|"..state)
 end
-print("{SENTINEL}")
-'''
+''', _LUA_PILLAGE_STATE)
 
 
 def confirm_pillage(rows: list[str], owner: int, unit_id: int, token: str, target: tuple[int, int], fingerprint: str) -> str | None:
-    rows = [row.split("|") for row in rows if row.startswith("PILLAGE_DAMAGE|")]
-    if len(rows) != 1 or len(rows[0]) != 8:
+    row = one_row(rows, "PILLAGE_DAMAGE|", 8)
+    if row is None:
         return None
-    row = rows[0]
     x, y = target
     if (row[1:7] == [token, str(owner),
                     str(unit_id), str(x), str(y),

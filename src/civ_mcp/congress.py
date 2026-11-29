@@ -7,9 +7,10 @@ from dataclasses import dataclass
 
 from civ_mcp.actions import _action_result
 from civ_mcp.connection import LuaError
+from civ_mcp.pending import latch_scope_invalidation, world_conflict, world_identity
 from civ_mcp.results import ResultText
 from civ_mcp.submission import complete_submission, enter_submission, observe_submission
-from civ_mcp.lua._helpers import native_game_identity, native_integer
+from civ_mcp.lua._helpers import native_integer
 from civ_mcp.lua.congress import build_congress_receipt, build_congress_scope_guard, build_open_world_congress, build_register_wc_voter, build_hotseat_congress_handoff
 
 
@@ -44,8 +45,8 @@ class CongressProgress:
     def invalidate_scope(self) -> None:
         self.completed = None
         if self.request:
-            self.request.invalidated = True
-            self.request.world_invalidated = True
+            self.request.invalidated = latch_scope_invalidation(self.request.invalidated, self.pending)
+            self.request.world_invalidated = self.request.world_invalidated or self.request.invalidated
 
     def unknown(self) -> str:
         q = self.request
@@ -59,10 +60,9 @@ class CongressProgress:
         if len(scopes) != 1 or len(scopes[0]) != 6:
             raise ValueError('Congress world scope unavailable')
         _, owner, civ, seed, turn, stage = scopes[0]
-        _, seed_number = native_game_identity(civ, seed)
         if stage not in _STAGES:
             raise ValueError('Congress stage unavailable')
-        player = native_integer(owner, minimum=0, maximum=63)
+        civ, seed_number, player = world_identity(civ, seed, owner)
         return (str(player), civ, str(seed_number)), native_integer(turn, minimum=0), stage
 
     async def confirm(self, conn) -> str:
@@ -81,7 +81,7 @@ class CongressProgress:
                     observed_world, observed_turn, _ = self.scope([row])
                 except ValueError:
                     continue
-                if observed_world != q.world or observed_turn < q.turn:
+                if world_conflict(q.world, observed_world) or observed_turn < q.turn:
                     q.invalidated = True
                     if observed_world[2] != q.world[2] or observed_turn < q.turn:
                         q.world_invalidated = True

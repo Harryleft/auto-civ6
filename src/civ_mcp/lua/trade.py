@@ -3,25 +3,20 @@ from __future__ import annotations
 import json
 
 from civ_mcp.lua._helpers import SENTINEL
+from civ_mcp.lua._query_lib import (
+    LUA_INT, LUA_LOCALIZED, LUA_PLAYER_SCOPE, LUA_READ_SAFE, LUA_TOKEN_RECEIPT, LUA_TRADE_EXIT,
+)
 
 
-def _scope() -> str:
-    return '''
-local function currentScope()
- local me=Game.GetLocalPlayer()
- local seed=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")
- local civ=PlayerConfigurations[me]:GetCivilizationTypeName()
- if type(me)~="number" or me<0 or type(seed)~="number" or type(civ)~="string" then error("world unknown") end
- return tostring(me).."|"..civ.."|"..tostring(seed)
-end
-'''
+def _scope(*, safe: bool = False) -> str:
+    return LUA_PLAYER_SCOPE + (LUA_READ_SAFE if safe else "")
 
 
 def build_observer_install(nonce: str) -> str:
-    return _scope() + f'''
+    return _scope(safe=True) + f'''
 local nonce={json.dumps(nonce)}
-local ok,scope=pcall(currentScope)
-if not ok then print("DIPLO_OBSERVER|UNKNOWN|WORLD"); return end
+local scope=observed(currentScope)
+if not scope then print("DIPLO_OBSERVER|UNKNOWN|WORLD"); return end
 if ContextPtr:GetID()~="DiplomacyActionView" then print("DIPLO_OBSERVER|UNKNOWN|CONTEXT"); return end
 local old=__civmcp_diplomacy
 if old and old.nonce==nonce then
@@ -36,10 +31,10 @@ if old then
 end
 local observer={{nonce=nonce,scope=scope,seq=0,diagnosticSeq=0,records={{}}}}
 local function boundTrade(sid)
- local valid,now=pcall(currentScope)
+ local now=observed(currentScope)
  local me=Game.GetLocalPlayer()
  local trade=observer.trade
- if not valid or now~=observer.scope or not trade or trade.finished or type(sid)~="number" or trade.sid~=sid then return nil end
+ if now~=observer.scope or not trade or trade.finished or type(sid)~="number" or trade.sid~=sid then return nil end
  local info=DiplomacyManager.GetSessionInfo(sid)
  if not info or not ((info.FromPlayer==me and info.ToPlayer==trade.target) or (info.FromPlayer==trade.target and info.ToPlayer==me)) then return nil end
  return trade
@@ -62,9 +57,9 @@ observer.statementHandler=function(from,to,k)
    trade.latestEvent=diagnostic
   end
  end
- local valid,now=pcall(currentScope)
+ local now=observed(currentScope)
  local me=Game.GetLocalPlayer()
- if not valid or now~=observer.scope or (from~=me and to~=me) or type(k)~="table" or type(k.SessionID)~="number" or k.FromPlayer~=from then return end
+ if now~=observer.scope or (from~=me and to~=me) or type(k)~="table" or type(k.SessionID)~="number" or k.FromPlayer~=from then return end
  local other=from==me and to or from
  local sid=k.SessionID
  local info=DiplomacyManager.GetSessionInfo(sid)
@@ -85,8 +80,8 @@ observer.statementHandler=function(from,to,k)
  end
 end
 observer.closedHandler=function(sid)
- local valid,now=pcall(currentScope)
- if not valid or now~=observer.scope then return end
+ local now=observed(currentScope)
+ if now~=observer.scope then return end
  observer.seq=observer.seq+1
  if observer.records[sid] then observer.records[sid].closed=true end
  if observer.trade and observer.trade.sid==sid then observer.trade.closed=true end
@@ -110,11 +105,11 @@ print("{SENTINEL}")
 
 
 def _observer(nonce: str, *, incoming: bool = False) -> str:
-    return _scope() + f'''
+    return _scope(safe=True) + f'''
 local observer=__civmcp_diplomacy
-local ok,scope=pcall(currentScope)
-{'print("INCOMING_WORLD|"..(ok and scope or "UNKNOWN"))' if incoming else ''}
-if ContextPtr:GetID()~="DiplomacyActionView" or not ok or not observer or observer.nonce~={json.dumps(nonce)} or observer.scope~=scope then
+local scope=observed(currentScope)
+{'print("INCOMING_WORLD|"..(scope or "UNKNOWN"))' if incoming else ''}
+if ContextPtr:GetID()~="DiplomacyActionView" or not scope or not observer or observer.nonce~={json.dumps(nonce)} or observer.scope~=scope then
  print("DIPLO_OBSERVER|UNKNOWN|SCOPE"); return
 end
 '''
@@ -155,19 +150,12 @@ end
 
 
 def build_choices_query(nonce: str, sid: int, target: int) -> str:
-    return _observer(nonce) + _choices(sid, target) + f'''
+    return _observer(nonce) + LUA_LOCALIZED + _choices(sid, target) + f'''
 local ok,choices,record,handler,descriptions=pcall(readChoices)
 if not ok or not choices then print("DIPLO_CHOICES|UNKNOWN"); return end
 local function hex(value)
  if type(value)~="string" then return "" end
  return (value:gsub(".",function(c)return string.format("%02x",string.byte(c))end))
-end
-local function localized(value)
- if type(value)~="string" or value=="" then return nil end
- local valid,text=pcall(Locale.Lookup,value)
- if not valid or type(text)~="string" then return nil end
- if text:match("^LOC_") then return nil end
- return text
 end
 print("DIPLO_CHOICES|KNOWN|"..record.seq)
 for _,key in ipairs(choices) do
@@ -344,15 +332,12 @@ print("TRADE|EVALUATION_RESTORED")
 
 
 def _native_agreements() -> str:
-    return '''
-local function agreementInteger(value)
- return type(value)=="number" and value==value and math.abs(value)<math.huge and value==math.floor(value)
-end
+    return LUA_INT + '''
 local function nativeAgreementItems(reason,...)
  local ok,entries=pcall(DealManager.GetPossibleDealItems,...)
  assert(ok and type(entries)=="table",reason)
  local count=0
- for key in pairs(entries) do assert(agreementInteger(key) and key>0,reason);count=count+1 end
+ for key in pairs(entries) do assert(integer(key) and key>0,reason);count=count+1 end
  for index=1,count do assert(type(entries[index])=="table",reason) end
  return entries
 end
@@ -378,26 +363,26 @@ end
 local function addOpenBorders(from)
  assert(openBordersTerms[from]==nil,"OPEN_BORDERS_DUPLICATE")
  assert(type(DealManager.GetPossibleDealItems)=="function" and DealAgreementTypes
-  and agreementInteger(DealAgreementTypes.OPEN_BORDERS),"OPEN_BORDERS_OPTIONS_UNAVAILABLE")
+  and integer(DealAgreementTypes.OPEN_BORDERS),"OPEN_BORDERS_OPTIONS_UNAVAILABLE")
  local subtype=DealAgreementTypes.OPEN_BORDERS
  local other=from==me and target or me
  local entries=nativeAgreementItems("OPEN_BORDERS_OPTIONS_UNREADABLE",from,other,DealItemTypes.AGREEMENTS,deal)
  local selected,count=nil,0
  for _,entry in ipairs(entries) do
-  assert(agreementInteger(entry.SubType),"OPEN_BORDERS_OPTIONS_UNREADABLE")
+  assert(integer(entry.SubType),"OPEN_BORDERS_OPTIONS_UNREADABLE")
   if entry.SubType==subtype then selected=entry;count=count+1 end
  end
  assert(count==1,"OPEN_BORDERS_OPTIONS_MISSING_OR_AMBIGUOUS")
- assert(type(selected.IsValid)=="boolean" and agreementInteger(selected.Duration) and selected.Duration>=0,
+ assert(type(selected.IsValid)=="boolean" and integer(selected.Duration) and selected.Duration>=0,
   "OPEN_BORDERS_OPTIONS_UNREADABLE")
  assert(selected.IsValid==true,"OPEN_BORDERS_NOT_ELIGIBLE")
  local duration,value=selected.Duration,selected.ForType
- assert(value==nil or agreementInteger(value),"OPEN_BORDERS_OPTIONS_UNREADABLE")
+ assert(value==nil or integer(value),"OPEN_BORDERS_OPTIONS_UNREADABLE")
  local item=deal:AddItemOfType(DealItemTypes.AGREEMENTS,from)
  assert(item,"OPEN_BORDERS_ITEM_UNAVAILABLE")
  item:SetSubType(subtype);item:SetDuration(duration)
  local actualValue=item:GetValueType()
- assert(agreementInteger(actualValue) and (value==nil or actualValue==value),"OPEN_BORDERS_ITEM_UNCONFIRMED")
+ assert(integer(actualValue) and (value==nil or actualValue==value),"OPEN_BORDERS_ITEM_UNCONFIRMED")
  assert(item:GetFromPlayerID()==from and item:GetType()==DealItemTypes.AGREEMENTS
   and item:GetSubType()==subtype and item:GetDuration()==duration,"OPEN_BORDERS_ITEM_UNCONFIRMED")
  openBordersTerms[from]={duration=duration,value=actualValue}
@@ -408,22 +393,21 @@ end
 
 def _war_agreements() -> str:
     return '''
-local warInteger=agreementInteger
 local function nativeWarItems(...)
  return nativeAgreementItems("WAR_OPTIONS_UNREADABLE",...)
 end
 local function addWarAgreement(from,enemy,selectedType)
- assert(from==target and warInteger(enemy) and enemy>=0 and enemy<=63 and enemy~=me and enemy~=target,"WAR_TARGET_UNAVAILABLE")
- assert(selectedType==nil or warInteger(selectedType),"WAR_TYPE_UNAVAILABLE")
+ assert(from==target and integer(enemy) and enemy>=0 and enemy<=63 and enemy~=me and enemy~=target,"WAR_TARGET_UNAVAILABLE")
+ assert(selectedType==nil or integer(selectedType),"WAR_TYPE_UNAVAILABLE")
  assert(type(DealManager.GetPossibleDealItems)=="function" and DealAgreementTypes
-  and warInteger(DealAgreementTypes.JOINT_WAR) and warInteger(DealAgreementTypes.THIRD_PARTY_WAR),"WAR_OPTIONS_UNAVAILABLE")
+  and integer(DealAgreementTypes.JOINT_WAR) and integer(DealAgreementTypes.THIRD_PARTY_WAR),"WAR_OPTIONS_UNAVAILABLE")
  local function options(owner,subtype)
   local other=owner==me and target or me
   local details=nativeWarItems(owner,other,DealItemTypes.AGREEMENTS,subtype,deal)
   local matching={}
   for _,entry in ipairs(details) do
-   assert(entry.SubType==subtype and warInteger(entry.ForType) and type(entry.Parameters)=="table"
-    and warInteger(entry.Parameters.WarType),"WAR_OPTIONS_UNREADABLE")
+   assert(entry.SubType==subtype and integer(entry.ForType) and type(entry.Parameters)=="table"
+    and integer(entry.Parameters.WarType),"WAR_OPTIONS_UNREADABLE")
    if entry.ForType==enemy then table.insert(matching,entry) end
   end
   if #matching==0 then return {} end
@@ -432,7 +416,7 @@ local function addWarAgreement(from,enemy,selectedType)
   for _,entry in ipairs(summaries) do
    if entry.SubType==subtype then
     found=found+1
-    assert(warInteger(entry.Duration) and entry.Duration>=0 and type(entry.IsValid)=="boolean","WAR_OPTIONS_UNREADABLE")
+    assert(integer(entry.Duration) and entry.Duration>=0 and type(entry.IsValid)=="boolean","WAR_OPTIONS_UNREADABLE")
     if entry.IsValid or (DealValidationResult.MISSING_DEPENDENCY~=nil and entry.ValidationResult==DealValidationResult.MISSING_DEPENDENCY) then duration=entry.Duration end
    end
   end
@@ -499,7 +483,7 @@ if not prepared then
  end
 end
 ''' if has_borders else ''
-    return _deal_guard(scope, target, sid) + _fingerprint() + f'''
+    return _deal_guard(scope, target, sid) + _fingerprint() + LUA_TOKEN_RECEIPT + f'''
 local deal=DealManager.GetWorkingDeal(DealDirection.OUTGOING,me,target)
 if not deal or deal:GetItemCount()~=0 then print("TRADE|NOT_SUBMITTED|NOT_EMPTY"); return end
 __civmcp_trade_deal={{token={json.dumps(token)},sid=sid,target=target,sent=false}}
@@ -510,7 +494,7 @@ local expectedItems=0
 local prepared,prepareError=pcall(function()
 {items}
 end)
-local receipt=__civmcp_trade_deal
+local receipt=receiptToken(__civmcp_trade_deal,{json.dumps(token)})
 receipt.original=fingerprint(deal)
 local valid,isValid=pcall(function() return deal:GetItemCount()>0 and deal:Validate()==DealValidationResult.VALID and deal:IsValid()==true end)
 {borders_check}
@@ -562,34 +546,24 @@ end
 
 
 def build_trade_close_preview(scope: str, target: int, sid: int, token: str) -> str:
-    return _deal_guard(scope, target, sid) + f'''
-local receipt=__civmcp_trade_deal
-if not receipt or receipt.token~={json.dumps(token)} or not receipt.sent then print("TRADE_EXIT|NOT_SUBMITTED"); return end
-if type(OnRefuseDeal)~="function" then print("TRADE_EXIT|NOT_SUBMITTED"); return end
-receipt.exitEntered=true
--- No EQUALIZE/PROPOSED
-OnRefuseDeal()
-receipt.exitReturned=true
-print("TRADE_EXIT|REQUESTED")
+    return _deal_guard(scope, target, sid) + LUA_TOKEN_RECEIPT + f'''
+local receipt=receiptToken(__civmcp_trade_deal,{json.dumps(token)})
+if not receipt or not receipt.sent then print("TRADE_EXIT|NOT_SUBMITTED"); return end
+{LUA_TRADE_EXIT}
 '''
 
 
 def build_trade_abort_prepare(scope: str, target: int, sid: int, token: str) -> str:
-    return _deal_guard(scope, target, sid) + _fingerprint() + f'''
-local receipt=__civmcp_trade_deal
+    return _deal_guard(scope, target, sid) + _fingerprint() + LUA_TOKEN_RECEIPT + f'''
+local receipt=receiptToken(__civmcp_trade_deal,{json.dumps(token)})
 local deal=DealManager.GetWorkingDeal(DealDirection.OUTGOING,me,target)
-if not receipt or receipt.token~={json.dumps(token)} or receipt.sid~=sid or receipt.target~=target or receipt.sent~=false or receipt.failed~=true or type(receipt.original)~="string" then print("TRADE_EXIT|NOT_SUBMITTED"); return end
+if not receipt or receipt.sid~=sid or receipt.target~=target or receipt.sent~=false or receipt.failed~=true or type(receipt.original)~="string" then print("TRADE_EXIT|NOT_SUBMITTED"); return end
 local readable,signature,count=pcall(function() return fingerprint(deal),deal:GetItemCount() end)
 if not readable or signature==nil or type(count)~="number" or count<0 or count>=math.huge or count~=math.floor(count) then print("TRADE_EXIT|NOT_SUBMITTED"); return end
 local empty=signature=="" and count==0
 local matching=signature==receipt.original and (signature~="" or count==0)
 if not empty and not matching then print("TRADE_EXIT|NOT_SUBMITTED"); return end
-if type(OnRefuseDeal)~="function" then print("TRADE_EXIT|NOT_SUBMITTED"); return end
-receipt.exitEntered=true
--- No EQUALIZE/PROPOSED
-OnRefuseDeal()
-receipt.exitReturned=true
-print("TRADE_EXIT|REQUESTED")
+{LUA_TRADE_EXIT}
 '''
 
 
@@ -604,10 +578,10 @@ print("TRADE_CLOSED|CONFIRMED")
 
 
 def build_trade_deal_receipt(scope: str, token: str) -> str:
-    return _scope() + f'''
+    return _scope() + LUA_TOKEN_RECEIPT + f'''
 if currentScope()~={json.dumps(scope)} or ContextPtr:GetID()~="DiplomacyDealView" then print("TRADE_RECEIPT|UNKNOWN"); return end
-local receipt=__civmcp_trade_deal
-if not receipt or receipt.token~={json.dumps(token)} then print("TRADE_RECEIPT|UNKNOWN"); return end
+local receipt=receiptToken(__civmcp_trade_deal,{json.dumps(token)})
+if not receipt then print("TRADE_RECEIPT|UNKNOWN"); return end
 if receipt.sent~=true and receipt.failed~=true then print("TRADE_RECEIPT|UNKNOWN"); return end
 if receipt.failed and receipt.sent==false then print("TRADE_PREPARE|NOT_SUBMITTED|"..(receipt.reason or "TERMS_UNAVAILABLE")) end
 if receipt.original then print("TRADE_ORIGINAL|"..receipt.original) end
@@ -616,11 +590,11 @@ print(ContextPtr:IsHidden() and "TRADE_VIEW|HIDDEN" or "TRADE_VIEW|VISIBLE")
 
 
 def build_trade_accept(scope: str, target: int, sid: int, token: str, signature: str) -> str:
-    return _deal_guard(scope, target, sid) + _fingerprint() + f'''
-local receipt=__civmcp_trade_deal
+    return _deal_guard(scope, target, sid) + _fingerprint() + LUA_TOKEN_RECEIPT + f'''
+local receipt=receiptToken(__civmcp_trade_deal,{json.dumps(token)})
 local incoming=DealManager.GetWorkingDeal(DealDirection.INCOMING,me,target)
 local outgoing=DealManager.GetWorkingDeal(DealDirection.OUTGOING,me,target)
-if not receipt or receipt.token~={json.dumps(token)} or fingerprint(incoming)~={json.dumps(signature)} or fingerprint(outgoing)~={json.dumps(signature)} or DealManager.AreWorkingDealsEqual(me,target)~=true then print("TRADE_ACCEPT|NOT_SUBMITTED|TERMS_CHANGED"); return end
+if not receipt or fingerprint(incoming)~={json.dumps(signature)} or fingerprint(outgoing)~={json.dumps(signature)} or DealManager.AreWorkingDealsEqual(me,target)~=true then print("TRADE_ACCEPT|NOT_SUBMITTED|TERMS_CHANGED"); return end
 if not Controls.AcceptDeal or Controls.AcceptDeal:IsHidden()~=false or Controls.AcceptDeal:IsDisabled()~=false then print("TRADE_ACCEPT|NOT_SUBMITTED|NATIVE_NOT_READY"); return end
 if type(OnProposeOrAcceptDeal)~="function" then print("TRADE_ACCEPT|NOT_SUBMITTED|CALLBACK_UNKNOWN"); return end
 receipt.acceptSignature={json.dumps(signature)}
@@ -632,11 +606,11 @@ print("TRADE_ACCEPT|REQUESTED")
 
 
 def build_trade_accept_receipt(scope: str, target: int, sid: int, token: str, signature: str) -> str:
-    return _scope() + f'''
+    return _scope() + LUA_TOKEN_RECEIPT + f'''
 local me,target,sid=Game.GetLocalPlayer(),{int(target)},{int(sid)}
 if ContextPtr:GetID()~="DiplomacyDealView" or currentScope()~={json.dumps(scope)} then print("TRADE_ACCEPT_RECEIPT|UNKNOWN"); return end
-local receipt=__civmcp_trade_deal
-if not receipt or receipt.token~={json.dumps(token)} or receipt.sid~=sid or receipt.target~=target or receipt.sent~=true or receipt.acceptEntered~=true or receipt.acceptSignature~={json.dumps(signature)} then print("TRADE_ACCEPT_RECEIPT|UNKNOWN"); return end
+local receipt=receiptToken(__civmcp_trade_deal,{json.dumps(token)})
+if not receipt or receipt.sid~=sid or receipt.target~=target or receipt.sent~=true or receipt.acceptEntered~=true or receipt.acceptSignature~={json.dumps(signature)} then print("TRADE_ACCEPT_RECEIPT|UNKNOWN"); return end
 print("TRADE_ACCEPT_RECEIPT|ENTERED")
 '''
 
@@ -661,7 +635,7 @@ print("TRADE_FINISH|CONFIRMED")
 
 
 def build_trade_diagnostics(nonce: str, scope: str, token: str, sid: int | None) -> str:
-    return _scope() + f'''
+    return _scope(safe=True) + f'''
 local function emit(text) print("DIPLO_DIAGNOSTIC|"..text) end
 local function value(v)
  if type(v)=="number" or type(v)=="string" then return tostring(v):gsub("[|\\r\\n]","/") end
@@ -677,9 +651,9 @@ local function key(v)
  return ok and type(name)=="string" and value(name) or value(v)
 end
 local observer=__civmcp_diplomacy
-local ok,scope=pcall(currentScope)
+local scope=observed(currentScope)
 if ContextPtr:GetID()~="DiplomacyActionView" or not observer or observer.nonce~={json.dumps(nonce)} then emit("diplomacy_observation: owner=UNKNOWN reason=OWNER_OR_CONTEXT"); return end
-if not ok or scope~={json.dumps(scope)} or observer.scope~=scope then emit("diplomacy_observation: owner=MATCHED world=UNKNOWN reason=WORLD_CHANGED"); return end
+if not scope or scope~={json.dumps(scope)} or observer.scope~=scope then emit("diplomacy_observation: owner=MATCHED world=UNKNOWN reason=WORLD_CHANGED"); return end
 local trade=observer.trade
 if not trade or trade.token~={json.dumps(token)} then emit("diplomacy_observation: owner=MATCHED world=MATCHED session=UNKNOWN reason=ATTEMPT_CHANGED"); return end
 local sid=trade.sid
@@ -706,12 +680,12 @@ print("{SENTINEL}")
 
 
 def _incoming_guard(scope: str, target: int, sid: int, *, final: bool = False) -> str:
-    return _scope() + f'''
+    return _scope(safe=True) + f'''
 local me,target,sid=Game.GetLocalPlayer(),{int(target)},{int(sid)}
-local worldKnown,observedScope=pcall(currentScope)
-print("INCOMING_WORLD|"..(worldKnown and observedScope or "UNKNOWN"))
+local observedScope=observed(currentScope)
+print("INCOMING_WORLD|"..(observedScope or "UNKNOWN"))
 local function ready()
- if not worldKnown or observedScope~={json.dumps(scope)} or ContextPtr:GetID()~="DiplomacyDealView" or ContextPtr:IsHidden() then return false end
+ if not observedScope or observedScope~={json.dumps(scope)} or ContextPtr:GetID()~="DiplomacyDealView" or ContextPtr:IsHidden() then return false end
  local localPlayer=g_LocalPlayer or ms_LocalPlayer
  local otherPlayer=g_OtherPlayer or ms_OtherPlayer
  local actionRoot=ContextPtr:LookUpControl("/InGame/DiplomacyActionView")
@@ -840,9 +814,9 @@ print("INCOMING_PROPOSAL|"..receipt.proposal)
 
 
 def build_incoming_receipt(scope: str, target: int, sid: int, token: str) -> str:
-    return _incoming_guard(scope, target, sid) + f'''
-local receipt=__civmcp_incoming
-if not receipt or receipt.token~={json.dumps(token)} or receipt.sid~=sid or receipt.target~=target then print("INCOMING_RECEIPT|UNKNOWN"); return end
+    return _incoming_guard(scope, target, sid) + LUA_TOKEN_RECEIPT + f'''
+local receipt=receiptToken(__civmcp_incoming,{json.dumps(token)})
+if not receipt or receipt.sid~=sid or receipt.target~=target then print("INCOMING_RECEIPT|UNKNOWN"); return end
 if receipt.zero==true and receipt.sent==false then print("INCOMING_RECEIPT|ZERO"); return end
 if receipt.sent~=true or not receipt.proposal then print("INCOMING_RECEIPT|UNKNOWN"); return end
 print("INCOMING_RECEIPT|SENT")
@@ -886,12 +860,12 @@ print("INCOMING_FINAL|REQUESTED")
 
 
 def build_incoming_final_receipt(scope: str, target: int, sid: int, token: str, action: str, *, original: str, current: str, demand: bool = False) -> str:
-    return _scope() + f'''
-local ok,world=pcall(currentScope)
-if ok then print("INCOMING_WORLD|"..world) end
-if not ok or world~={json.dumps(scope)} or ContextPtr:GetID()~="DiplomacyDealView" then return end
-local r=__civmcp_incoming
-if r and r.token=={json.dumps(token)} and r.target=={target} and r.sid=={sid} and r.action=={json.dumps(action)} and r.original=={json.dumps(original)} and r.current=={json.dumps(current)} and r.demand=={str(demand).lower()} and r.entered==true and r.returned==true and not r.refused and (r.action=="ACCEPTED" or r.closeEntered==true and r.closeReturned==true) then
+    return _scope(safe=True) + LUA_TOKEN_RECEIPT + f'''
+local world=observed(currentScope)
+if world then print("INCOMING_WORLD|"..world) end
+if not world or world~={json.dumps(scope)} or ContextPtr:GetID()~="DiplomacyDealView" then return end
+local r=receiptToken(__civmcp_incoming,{json.dumps(token)})
+if r and r.target=={target} and r.sid=={sid} and r.action=={json.dumps(action)} and r.original=={json.dumps(original)} and r.current=={json.dumps(current)} and r.demand=={str(demand).lower()} and r.entered==true and r.returned==true and not r.refused and (r.action=="ACCEPTED" or r.closeEntered==true and r.closeReturned==true) then
  print("INCOMING_FINAL_RECEIPT|ENTERED")
 end
 '''

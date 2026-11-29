@@ -202,9 +202,13 @@ def test_every_public_mutating_dispatch_has_a_submission_owner():
             if target == "submit_handoff":
                 assert "enter_submission(external=True)" in handoff.read_text()
             continue
-        public = ast.parse(inspect.getsource(getattr(server, name)))
-        methods = {attr.attr for attr in ast.walk(public) if isinstance(attr, ast.Attribute)
-                   and inspect.iscoroutinefunction(getattr(GameState, attr.attr, None))}
+        public_fn = getattr(server, name)
+        if method := getattr(public_fn, "__game_state_method__", None):
+            methods = {method}
+        else:
+            public = ast.parse(inspect.getsource(public_fn))
+            methods = {attr.attr for attr in ast.walk(public) if isinstance(attr, ast.Attribute)
+                       and inspect.iscoroutinefunction(getattr(GameState, attr.attr, None))}
         assert methods, name
         for method in methods:
             if method == "confirm_pending_action":

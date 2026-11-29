@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from civ_mcp.lua._helpers import SENTINEL
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua.models import (
     CivicOption,
     LockedCivic,
@@ -11,7 +12,12 @@ from civ_mcp.lua.models import (
 
 
 def build_tech_civics_query() -> str:
-    return """
+    return (LUA_JSON + r"""
+local rows,emit=rowSink()
+local function finish()
+    print("TECH_JSON|"..encode({schema_version=1,rows=rows}))
+    print("{SENTINEL}")
+end
 local id = Game.GetLocalPlayer()
 local te = Players[id]:GetTechs()
 local cu = Players[id]:GetCulture()
@@ -30,10 +36,6 @@ local function readNumber(fn)
         return value
     end
     return nil
-end
-local function field(value)
-    if value == nil then return "UNKNOWN" end
-    return tostring(value)
 end
 local cultureYield = readNumber(function() return cu:GetCultureYield() end)
 local civicFacts = {}
@@ -70,7 +72,7 @@ if civicIdx >= 0 then
     local facts = readCivic(civicIdx)
     civicTurns, civicPct, civicTurnsSource = facts.turns, facts.pct, facts.turnsSource
 end
-print("CURRENT|" .. techName .. "|" .. techTurns .. "|" .. civicName .. "|" .. field(civicTurns) .. "|" .. field(civicPct) .. "|" .. civicTurnsSource)
+emit("CURRENT", techName, techTurns, civicName, civicTurns, civicPct, civicTurnsSource)
 local boostsByTech = {}
 local boostsByCivic = {}
 for b in GameInfo.Boosts() do
@@ -89,8 +91,8 @@ for tech in GameInfo.Technologies() do
     if not te:HasTech(tech.Index) then
         local checked, allowed = pcall(function() return te:CanResearch(tech.Index) end)
         if not checked or type(allowed) ~= "boolean" then
-            print("ERR:ELIGIBILITY_UNKNOWN|" .. tech.TechnologyType)
-            print("{SENTINEL}")
+            emit("ERR:ELIGIBILITY_UNKNOWN", tech.TechnologyType)
+            finish()
             return
         end
         techEligibility[tech.Index] = allowed
@@ -104,7 +106,7 @@ for tech in GameInfo.Technologies() do
         local boostDesc = ""
         local b = boostsByTech[tech.TechnologyType]
         if b and b.TriggerDescription then
-            boostDesc = Locale.Lookup(b.TriggerDescription):gsub("|", "/")
+            boostDesc = Locale.Lookup(b.TriggerDescription)
         end
         local unlocks = {}
         for u in GameInfo.Units() do if u.PrereqTech == tech.TechnologyType then table.insert(unlocks, Locale.Lookup(u.Name)) end end
@@ -119,13 +121,12 @@ for tech in GameInfo.Technologies() do
                 if proj.PrereqTech == tech.TechnologyType then table.insert(unlocks, "Project: " .. Locale.Lookup(proj.Name)) end
             end
         end)
-        local unlockStr = table.concat(unlocks, ", "):gsub("|", "/")
-        local boostTag = boosted and "BOOSTED" or "UNBOOSTED"
+        local unlockStr = table.concat(unlocks, ", ")
         local prereqStr = ""
         if techPrereqs[tech.TechnologyType] then
             prereqStr = table.concat(techPrereqs[tech.TechnologyType], ",")
         end
-        print("TECH|" .. Locale.Lookup(tech.Name) .. "|" .. tech.TechnologyType .. "|" .. cost .. "|" .. pct .. "|" .. turns .. "|" .. boostTag .. "|" .. boostDesc .. "|" .. unlockStr .. "|" .. prereqStr .. "|" .. (tech.EraType or ""))
+        emit("TECH", Locale.Lookup(tech.Name), tech.TechnologyType, cost, pct, turns, boosted, boostDesc, unlockStr, prereqStr, tech.EraType or "")
     end
 end
 local completedTechs = 0
@@ -136,7 +137,7 @@ local completedCivics = 0
 for civic in GameInfo.Civics() do
     if cu:HasCivic(civic.Index) then completedCivics = completedCivics + 1 end
 end
-print("COMPLETED|" .. completedTechs .. "|" .. completedCivics)
+emit("COMPLETED", completedTechs, completedCivics)
 local curEra = Game.GetEras():GetCurrentEra()
 local prereqs = {}
 for row in GameInfo.CivicPrereqs() do
@@ -152,8 +153,8 @@ for civic in GameInfo.Civics() do
         if civicEra <= curEra + 2 then
             local checked, canProgress = pcall(function() return cu:CanProgress(civic.Index) end)
             if not checked or type(canProgress) ~= "boolean" then
-                print("ERR:ELIGIBILITY_UNKNOWN|" .. civic.CivicType)
-                print("{SENTINEL}")
+                emit("ERR:ELIGIBILITY_UNKNOWN", civic.CivicType)
+                finish()
                 return
             end
             civicEligibility[civic.Index] = canProgress
@@ -164,14 +165,13 @@ for civic in GameInfo.Civics() do
                 local boostDesc2 = ""
                 local b2 = boostsByCivic[civic.CivicType]
                 if b2 and b2.TriggerDescription then
-                    boostDesc2 = Locale.Lookup(b2.TriggerDescription):gsub("|", "/")
+                    boostDesc2 = Locale.Lookup(b2.TriggerDescription)
                 end
-                local boostTag2 = boosted2 and "BOOSTED" or "UNBOOSTED"
                 local civicPrereqStr = ""
                 if prereqs[civic.CivicType] then
                     civicPrereqStr = table.concat(prereqs[civic.CivicType], ",")
                 end
-                print("CIVIC|" .. Locale.Lookup(civic.Name) .. "|" .. civic.CivicType .. "|" .. field(cost) .. "|" .. field(pct2) .. "|" .. field(turns2) .. "|" .. boostTag2 .. "|" .. boostDesc2 .. "|" .. civicPrereqStr .. "|" .. (civic.EraType or "") .. "|" .. facts.turnsSource)
+                emit("CIVIC", Locale.Lookup(civic.Name), civic.CivicType, cost, pct2, turns2, boosted2, boostDesc2, civicPrereqStr, civic.EraType or "", facts.turnsSource)
             end
         end
     end
@@ -184,16 +184,16 @@ for civic in GameInfo.Civics() do
             for _, pType in ipairs(prereqs[civic.CivicType]) do
                 local pEntry = GameInfo.Civics[pType]
                 if pEntry and not cu:HasCivic(pEntry.Index) then
-                    table.insert(missing, (Locale.Lookup(pEntry.Name):gsub("|", "/")))
+                    table.insert(missing, Locale.Lookup(pEntry.Name))
                 end
             end
         end
         if #missing > 0 then
             local boostDesc = ""
             local b = boostsByCivic[civic.CivicType]
-            if b and b.TriggerDescription then boostDesc = Locale.Lookup(b.TriggerDescription):gsub("|", "/") end
-            local boostTag = cu:HasBoostBeenTriggered(civic.Index) and "BOOSTED" or "UNBOOSTED"
-            print("LOCKED_CIVIC|" .. Locale.Lookup(civic.Name):gsub("|", "/") .. "|" .. civic.CivicType .. "|" .. table.concat(missing, ",") .. "|" .. (civic.EraType or "") .. "|" .. boostTag .. "|" .. boostDesc)
+            if b and b.TriggerDescription then boostDesc = Locale.Lookup(b.TriggerDescription) end
+            local boosted = cu:HasBoostBeenTriggered(civic.Index)
+            emit("LOCKED_CIVIC", Locale.Lookup(civic.Name), civic.CivicType, A(missing), civic.EraType or "", boosted, boostDesc)
         end
     end
 end
@@ -205,28 +205,42 @@ for tech in GameInfo.Technologies() do
             for _, pType in ipairs(techPrereqs[tech.TechnologyType]) do
                 local pEntry = GameInfo.Technologies[pType]
                 if pEntry and not te:HasTech(pEntry.Index) then
-                    table.insert(missing, (Locale.Lookup(pEntry.Name):gsub("|", "/")))
+                    table.insert(missing, Locale.Lookup(pEntry.Name))
                 end
             end
         end
         if #missing > 0 then
             local boostDesc = ""
             local b = boostsByTech[tech.TechnologyType]
-            if b and b.TriggerDescription then boostDesc = Locale.Lookup(b.TriggerDescription):gsub("|", "/") end
-            local boostTag = te:HasBoostBeenTriggered(tech.Index) and "BOOSTED" or "UNBOOSTED"
-            print("LOCKED_TECH|" .. Locale.Lookup(tech.Name):gsub("|", "/") .. "|" .. tech.TechnologyType .. "|" .. table.concat(missing, ",") .. "|" .. (tech.EraType or "") .. "|" .. boostTag .. "|" .. boostDesc)
+            if b and b.TriggerDescription then boostDesc = Locale.Lookup(b.TriggerDescription) end
+            local boosted = te:HasBoostBeenTriggered(tech.Index)
+            emit("LOCKED_TECH", Locale.Lookup(tech.Name), tech.TechnologyType, A(missing), tech.EraType or "", boosted, boostDesc)
         end
     end
 end
-print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+finish()
+""").replace("{SENTINEL}", SENTINEL)
 
 
-def _optional_int(value: str) -> int | None:
+def _optional_int(value) -> int | None:
     try:
         return int(value)
     except (ValueError, TypeError):
         return None
+
+
+def _records(lines: list[str]) -> list[list]:
+    if any(line.startswith("TECH_JSON|") for line in lines):
+        return decode_rows(lines, "TECH_JSON")
+    return [line.split("|") for line in lines]
+
+
+def _boosted(value) -> bool:
+    return value is True or value == "BOOSTED"
+
+
+def _missing_prereqs(value) -> list[str]:
+    return value if isinstance(value, list) else value.split(",")
 
 
 def parse_tech_civics_response(lines: list[str]) -> TechCivicStatus:
@@ -240,110 +254,66 @@ def parse_tech_civics_response(lines: list[str]) -> TechCivicStatus:
     available_civics: list[CivicOption] = []
     completed_tech_count = 0
     completed_civic_count = 0
-
     locked_civics: list[LockedCivic] = []
     locked_techs: list[LockedTech] = []
 
-    for line in lines:
-        if line.startswith("ERR:"):
-            raise ValueError(line)
-        if line.startswith("COMPLETED|"):
-            parts = line.split("|")
+    for parts in _records(lines):
+        tag = parts[0]
+        if tag.startswith("ERR:"):
+            raise ValueError("|".join(str(value) for value in parts))
+        if tag == "COMPLETED":
             completed_tech_count = int(parts[1]) if len(parts) > 1 else 0
             completed_civic_count = int(parts[2]) if len(parts) > 2 else 0
-        elif line.startswith("CURRENT|"):
-            parts = line.split("|")
+        elif tag == "CURRENT":
             current_research = parts[1]
             current_research_turns = int(parts[2])
             current_civic = parts[3]
             current_civic_turns = _optional_int(parts[4])
             current_civic_progress_pct = _optional_int(parts[5]) if len(parts) > 5 else None
             current_civic_turns_source = parts[6] if len(parts) > 6 else None
-        elif line.startswith("TECH|"):
-            parts = line.split("|")
+        elif tag == "TECH":
             if len(parts) >= 9:
-                available_techs.append(
-                    TechOption(
-                        name=parts[1],
-                        tech_type=parts[2],
-                        cost=int(parts[3]),
-                        progress_pct=int(parts[4]),
-                        turns=int(parts[5]),
-                        boosted=parts[6] == "BOOSTED",
-                        boost_desc=parts[7],
-                        unlocks=parts[8],
-                        prereqs=parts[9] if len(parts) > 9 else "",
-                        era=parts[10] if len(parts) > 10 else "",
-                    )
-                )
+                available_techs.append(TechOption(
+                    name=parts[1], tech_type=parts[2], cost=int(parts[3]),
+                    progress_pct=int(parts[4]), turns=int(parts[5]),
+                    boosted=_boosted(parts[6]), boost_desc=parts[7], unlocks=parts[8],
+                    prereqs=parts[9] if len(parts) > 9 else "",
+                    era=parts[10] if len(parts) > 10 else "",
+                ))
             elif len(parts) >= 3:
-                available_techs.append(
-                    TechOption(
-                        name=parts[1],
-                        tech_type=parts[2],
-                        cost=0,
-                        progress_pct=0,
-                        turns=0,
-                        boosted=False,
-                        boost_desc="",
-                        unlocks="",
-                    )
-                )
-        elif line.startswith("CIVIC|"):
-            parts = line.split("|")
+                available_techs.append(TechOption(
+                    name=parts[1], tech_type=parts[2], cost=0, progress_pct=0,
+                    turns=0, boosted=False, boost_desc="", unlocks="",
+                ))
+        elif tag == "CIVIC":
             if len(parts) >= 8:
-                available_civics.append(
-                    CivicOption(
-                        name=parts[1],
-                        civic_type=parts[2],
-                        cost=_optional_int(parts[3]),
-                        progress_pct=_optional_int(parts[4]),
-                        turns=_optional_int(parts[5]),
-                        boosted=parts[6] == "BOOSTED",
-                        boost_desc=parts[7],
-                        prereqs=parts[8] if len(parts) > 8 else "",
-                        era=parts[9] if len(parts) > 9 else "",
-                        turns_source=parts[10] if len(parts) > 10 else None,
-                    )
-                )
+                available_civics.append(CivicOption(
+                    name=parts[1], civic_type=parts[2], cost=_optional_int(parts[3]),
+                    progress_pct=_optional_int(parts[4]), turns=_optional_int(parts[5]),
+                    boosted=_boosted(parts[6]), boost_desc=parts[7],
+                    prereqs=parts[8] if len(parts) > 8 else "",
+                    era=parts[9] if len(parts) > 9 else "",
+                    turns_source=parts[10] if len(parts) > 10 else None,
+                ))
             elif len(parts) >= 3:
-                available_civics.append(
-                    CivicOption(
-                        name=parts[1],
-                        civic_type=parts[2],
-                        cost=0,
-                        progress_pct=0,
-                        turns=0,
-                        boosted=False,
-                        boost_desc="",
-                    )
-                )
-        elif line.startswith("LOCKED_CIVIC|"):
-            parts = line.split("|")
-            if len(parts) >= 4:
-                locked_civics.append(
-                    LockedCivic(
-                        name=parts[1],
-                        civic_type=parts[2],
-                        missing_prereqs=parts[3].split(","),
-                        era=parts[4] if len(parts) > 4 else "",
-                        boosted=parts[5] == "BOOSTED" if len(parts) > 5 else False,
-                        boost_desc=parts[6] if len(parts) > 6 else "",
-                    )
-                )
-        elif line.startswith("LOCKED_TECH|"):
-            parts = line.split("|")
-            if len(parts) >= 4:
-                locked_techs.append(
-                    LockedTech(
-                        name=parts[1],
-                        tech_type=parts[2],
-                        missing_prereqs=parts[3].split(","),
-                        era=parts[4] if len(parts) > 4 else "",
-                        boosted=parts[5] == "BOOSTED" if len(parts) > 5 else False,
-                        boost_desc=parts[6] if len(parts) > 6 else "",
-                    )
-                )
+                available_civics.append(CivicOption(
+                    name=parts[1], civic_type=parts[2], cost=0, progress_pct=0,
+                    turns=0, boosted=False, boost_desc="",
+                ))
+        elif tag == "LOCKED_CIVIC" and len(parts) >= 4:
+            locked_civics.append(LockedCivic(
+                name=parts[1], civic_type=parts[2], missing_prereqs=_missing_prereqs(parts[3]),
+                era=parts[4] if len(parts) > 4 else "",
+                boosted=_boosted(parts[5]) if len(parts) > 5 else False,
+                boost_desc=parts[6] if len(parts) > 6 else "",
+            ))
+        elif tag == "LOCKED_TECH" and len(parts) >= 4:
+            locked_techs.append(LockedTech(
+                name=parts[1], tech_type=parts[2], missing_prereqs=_missing_prereqs(parts[3]),
+                era=parts[4] if len(parts) > 4 else "",
+                boosted=_boosted(parts[5]) if len(parts) > 5 else False,
+                boost_desc=parts[6] if len(parts) > 6 else "",
+            ))
 
     return TechCivicStatus(
         current_research=current_research,

@@ -5,13 +5,13 @@ import hashlib
 import json
 import re
 import uuid
-import time
 from dataclasses import dataclass
 
 from civ_mcp import lua as lq
 from civ_mcp.narrate import narrate_test_trade
 
 from civ_mcp.connection import LuaError
+from civ_mcp.pending import ObserverTiming, latch_scope_invalidation, world_conflict, world_identity
 from civ_mcp.lua import trade as native
 from civ_mcp.results import ResultText
 from civ_mcp.submission import complete_submission, continue_submission, enter_submission, observe_submission
@@ -46,9 +46,8 @@ class DiplomacyProgress:
         return self.response is not None or self.trade is not None or self.incoming is not None
 
     def invalidate_scope(self) -> None:
-        if self.pending:
-            self.scope_invalid = True
-        else:
+        self.scope_invalid = latch_scope_invalidation(self.scope_invalid, self.pending)
+        if not self.pending:
             self.nonce = uuid.uuid4().hex
             self.observer_ready = False
             self.observer_scope = None
@@ -99,15 +98,16 @@ class DiplomacyProgress:
         allowed = [gs.allows_incoming_trade_world(world) for world in worlds] if gs is not None else []
 
         def identity(scope):
-            match = re.fullmatch(r"(-?\d+)\|(CIVILIZATION_[A-Z0-9_]+)\|(-?\d+)", scope or "")
-            if match is None or not 0 <= int(match[1]) <= 63:
+            try:
+                player, civ, seed = (scope or "").split("|")
+                return world_identity(civ, seed, player)
+            except ValueError:
                 return None
-            return int(match[1]), match[2], int(match[3])
 
         expected = identity(self.incoming.scope if self.incoming is not None else self.observer_scope)
         observed = [identity(world) for world in worlds]
-        if self.incoming is not None and expected is not None and any(world is not None and world != expected for world in observed):
-            self.scope_invalid = True
+        if self.incoming is not None and any(world_conflict(expected, world) for world in observed):
+            self.scope_invalid = latch_scope_invalidation(self.scope_invalid, self.pending)
         return (not self.scope_invalid and expected is not None and observed == [expected]
                 and all(allowed))
 
@@ -318,7 +318,7 @@ class DiplomacyProgress:
             return "ERR:OUTCOME_UNKNOWN|Diplomacy belongs to a changed world; explicit recovery required."
         observe_submission(self.response_journal_id)
         token, sid, target, seq = self.response
-        deadline = time.monotonic() + RESPONSE_CONFIRM_SECONDS
+        timing = ObserverTiming(RESPONSE_CONFIRM_SECONDS)
         while True:
             try:
                 rows = await conn.execute_in_named_state(
@@ -341,7 +341,7 @@ class DiplomacyProgress:
                     return "OK:RESPONDED|SESSION_CONTINUES; inspect current native choices."
             except (OSError, TimeoutError, LuaError):
                 pass
-            if time.monotonic() >= deadline:
+            if timing.remaining <= 0:
                 break
             await asyncio.sleep(RESPONSE_POLL_SECONDS)
         return ("ERR:OUTCOME_UNKNOWN|Native diplomacy response is unconfirmed; "
@@ -425,8 +425,8 @@ class DiplomacyProgress:
         observe_submission(attempt.journal_id)
         try:
             async with asyncio.timeout(TRADE_CONFIRM_SECONDS):
-                deadline = time.monotonic() + TRADE_CONFIRM_SECONDS
-                while time.monotonic() < deadline:
+                timing = ObserverTiming(TRADE_CONFIRM_SECONDS)
+                while timing.remaining > 0:
                     if attempt.phase == "OPEN_ENTERED":
                         rows = await _named(gs.conn, "DiplomacyActionView", native.build_trade_session(self.nonce, attempt.token))
                         bound = [row for row in rows if row.startswith("TRADE_SESSION|BOUND|")]

@@ -1246,7 +1246,7 @@ class TestSaveTools:
                 if failed_query == "units":
                     raise LuaError("unit facts unavailable")
                 return ["65536|1|Warrior|UNIT_WARRIOR|10,20|2.0/2.0|100/100"]
-            if "CITYFACTS|" in query:
+            if 'emit("CITYFACTS"' in query:
                 if failed_query == "cities":
                     raise ConnectionRefusedError("city facts unavailable")
                 return ["123|Capital|10,20|2|4|3|2|1|1|0.5|6|1|5|BUILDING_MONUMENT|3"]

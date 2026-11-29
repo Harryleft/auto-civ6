@@ -1,30 +1,23 @@
-import json
-import math
 import re
 
-from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE, _LUA_ASSERT_FINITE_NUM
+from civ_mcp.lua._witness import SENTINEL, W_CORE, W_NUM_RE, emit, finite_num, j, one_row
 from civ_mcp.lua.tile_facts import LUA_TILE_PURCHASE_FACTS
 
 
-_CONTEXT = _LUA_ACTION_SCOPE + LUA_TILE_PURCHASE_FACTS + _LUA_ASSERT_FINITE_NUM + '''
-local function cityFor(owner,id)
- local city=CityManager.GetCity(owner,id%65536)
- assert(city and city:GetOwner()==owner and city:GetID()==id,"CITY_ID_CHANGED")
- return city
-end
+_CONTEXT = W_CORE + LUA_TILE_PURCHASE_FACTS + '''
+local number=wNum
 '''
 
 
 def build_purchase_tile(city_id: int, x: int, y: int, token: str) -> str:
-    return _CONTEXT + f'''
-local token={json.dumps(token)}
+    return emit(f'''
+local token={j(token)}
 local ok,r,targetCity=pcall(function()
  local owner=Game.GetLocalPlayer()
- local scope={{owner=owner,civ=PlayerConfigurations[owner]:GetCivilizationTypeName(),
-  seed=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),turn=Game.GetCurrentGameTurn()}}
+ local record=wScope(owner,{{token=token,city={city_id},x={x},y={y}}})
  assert(__civmcpTilePurchase==nil or type(__civmcpTilePurchase)=="table","RECEIPT_STORAGE_UNAVAILABLE")
  assert(UI.IsGameCoreBusy()==false,"CORE_BUSY_OR_UNKNOWN")
- local city=cityFor(owner,{city_id})
+ local city=wCity(owner,{city_id})
  local plot=Map.GetPlot({x},{y})
  assert(plot and plot:GetX()=={x} and plot:GetY()=={y} and plot:GetOwner()==-1,"PLOT_UNAVAILABLE_OR_OWNED")
  local targets=CityManager.GetCommandTargets(city,CityCommandTypes.PURCHASE,{{[CityCommandTypes.PARAM_PLOT_PURCHASE]=1}})
@@ -40,10 +33,9 @@ local ok,r,targetCity=pcall(function()
  assert(allowed==true,"CANNOT_PURCHASE")
  assert(type(CityManager.RequestCommand)=="function" and CityCommandTypes.PURCHASE~=nil
   and CityCommandTypes.PARAM_X~=nil and CityCommandTypes.PARAM_Y~=nil,"COMMAND_UNAVAILABLE")
- local record={{token=token,owner=owner,city={city_id},cityX=number(city:GetX()),cityY=number(city:GetY()),
-  x={x},y={y},index=number(plot:GetIndex()),cost=cost,balance=balance,params=params,
-  civ=scope.civ,seed=scope.seed,turn=scope.turn}}
- assert(sameScope(scope),"SCOPE_CHANGED")
+ record.cityX,record.cityY,record.index=number(city:GetX()),number(city:GetY()),number(plot:GetIndex())
+ record.cost,record.balance,record.params=cost,balance,params
+ assert(sameScope(record),"SCOPE_CHANGED")
  return record,city
 end)
 if not ok then
@@ -55,21 +47,20 @@ if not (__civmcpTilePurchase and __civmcpTilePurchase.token==token) then
  r.returned=CityManager.RequestCommand(targetCity,CityCommandTypes.PURCHASE,r.params)~=false
 end
 print("OK:TILE_PURCHASE_REQUESTED|city:{city_id}|({x},{y})")
-print("{SENTINEL}")
-'''
+''', _CONTEXT)
 
 
 def build_tile_purchase_query(city_id: int, x: int, y: int, token: str) -> str:
-    return _CONTEXT + f'''
+    return emit(f'''
 local r=__civmcpTilePurchase
 local reason="RECEIPT_MISSING_OR_MISMATCHED"
 local ok,balance=pcall(function()
- assert(type(r)=="table" and r.token=={json.dumps(token)} and r.city=={city_id} and r.x=={x} and r.y=={y})
+ assert(type(r)=="table" and r.token=={j(token)} and r.city=={city_id} and r.x=={x} and r.y=={y})
  reason="SCOPE_CHANGED";assert(sameScope(r))
  reason="REQUEST_NOT_RETURNED";assert(r.entered==true and r.returned==true)
  reason="CORE_BUSY_OR_UNKNOWN";assert(UI.IsGameCoreBusy()==false)
  reason="CITY_CHANGED"
- local city=cityFor(r.owner,r.city)
+ local city=wCity(r.owner,r.city)
  assert(city:GetX()==r.cityX and city:GetY()==r.cityY)
  reason="PLOT_OWNERSHIP_UNCONFIRMED"
  local plot=Map.GetPlot(r.x,r.y)
@@ -82,32 +73,27 @@ local ok,balance=pcall(function()
  assert(balance==r.balance-r.cost)
  return balance
 end)
-if type(r)=="table" and r.token=={json.dumps(token)} and not sameScope(r) then
+if type(r)=="table" and r.token=={j(token)} and not sameScope(r) then
  ok=false;reason="SCOPE_CHANGED"
 end
 if ok then
  print("TILE_PURCHASE_CONFIRMED|"..r.token.."|"..r.city.."|"..r.x.."|"..r.y.."|cost:"..string.format("%.17g",r.cost).."|gold:"..string.format("%.17g",r.balance).."->"..string.format("%.17g",balance))
 else print("TILE_PURCHASE_OBSERVED|{token}|"..reason) end
-print("{SENTINEL}")
-'''
-
-
-_NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+''', _CONTEXT)
 
 
 def parse_tile_purchase_confirmation(lines: list[str], token: str, city_id: int, x: int, y: int) -> str | None:
-    rows = [line.split("|") for line in lines if line.startswith(("TILE_PURCHASE_CONFIRMED|", "TILE_PURCHASE_OBSERVED|"))]
-    if len(rows) != 1 or len(rows[0]) != 7:
+    row = one_row(lines, ("TILE_PURCHASE_CONFIRMED|", "TILE_PURCHASE_OBSERVED|"), 7)
+    if row is None:
         return None
-    row = rows[0]
     if row[:5] != ["TILE_PURCHASE_CONFIRMED", token, str(city_id), str(x), str(y)]:
         return None
-    cost = re.fullmatch(rf"cost:({_NUMBER})", row[5])
-    balance = re.fullmatch(rf"gold:({_NUMBER})->({_NUMBER})", row[6])
+    cost = re.fullmatch(rf"cost:({W_NUM_RE})", row[5])
+    balance = re.fullmatch(rf"gold:({W_NUM_RE})->({W_NUM_RE})", row[6])
     if cost is None or balance is None:
         return None
-    price = float(cost[1])
-    before, after = map(float, balance.groups())
-    if not all(map(math.isfinite, (price, before, after))) or price < 0 or before - price != after:
+    price = finite_num(cost[1], minimum=0)
+    before, after = (finite_num(value) for value in balance.groups())
+    if price is None or before is None or after is None or before - price != after:
         return None
     return f"TILE_PURCHASED|({x},{y})|city:{city_id}|{row[5]}|{row[6]}"

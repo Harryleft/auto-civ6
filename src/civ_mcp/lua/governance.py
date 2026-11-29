@@ -4,6 +4,7 @@ import math
 import json
 import re
 
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua._helpers import (
     SENTINEL,
     _bail,
@@ -51,13 +52,13 @@ end
 def build_policies_query(policy_type: str | None = None) -> str:
     if policy_type is not None and not re.fullmatch(r"POLICY_[A-Z0-9_]+", policy_type):
         raise ValueError("Expected a POLICY_ identifier")
-    return """
+    return LUA_JSON + """
+local rows,emit=rowSink()
 local me = Game.GetLocalPlayer()
 local pCulture = Players[me]:GetCulture()
 local wanted={POLICY_FILTER}
 if wanted and not GameInfo.Policies[wanted] then print("ERR:POLICY_NOT_FOUND|"..wanted);print("{SENTINEL}");return end
 local function bool(fn)local ok,v=pcall(fn);if ok and type(v)=="boolean"then return v end;return nil end
-local function field(v)if v==nil then return "?"end;return tostring(v)end
 local govIdx = pCulture:GetCurrentGovernment()
 local govName = "None"
 local govType = "NONE"
@@ -69,10 +70,9 @@ if govIdx and govIdx >= 0 then
     end
 end
 {POLICY_PAYMENT}
-print("POLICY_PAYMENT|" .. tostring(policyCost or "UNKNOWN") .. "|"
-    .. (policyCurrency or "UNKNOWN") .. "|" .. tostring(policyBalance or "UNKNOWN"))
+emit("POLICY_PAYMENT", policyCost, policyCurrency, policyBalance)
 local numSlots = pCulture:GetNumPolicySlots()
-print("GOV|" .. govType .. "|" .. govName:gsub("|","/") .. "|" .. numSlots)
+emit("GOV", govType, govName, numSlots)
 for s = 0, numSlots - 1 do
     local slotEntry = GameInfo.GovernmentSlots[pCulture:GetSlotType(s)]
     local slotType = slotEntry and slotEntry.GovernmentSlotType or ("SLOT_" .. pCulture:GetSlotType(s))
@@ -86,7 +86,7 @@ for s = 0, numSlots - 1 do
             policyName = Locale.Lookup(pe.Name)
         end
     end
-    print("SLOT|" .. s .. "|" .. slotType .. "|" .. policyType .. "|" .. policyName:gsub("|","/"))
+    emit("SLOT", s, slotType, policyType, policyName)
 end
 local changed=bool(function()return pCulture:PolicyChangeMade()end)
 local plan,reason=nil,"OBSERVATION_UNAVAILABLE"
@@ -95,7 +95,7 @@ elseif policyCost and policyCost>0 and policyBalance and policyBalance<policyCos
 elseif type(pCulture.RequestPolicyChanges)~="function" then plan=false;reason="POLICY_OPERATION_UNAVAILABLE"
 elseif policyCost==0 and changed==false then plan=true;reason="GENERAL_CHECKS_PASSED"
 elseif policyCost and policyCost>0 and policyBalance and policyBalance>=policyCost and policyCurrency then plan=true;reason="PAID_UNLOCK_REQUIRED" end
-print("POLICY_PLAN|"..field(plan).."|"..reason.."|"..field(changed))
+emit("POLICY_PLAN", plan, reason, changed)
 local eligibleCount,shown,obsoleteCount,unslottable,unknown=0,0,0,0,0
 for policy in GameInfo.Policies() do
     local unlocked=bool(function()return pCulture:IsPolicyUnlocked(policy.Hash)end)
@@ -119,29 +119,28 @@ for policy in GameInfo.Policies() do
         if wanted==policy.PolicyType or (wanted==nil and obsolete~=true and slotAllowed~=false) then
             shown=shown+1
             local slotType=policy.GovernmentSlotType or "SLOT_WILDCARD"
-            local name=Locale.Lookup(policy.Name):gsub("|","/")
-            local desc=Locale.Lookup(policy.Description):gsub("|","/"):gsub("\\n"," ")
-            print("AVAIL|"..policy.PolicyType.."|"..name.."|"..desc.."|"..slotType.."|"..field(obsolete).."|"..field(canUse).."|"..why)
+            emit("AVAIL", policy.PolicyType, Locale.Lookup(policy.Name), Locale.Lookup(policy.Description), slotType, obsolete, canUse, why)
         end
     end
 end
-print("POLICY_COVERAGE|"..eligibleCount.."|"..shown.."|"..obsoleteCount.."|"..unslottable.."|"..unknown)
+emit("POLICY_COVERAGE", eligibleCount, shown, obsoleteCount, unslottable, unknown)
+print("POLICY_JSON|"..encode({schema_version=1,rows=rows}))
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL).replace("{POLICY_PAYMENT}", _LUA_POLICY_PAYMENT).replace("{POLICY_FILTER}", "nil" if policy_type is None else json.dumps(policy_type))
 
 
 def build_governors_query(include_ineligible: bool = False) -> str:
-    return """
+    return LUA_JSON + """
+local rows,emit=rowSink()
 local me = Game.GetLocalPlayer()
 local pGovs = Players[me]:GetGovernors()
 local expand={EXPAND}
 local omittedPromotions,omittedAppointments=0,0
 local function bool(fn)local ok,v=pcall(fn);if ok and type(v)=="boolean"then return v end;return nil end
-local function field(v)if v==nil then return "?"end;return tostring(v)end
 local pts = pGovs:GetGovernorPoints()
 local spent = pGovs:GetGovernorPointsSpent()
-local canAppoint = pGovs:CanAppoint() and "1" or "0"
-print("STATUS|" .. pts .. "|" .. spent .. "|" .. canAppoint)
+local canAppoint = pGovs:CanAppoint() and true or false
+emit("STATUS", pts, spent, canAppoint)
 local appointedTypes = {}
 for row in GameInfo.Governors() do
     if row.TransitionStrength and row.TransitionStrength > 0 and pGovs:HasGovernor(row.Hash) then
@@ -151,27 +150,25 @@ for row in GameInfo.Governors() do
         local gTitle = Locale.Lookup(row.Title)
         local cityID = -1
         local cityName = "Unassigned"
-        local established = "0"
+        local established = false
         local turnsLeft = 0
         local assignedCity = g:GetAssignedCity()
         if assignedCity then
             cityID = assignedCity:GetID()
             cityName = Locale.Lookup(assignedCity:GetName())
-            established = g:IsEstablished() and "1" or "0"
+            established = g:IsEstablished() and true or false
             if not g:IsEstablished() then turnsLeft = g:GetTurnsToEstablish() end
         end
-        print("APPOINTED|" .. row.GovernorType .. "|" .. gName:gsub("|","/") .. "|" .. gTitle:gsub("|","/") .. "|" .. cityID .. "|" .. cityName:gsub("|","/") .. "|" .. established .. "|" .. turnsLeft)
+        emit("APPOINTED", row.GovernorType, gName, gTitle, cityID, cityName, established, turnsLeft)
         for promo in GameInfo.GovernorPromotionSets() do
             if promo.GovernorType == row.GovernorType then
                 local promoRow = GameInfo.GovernorPromotions[promo.GovernorPromotion]
                 if promoRow and not g:HasPromotion(promoRow.Hash) then
                     local allowed=bool(function()return pGovs:CanEarnPromotion(row.Hash,promoRow.Hash)end)
                     if expand or allowed~=false then
-                    local pName = Locale.Lookup(promoRow.Name)
-                    local pDesc = Locale.Lookup(promoRow.Description):gsub("|", "/"):gsub("\\n", " ")
                     local lvl = promoRow.Level or 0
                     local col = promoRow.Column or 0
-                    print("GOV_PROMO|" .. row.GovernorType .. "|" .. promoRow.GovernorPromotionType .. "|" .. pName:gsub("|","/") .. "|" .. pDesc .. "|" .. lvl .. "|" .. col .. "|" .. field(allowed))
+                    emit("GOV_PROMO", row.GovernorType, promoRow.GovernorPromotionType, Locale.Lookup(promoRow.Name), Locale.Lookup(promoRow.Description), lvl, col, allowed)
                     else omittedPromotions=omittedPromotions+1 end
                 end
             end
@@ -185,26 +182,23 @@ for gov in GameInfo.Governors() do
         local allowed=nil
         if ever==false or now==false then allowed=false elseif ever==true and now==true then allowed=true end
         if expand or allowed~=false then
-        local gName = Locale.Lookup(gov.Name)
-        local gTitle = Locale.Lookup(gov.Title)
-        local gDesc = gov.Description and Locale.Lookup(gov.Description):gsub("|", "/"):gsub("\\n", " ") or ""
-        print("AVAILABLE|" .. gov.GovernorType .. "|" .. gName:gsub("|","/") .. "|" .. gTitle:gsub("|","/") .. "|" .. gDesc .. "|" .. field(allowed))
+        local gDesc = gov.Description and Locale.Lookup(gov.Description) or ""
+        emit("AVAILABLE", gov.GovernorType, Locale.Lookup(gov.Name), Locale.Lookup(gov.Title), gDesc, allowed)
         for promo in GameInfo.GovernorPromotionSets() do
             if promo.GovernorType == gov.GovernorType then
                 local promoRow = GameInfo.GovernorPromotions[promo.GovernorPromotion]
                 if promoRow then
-                    local pName = Locale.Lookup(promoRow.Name)
-                    local pDesc = Locale.Lookup(promoRow.Description):gsub("|", "/"):gsub("\\n", " ")
                     local lvl = promoRow.Level or 0
                     local col = promoRow.Column or 0
-                    print("GOV_PROMO|" .. gov.GovernorType .. "|" .. promoRow.GovernorPromotionType .. "|" .. pName:gsub("|","/") .. "|" .. pDesc .. "|" .. lvl .. "|" .. col)
+                    emit("GOV_PROMO", gov.GovernorType, promoRow.GovernorPromotionType, Locale.Lookup(promoRow.Name), Locale.Lookup(promoRow.Description), lvl, col)
                 end
             end
         end
         else omittedAppointments=omittedAppointments+1 end
     end
 end
-print("GOV_COVERAGE|"..omittedPromotions.."|"..omittedAppointments)
+emit("GOV_COVERAGE", omittedPromotions, omittedAppointments)
+print("GOVERNOR_JSON|"..encode({schema_version=1,rows=rows}))
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL).replace("{EXPAND}", str(include_ineligible).lower())
 
@@ -386,6 +380,26 @@ print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
 
+def _records(lines: list[str], prefix: str):
+    if lines and isinstance(lines[0], list):
+        return lines
+    if any(isinstance(line, str) and line.startswith(prefix + "|") for line in lines):
+        return decode_rows(lines, prefix)
+    return [line.split("|") for line in lines]
+
+
+def _bool(value):
+    return value if type(value) is bool else {"true": True, "false": False}.get(value)
+
+
+def _number(value):
+    try:
+        number = float(value)
+        return number if math.isfinite(number) and number >= 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
 def parse_policies_response(lines: list[str]) -> GovernmentStatus:
     gov_name = "None"
     gov_type = "NONE"
@@ -396,72 +410,39 @@ def parse_policies_response(lines: list[str]) -> GovernmentStatus:
     change_reason = "OBSERVATION_UNAVAILABLE"
     coverage = {}
 
-    for line in lines:
-        if line.startswith("POLICY_PAYMENT|"):
-            parts = line.split("|")
-            if len(parts) == 4:
-                try:
-                    value = float(parts[1])
-                    unlock_cost = value if math.isfinite(value) and value >= 0 else None
-                except ValueError:
-                    pass
-                unlock_currency = parts[2] if parts[2] in {"GOLD", "FAITH"} else None
-                try:
-                    value = float(parts[3])
-                    unlock_balance = value if math.isfinite(value) and value >= 0 else None
-                except ValueError:
-                    pass
-
-        elif line.startswith("POLICY_PLAN|"):
-            p = line.split("|")
-            if len(p)==4:
-                can_change_now={"true":True,"false":False}.get(p[1]);change_reason=p[2]
-                changed_this_turn={"true":True,"false":False}.get(p[3])
-        elif line.startswith("POLICY_COVERAGE|"):
-            p=line.split("|")
-            if len(p)==6:
-                coverage=dict(zip(("unlocked","shown","obsolete","no_add_slot","unknown"),map(int,p[1:])))
-        elif line.startswith("GOV|"):
-            parts = line.split("|")
-            if len(parts) >= 4:
-                gov_type = parts[1]
-                gov_name = parts[2]
-        elif line.startswith("SLOT|"):
-            parts = line.split("|")
-            if len(parts) >= 5:
-                policy_type = None if parts[3] == "NONE" else parts[3]
-                policy_name = None if parts[4] == "Empty" else parts[4]
-                slots.append(
-                    PolicySlot(
-                        slot_index=int(parts[1]),
-                        slot_type=parts[2],
-                        current_policy=policy_type,
-                        current_policy_name=policy_name,
-                    )
-                )
-        elif line.startswith("AVAIL|"):
-            parts = line.split("|")
-            if len(parts) >= 5:
-                available.append(
-                    PolicyInfo(
-                        policy_type=parts[1],
-                        name=parts[2],
-                        description=parts[3],
-                        slot_type=parts[4],
-                        obsolete={"true":True,"false":False}.get(parts[5]) if len(parts)>5 else None,
-                        can_use_now={"true":True,"false":False}.get(parts[6]) if len(parts)>6 else None,
-                        reason=parts[7] if len(parts)>7 else "OBSERVATION_UNAVAILABLE",
-                    )
-                )
+    for parts in _records(lines, "POLICY_JSON"):
+        tag = parts[0]
+        if tag == "POLICY_PAYMENT" and len(parts) == 4:
+            unlock_cost = _number(parts[1])
+            unlock_currency = parts[2] if parts[2] in {"GOLD", "FAITH"} else None
+            unlock_balance = _number(parts[3])
+        elif tag == "POLICY_PLAN" and len(parts) == 4:
+            can_change_now = _bool(parts[1])
+            change_reason = parts[2]
+            changed_this_turn = _bool(parts[3])
+        elif tag == "POLICY_COVERAGE" and len(parts) == 6:
+            coverage = dict(zip(("unlocked", "shown", "obsolete", "no_add_slot", "unknown"), map(int, parts[1:])))
+        elif tag == "GOV" and len(parts) >= 4:
+            gov_type = parts[1]
+            gov_name = parts[2]
+        elif tag == "SLOT" and len(parts) >= 5:
+            slots.append(PolicySlot(
+                slot_index=int(parts[1]), slot_type=parts[2],
+                current_policy=None if parts[3] == "NONE" else parts[3],
+                current_policy_name=None if parts[4] == "Empty" else parts[4],
+            ))
+        elif tag == "AVAIL" and len(parts) >= 5:
+            available.append(PolicyInfo(
+                policy_type=parts[1], name=parts[2], description=parts[3], slot_type=parts[4],
+                obsolete=_bool(parts[5]) if len(parts) > 5 else None,
+                can_use_now=_bool(parts[6]) if len(parts) > 6 else None,
+                reason=parts[7] if len(parts) > 7 else "OBSERVATION_UNAVAILABLE",
+            ))
 
     return GovernmentStatus(
-        government_name=gov_name,
-        government_type=gov_type,
-        slots=slots,
-        available_policies=available,
-        policy_unlock_cost=unlock_cost,
-        policy_unlock_currency=unlock_currency,
-        policy_unlock_balance=unlock_balance,
+        government_name=gov_name, government_type=gov_type, slots=slots,
+        available_policies=available, policy_unlock_cost=unlock_cost,
+        policy_unlock_currency=unlock_currency, policy_unlock_balance=unlock_balance,
         can_change_now=can_change_now, change_reason=change_reason,
         changed_this_turn=changed_this_turn, coverage=coverage,
     )
@@ -469,82 +450,53 @@ def parse_policies_response(lines: list[str]) -> GovernmentStatus:
 
 def parse_governors_response(lines: list[str]) -> GovernorStatus:
     omitted_promotions = omitted_appointments = 0
-    pts_avail = 0
-    pts_spent = 0
+    pts_avail = pts_spent = 0
     can_appoint = False
     appointed: list[AppointedGovernor] = []
     available: list[GovernorInfo] = []
     promos_by_gov: dict[str, list[GovernorPromotion]] = {}
 
-    for line in lines:
-        if line.startswith("GOV_COVERAGE|"):
-            p=line.split("|")
-            if len(p)==3:omitted_promotions,omitted_appointments=map(int,p[1:])
-        elif line.startswith("STATUS|"):
-            parts = line.split("|")
-            if len(parts) >= 4:
-                pts_total = int(parts[1])
-                pts_spent = int(parts[2])
-                pts_avail = pts_total - pts_spent
-                can_appoint = parts[3] == "1"
-        elif line.startswith("APPOINTED|"):
-            parts = line.split("|")
-            if len(parts) >= 7:
-                appointed.append(
-                    AppointedGovernor(
-                        governor_type=parts[1],
-                        name=parts[2],
-                        assigned_city_id=int(parts[4]),
-                        assigned_city_name=parts[5],
-                        is_established=parts[6] == "1",
-                        turns_to_establish=int(parts[7]) if len(parts) >= 8 else 0,
-                    )
-                )
-        elif line.startswith("GOV_PROMO|"):
-            parts = line.split("|")
-            if len(parts) >= 5:
-                gov_type = parts[1]
-                promos_by_gov.setdefault(gov_type, []).append(
-                    GovernorPromotion(
-                        promotion_type=parts[2],
-                        name=parts[3],
-                        description=parts[4],
-                        level=int(parts[5]) if len(parts) > 5 else 0,
-                        column=int(parts[6]) if len(parts) > 6 else 0,
-                        can_earn={"true":True,"false":False}.get(parts[7]) if len(parts)>7 else None,
-                    )
-                )
-        elif line.startswith("AVAILABLE|"):
-            parts = line.split("|")
-            if len(parts) >= 4:
-                available.append(
-                    GovernorInfo(
-                        governor_type=parts[1],
-                        name=parts[2],
-                        title=parts[3],
-                        description=parts[4] if len(parts) > 4 else "",
-                        can_appoint={"true":True,"false":False}.get(parts[5]) if len(parts)>5 else None,
-                    )
-                )
+    for parts in _records(lines, "GOVERNOR_JSON"):
+        tag = parts[0]
+        if tag == "GOV_COVERAGE" and len(parts) == 3:
+            omitted_promotions, omitted_appointments = map(int, parts[1:])
+        elif tag == "STATUS" and len(parts) >= 4:
+            pts_spent = int(parts[2])
+            pts_avail = int(parts[1]) - pts_spent
+            can_appoint = parts[3] is True or parts[3] == "1"
+        elif tag == "APPOINTED" and len(parts) >= 7:
+            appointed.append(AppointedGovernor(
+                governor_type=parts[1], name=parts[2], assigned_city_id=int(parts[4]),
+                assigned_city_name=parts[5], is_established=parts[6] is True or parts[6] == "1",
+                turns_to_establish=int(parts[7]) if len(parts) >= 8 else 0,
+            ))
+        elif tag == "GOV_PROMO" and len(parts) >= 5:
+            promos_by_gov.setdefault(parts[1], []).append(GovernorPromotion(
+                promotion_type=parts[2], name=parts[3], description=parts[4],
+                level=int(parts[5]) if len(parts) > 5 else 0,
+                column=int(parts[6]) if len(parts) > 6 else 0,
+                can_earn=_bool(parts[7]) if len(parts) > 7 else None,
+            ))
+        elif tag == "AVAILABLE" and len(parts) >= 4:
+            available.append(GovernorInfo(
+                governor_type=parts[1], name=parts[2], title=parts[3],
+                description=parts[4] if len(parts) > 4 else "",
+                can_appoint=_bool(parts[5]) if len(parts) > 5 else None,
+            ))
 
     for gov in appointed:
         gov.available_promotions = promos_by_gov.get(gov.governor_type, [])
-
     for gov in available:
-        all_promos = promos_by_gov.get(gov.governor_type, [])
-        for p in all_promos:
-            if p.level == 0:
-                gov.base_ability = p.name
-                gov.base_ability_desc = p.description
+        for promotion in promos_by_gov.get(gov.governor_type, []):
+            if promotion.level == 0:
+                gov.base_ability = promotion.name
+                gov.base_ability_desc = promotion.description
             else:
-                gov.promotions.append(p)
+                gov.promotions.append(promotion)
 
     return GovernorStatus(
-        points_available=pts_avail,
-        points_spent=pts_spent,
-        can_appoint=can_appoint,
-        appointed=appointed,
-        available_to_appoint=available,
+        points_available=pts_avail, points_spent=pts_spent, can_appoint=can_appoint,
+        appointed=appointed, available_to_appoint=available,
         omitted_promotions=omitted_promotions, omitted_appointments=omitted_appointments,
     )
 
