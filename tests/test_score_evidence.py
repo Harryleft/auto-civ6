@@ -11,21 +11,29 @@ from civ_api import parse_overview_response
 from civ_api import narrate_overview, narrate_score_comparison
 
 
-MAIN = "50|0|Sumeria|Gilgamesh|136|4|5.5|5.5|13|Wheel|None|1|7|72"
+MAIN = [
+    "OVERVIEW", 50, 0, "Sumeria", "Gilgamesh", 136, 4, 5.5, 5.5, 13,
+    "Wheel", "None", 1, 7, 72, 0, 0, 0, 0, 0,
+]
 CATEGORIES = [
-    "SCORECATEGORY|CATEGORY_CIVICS|Civics|3|21",
-    "SCORECATEGORY|CATEGORY_EMPIRE|Empire|1|18",
-    "SCORECATEGORY|CATEGORY_GREAT_PEOPLE|Great People|1|0",
-    "SCORECATEGORY|CATEGORY_RELIGION|Religion|1|0",
-    "SCORECATEGORY|CATEGORY_TECH|Technology|1|16",
-    "SCORECATEGORY|CATEGORY_WONDER|Wonders|1|0",
-    "SCORECATEGORY|CATEGORY_ERA_SCORE|Era Score|1|21",
-    "SCORECATEGORIES|7|50|0",
+    ["SCORECATEGORY", "CATEGORY_CIVICS", "Civics", 3, 21],
+    ["SCORECATEGORY", "CATEGORY_EMPIRE", "Empire", 1, 18],
+    ["SCORECATEGORY", "CATEGORY_GREAT_PEOPLE", "Great People", 1, 0],
+    ["SCORECATEGORY", "CATEGORY_RELIGION", "Religion", 1, 0],
+    ["SCORECATEGORY", "CATEGORY_TECH", "Technology", 1, 16],
+    ["SCORECATEGORY", "CATEGORY_WONDER", "Wonders", 1, 0],
+    ["SCORECATEGORY", "CATEGORY_ERA_SCORE", "Era Score", 1, 21],
+    ["SCORECATEGORIES", 7, 50, 0],
 ]
 
 
+def overview_response(categories=CATEGORIES, main=MAIN):
+    rows = [main, *categories]
+    return ["OVERVIEW_JSON|" + json.dumps({"schema_version": 1, "rows": rows})]
+
+
 def test_overview_explains_native_score_mismatch_without_replacing_official_total():
-    overview = parse_overview_response([MAIN, *CATEGORIES])
+    overview = parse_overview_response(overview_response())
     text = narrate_overview(overview)
     assert overview.score == 72
     assert overview.score_category_total == 76
@@ -42,16 +50,16 @@ def test_overview_explains_native_score_mismatch_without_replacing_official_tota
     CATEGORIES[1:],
     [*CATEGORIES, CATEGORIES[0]],
     [*CATEGORIES, CATEGORIES[-1]],
-    [*CATEGORIES[:-1], "SCORECATEGORIES|unknown|50|0"],
-    [*CATEGORIES[:-1], "SCORECATEGORIES|7|49|0"],
-    [*CATEGORIES[:-1], "SCORECATEGORIES|7|50|1"],
-    ["SCORECATEGORY| |Civics|1|21", *CATEGORIES[1:]],
-    ["SCORECATEGORY|CATEGORY_CIVICS|Civics|0|21", *CATEGORIES[1:]],
-    ["SCORECATEGORY|CATEGORY_CIVICS|Civics|1|nil", *CATEGORIES[1:]],
-    ["SCORECATEGORY|CATEGORY_CIVICS|Civics|1|-3", *CATEGORIES[1:]],
+    [*CATEGORIES[:-1], ["SCORECATEGORIES", None, 50, 0]],
+    [*CATEGORIES[:-1], ["SCORECATEGORIES", 7, 49, 0]],
+    [*CATEGORIES[:-1], ["SCORECATEGORIES", 7, 50, 1]],
+    [["SCORECATEGORY", " ", "Civics", 1, 21], *CATEGORIES[1:]],
+    [["SCORECATEGORY", "CATEGORY_CIVICS", "Civics", 0, 21], *CATEGORIES[1:]],
+    [["SCORECATEGORY", "CATEGORY_CIVICS", "Civics", 1, None], *CATEGORIES[1:]],
+    [["SCORECATEGORY", "CATEGORY_CIVICS", "Civics", 1, -3], *CATEGORIES[1:]],
 ])
 def test_incomplete_or_invalid_categories_remain_unknown(categories):
-    overview = parse_overview_response([MAIN, *categories])
+    overview = parse_overview_response(overview_response(categories))
     assert overview.score == 72
     assert overview.score_category_total is None
     text = narrate_overview(overview)
@@ -66,7 +74,7 @@ def test_checkpoint_score_evidence_is_bound_to_save_bytes_and_current_run(monkey
     saved_file = tmp_path / "result.Civ6Save"
     saved_file.write_bytes(b"confirmed completed save")
     checkpoints.mark_complete("result")
-    overview = parse_overview_response([MAIN, *CATEGORIES])
+    overview = parse_overview_response(overview_response())
     evidence = checkpoints.score_evidence(overview)
     assert checkpoints.record_checkpoint("result", ("sumeria", 719665280), 50, evidence) is None
     saved = checkpoints.expected_score("result")
@@ -94,7 +102,10 @@ def test_save_game_records_existing_presave_overview_without_an_extra_query(monk
                 return ["GAMESEED|CIVILIZATION_SUMERIA|719665280"]
             if "local tr = p:GetTreasury()" in code:
                 self.overview_reads += 1
-                return [MAIN if self.overview_reads == 1 else MAIN.replace("|7|72", "|7|76"), *CATEGORIES]
+                main = MAIN.copy()
+                if self.overview_reads > 1:
+                    main[14] = 76
+                return overview_response(main=main)
             if "Network.SaveGame" in code:
                 (tmp_path / "result.Civ6Save").write_bytes(b"native complete save")
                 return ["MCP_SAVE|true"]
@@ -122,7 +133,7 @@ def test_checkpoint_score_requires_a_valid_identity_record(monkeypatch, tmp_path
     assert checkpoints.begin_baseline_run() is None
     (tmp_path / "result.Civ6Save").write_bytes(b"confirmed save")
     checkpoints.mark_complete("result")
-    evidence = checkpoints.score_evidence(parse_overview_response([MAIN, *CATEGORIES]))
+    evidence = checkpoints.score_evidence(parse_overview_response(overview_response()))
     assert checkpoints.record_checkpoint("result", ("sumeria", 719665280), 50, evidence) is None
     path = next(path for path in (tmp_path / "records").glob("*.json") if path.name != "current-run.json")
     record = json.loads(path.read_text())
@@ -133,9 +144,10 @@ def test_checkpoint_score_requires_a_valid_identity_record(monkeypatch, tmp_path
 
 
 def test_same_total_does_not_hide_native_category_changes():
-    before = checkpoints.score_evidence(parse_overview_response([MAIN, *CATEGORIES]))
-    changed = [line.replace("|Civics|3|21", "|Civics|3|24").replace("|Empire|1|18", "|Empire|1|15") for line in CATEGORIES]
-    after = checkpoints.score_evidence(parse_overview_response([MAIN, *changed]))
+    before = checkpoints.score_evidence(parse_overview_response(overview_response()))
+    changed = [row.copy() for row in CATEGORIES]
+    changed[0][4], changed[1][4] = 24, 15
+    after = checkpoints.score_evidence(parse_overview_response(overview_response(changed)))
     text = narrate_score_comparison(before, after)
     assert "official GetScore: 72 -> 72" in text
     assert "categories changed" in text
@@ -146,8 +158,8 @@ def test_same_total_does_not_hide_native_category_changes():
 
 @pytest.mark.parametrize("missing_before", [True, False])
 def test_missing_native_categories_cannot_be_reported_unchanged(missing_before):
-    complete = checkpoints.score_evidence(parse_overview_response([MAIN, *CATEGORIES]))
-    unknown = checkpoints.score_evidence(parse_overview_response([MAIN]))
+    complete = checkpoints.score_evidence(parse_overview_response(overview_response()))
+    unknown = checkpoints.score_evidence(parse_overview_response(overview_response([])))
     before, after = (unknown, complete) if missing_before else (complete, unknown)
     text = narrate_score_comparison(before, after)
     assert "category comparison unknown" in text

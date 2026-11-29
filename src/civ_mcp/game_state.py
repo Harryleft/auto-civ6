@@ -2430,7 +2430,7 @@ class GameState:
         notifications: list[lq.GameNotification] = []
         try:
             lines = await self.conn.execute_write(lq.build_notifications_query())
-            if not any(line.startswith(("TOTAL|", "NOTIF|{")) for line in lines):
+            if not any(line.startswith("NOTIF|{") for line in lines):
                 limited.append("Notifications unavailable.")
             else:
                 notifications = lq.parse_notifications_response(lines)

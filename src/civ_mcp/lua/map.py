@@ -333,21 +333,14 @@ print("{SENTINEL}")
 
 
 def parse_strategic_map_response(lines: list[str]) -> StrategicMapData:
-    rows = _json_rows(lines, "STRATEGIC_JSON")
-    native = rows is not None
-    records = rows if native else [line.split("|") for line in lines]
+    records = _json_rows(lines, "STRATEGIC_JSON")
     fog_boundaries: list[FogBoundary] = []
     unclaimed: list[UnclaimedResource] = []
     for parts in records:
         tag = parts[0]
-        if tag == "FOG" and len(parts) >= (5 if native else 4):
-            if not native:
-                parts = [tag, parts[1], *map(int, parts[2].split(",")),
-                         list(map(int, parts[3].split(",")))]
+        if tag == "FOG" and len(parts) == 5:
             fog_boundaries.append(FogBoundary(*parts[1:5]))
-        elif tag == "UNCLAIMED" and len(parts) >= (5 if native else 4):
-            if not native:
-                parts = [tag, parts[1], *map(int, parts[2].split(",")), parts[3]]
+        elif tag == "UNCLAIMED" and len(parts) == 5:
             unclaimed.append(UnclaimedResource(*parts[1:5]))
     return StrategicMapData(fog_boundaries, unclaimed)
 
@@ -711,9 +704,7 @@ print("{SENTINEL}")
 """
 
 
-def _json_rows(lines: list[str], prefix: str, ignore=()) -> list[list] | None:
-    if not any(line.startswith(prefix + "|") for line in lines):
-        return None
+def _json_rows(lines: list[str], prefix: str, ignore=()) -> list[list]:
     return decode_rows([line for line in lines if not line.startswith(ignore)], prefix)
 
 
@@ -741,71 +732,9 @@ def _map_tile(values: list) -> TileInfo:
     return TileInfo(*values)
 
 
-def _legacy_map_tile(parts: list[str]) -> TileInfo:
-    x_str, y_str = parts[0].split(",")
-    unit_list = parts[9].split(";") if len(parts) > 9 and parts[9] != "none" else None
-    visibility = parts[10] if len(parts) > 10 else "visible"
-    is_fresh_water = len(parts) > 11 and parts[11] == "1"
-    yields = None
-    if len(parts) > 12 and parts[12] != "0,0,0,0,0,0":
-        yield_parts = parts[12].split(",")
-        if len(yield_parts) == 6:
-            yields = yield_parts
-    elif len(parts) > 12 and visibility == "visible":
-        yields = ["0"] * 6
-    resource_name = None
-    resource_class = None
-    if parts[3] != "none":
-        res_parts = parts[3].split(":", 1)
-        resource_name = res_parts[0]
-        if len(res_parts) > 1:
-            resource_class = res_parts[1]
-    imp_raw = parts[7]
-    imp_name = None
-    imp_pillaged = False
-    if imp_raw != "none":
-        if imp_raw.endswith(":PILLAGED"):
-            imp_name = imp_raw[:-9]
-            imp_pillaged = True
-        else:
-            imp_name = imp_raw
-    owner_name = parts[14] if len(parts) > 14 and parts[14] else None
-    own_unit_list = ([part for part in parts[15].split(";") if part]
-                     if len(parts) > 15 and parts[15] != "none" else None)
-    route_type = -1
-    if len(parts) > 16:
-        try:
-            route_type = int(parts[16])
-        except ValueError:
-            pass
-    movement_cost = 1
-    if len(parts) > 17:
-        try:
-            movement_cost = int(parts[17])
-        except ValueError:
-            pass
-    return _map_tile([
-        int(x_str), int(y_str), parts[1],
-        None if parts[2] == "none" else parts[2], resource_name,
-        parts[4] == "1", parts[5] == "1", parts[6] == "1", imp_name,
-        int(parts[8]), visibility, is_fresh_water, yields, unit_list, own_unit_list,
-        resource_class, imp_pillaged,
-        None if len(parts) <= 13 or parts[13] == "none" else parts[13],
-        owner_name, route_type, movement_cost,
-    ])
-
-
 def parse_map_response(lines: list[str]) -> list[TileInfo]:
-    if (rows := _json_rows(lines, "MAP_JSON")) is not None:
-        return [_map_tile(row[1:22]) for row in rows
-                if row[0] == "TILE" and len(row) >= 22]
-    tiles = []
-    for line in lines:
-        parts = line.split("|")
-        if len(parts) < 9:
-            continue
-        tiles.append(_legacy_map_tile(parts))
-    return tiles
+    rows = _json_rows(lines, "MAP_JSON")
+    return [_map_tile(row[1:]) for row in rows if row[0] == "TILE"]
 
 
 def parse_settle_advisor_response(lines: list[str]) -> list[SettleCandidate]:
@@ -882,8 +811,6 @@ def _stockpile(parts: list) -> ResourceStockpile:
 
 
 def parse_stockpile_response(lines: list[str]) -> list[ResourceStockpile]:
-    if any(line.startswith("EMPIRE_JSON|") for line in lines):
-        return parse_empire_resources_response(lines)[0]
     stockpiles = []
     for line in lines:
         if line.startswith("STOCKPILE|"):
@@ -894,17 +821,11 @@ def parse_stockpile_response(lines: list[str]) -> list[ResourceStockpile]:
 
 
 def _owner(value):
-    if type(value) is int:
-        return value
-    return int(value) if isinstance(value, str) and re.fullmatch(r"-?\d+", value) else None
+    return value if type(value) is int else None
 
 
 def _boolean(value):
-    return value if type(value) is bool else {"true": True, "false": False}.get(value)
-
-
-def _optional(value):
-    return None if value is None or value == "?" else value
+    return value if type(value) is bool else None
 
 
 def parse_empire_resources_response(
@@ -912,41 +833,26 @@ def parse_empire_resources_response(
 ) -> tuple[
     list[ResourceStockpile], list[OwnedResource], list[NearbyResource], dict[str, int]
 ]:
-    rows = _json_rows(lines, "EMPIRE_JSON", ignore=("RESOURCE_SCAN|",))
-    native = rows is not None
-    records = rows if native else [line.split("|") for line in lines]
+    records = _json_rows(lines, "EMPIRE_JSON", ignore=("RESOURCE_SCAN|",))
     stockpiles, owned, nearby = [], [], []
     luxuries: dict[str, int] = {}
     details = {}
     for parts in records:
         tag = parts[0]
-        if tag == "STOCKPILE" and len(parts) >= 7:
+        if tag == "STOCKPILE" and len(parts) == 7:
             stockpiles.append(_stockpile(parts))
-        elif tag == "LUXURY_OWNED" and len(parts) >= 3:
+        elif tag == "LUXURY_OWNED" and len(parts) == 3:
             luxuries[parts[1]] = int(parts[2])
-        elif tag == "OWNED" and len(parts) >= (6 if native else 5):
-            if native:
-                owned.append(OwnedResource(*parts[1:6]))
-            else:
-                x, y = map(int, parts[4].split(","))
-                owned.append(OwnedResource(parts[1], parts[2], parts[3] == "1", x, y))
-        elif tag == "NEARBY" and len(parts) >= (7 if native else 6):
-            if native:
-                nearby.append(NearbyResource(*parts[1:7]))
-            else:
-                x, y = map(int, parts[3].split(","))
-                nearby.append(NearbyResource(parts[1], parts[2], x, y, parts[4], int(parts[5])))
-        elif tag == "RESOURCE_DETAIL" and len(parts) == (9 if native else 8):
-            if native:
-                scope, x, y, values = parts[1], parts[2], parts[3], parts[4:]
-            else:
-                scope = parts[1]
-                x, y = parts[2].split(",")
-                values = parts[3:]
+        elif tag == "OWNED" and len(parts) == 6:
+            owned.append(OwnedResource(*parts[1:6]))
+        elif tag == "NEARBY" and len(parts) == 7:
+            nearby.append(NearbyResource(*parts[1:7]))
+        elif tag == "RESOURCE_DETAIL" and len(parts) == 9:
+            scope, x, y, values = parts[1], parts[2], parts[3], parts[4:]
             details[(scope, int(x), int(y))] = dict(zip(
                 ("owner_id", "visible_now", "improvement_type", "pillaged", "work_unit"),
-                (_owner(values[0]), _boolean(values[1]), _optional(values[2]),
-                 _boolean(values[3]), _optional(values[4])),
+                (_owner(values[0]), _boolean(values[1]), values[2],
+                 _boolean(values[3]), values[4]),
             ))
     for scope, items in (("owned", owned), ("nearby", nearby)):
         for item in items:

@@ -1,6 +1,7 @@
 """Stable identity through real queries, with an isolated Lua 5.1 native API."""
 
 import asyncio
+import json
 
 from lupa.lua51 import LuaRuntime
 import pytest
@@ -8,6 +9,29 @@ import pytest
 from civ_api import LuaError
 from civ_api import GameState
 from civ_api import narrate_overview
+
+
+def _json_frame(prefix, *rows):
+    payload = json.dumps({"schema_version": 1, "rows": list(rows)}, separators=(",", ":"))
+    return [f"{prefix}|{payload}"]
+
+
+def _overview_response(*extra_rows):
+    return _json_frame(
+        "OVERVIEW_JSON",
+        ["OVERVIEW", 1, 0, "巴比伦", "汉谟拉比", 30, 4, 2, 1, 0,
+         "None", "None", 0, 0, 10, 0, 0, 0, 0.0, 0.0],
+        *extra_rows,
+    )
+
+
+def _civ_row(player_id=1, *, has_met=True):
+    return [
+        "CIV", player_id, "Egypt" if has_met else "Unmet Civilization",
+        "Cleopatra" if has_met else "Unknown Leader", has_met, False,
+        "NEUTRAL" if has_met else "UNKNOWN", 0, 1 if has_met else 0,
+        has_met, False, False, False,
+    ]
 
 
 class IdentityConn:
@@ -181,26 +205,32 @@ class ResponseConn:
         return rows
 
 
-@pytest.mark.parametrize("markers", [[], ["IDENTITY|9|CIVILIZATION_WRONG|LEADER_WRONG"],
-                                     ["IDENTITY|0|显示名称|bad"], ["IDENTITY|bad|x|y"],
-                                     ["IDENTITY|0|CIVILIZATION_BABYLON_STK"]])
-def test_legacy_or_unusable_overview_identity_remains_unknown(markers):
-    rows = ["1|0|巴比伦|汉谟拉比|30|4|2|1|0|None|None|0|0|10", *markers]
-    overview = asyncio.run(GameState(ResponseConn(rows)).get_game_overview())
+@pytest.mark.parametrize("markers", [
+    [],
+    [["IDENTITY", 9, "CIVILIZATION_WRONG", "LEADER_WRONG"]],
+    [["IDENTITY", 0, "显示名称", "bad"]],
+    [["IDENTITY", "bad", "x", "y"]],
+    [["IDENTITY", 0, "CIVILIZATION_BABYLON_STK"]],
+])
+def test_missing_or_unusable_overview_identity_remains_unknown(markers):
+    overview = asyncio.run(GameState(ResponseConn(
+        _overview_response(*markers),
+    )).get_game_overview())
     assert overview.civ_name == "巴比伦"
     assert overview.civilization_type is None and overview.leader_type is None
 
 
 def test_diplomacy_identity_joins_by_player_and_does_not_attach_unmatched_or_unmet_rows():
-    rows = [
-        "IDENTITY|2|CIVILIZATION_EGYPT|LEADER_CLEOPATRA_ALT",
-        "IDENTITY|3|CIVILIZATION_HIDDEN|LEADER_HIDDEN",
-        "IDENTITY|9|CIVILIZATION_WRONG|LEADER_WRONG",
-        "CIV|1|Egypt|Cleopatra|1|0|NEUTRAL|0|1|0|0|0|0",
-        "CIV|2|Egypt|Cleopatra|1|0|NEUTRAL|0|1|0|0|0|0",
-        "CIV|3|Unmet Civilization|Unknown Leader|0|0|UNKNOWN|0|0|0|0|0|0",
-        "IDENTITY|1|CIVILIZATION_EGYPT|LEADER_CLEOPATRA",
-    ]
+    rows = _json_frame(
+        "DIPLOMACY_JSON",
+        ["IDENTITY", 2, "CIVILIZATION_EGYPT", "LEADER_CLEOPATRA_ALT"],
+        ["IDENTITY", 3, "CIVILIZATION_HIDDEN", "LEADER_HIDDEN"],
+        ["IDENTITY", 9, "CIVILIZATION_WRONG", "LEADER_WRONG"],
+        _civ_row(1),
+        _civ_row(2),
+        _civ_row(3, has_met=False),
+        ["IDENTITY", 1, "CIVILIZATION_EGYPT", "LEADER_CLEOPATRA"],
+    )
     first, variant, hidden = asyncio.run(GameState(ResponseConn(rows)).get_diplomacy())
     assert first.leader_type == "LEADER_CLEOPATRA"
     assert variant.leader_type == "LEADER_CLEOPATRA_ALT"
@@ -208,21 +238,21 @@ def test_diplomacy_identity_joins_by_player_and_does_not_attach_unmatched_or_unm
 
 
 def test_conflicting_identity_records_do_not_guess_one_of_the_native_claims():
-    rows = [
-        "1|0|巴比伦|汉谟拉比|30|4|2|1|0|None|None|0|0|10",
-        "IDENTITY|0|CIVILIZATION_BABYLON_STK|LEADER_HAMMURABI",
-        "IDENTITY|0|CIVILIZATION_EGYPT|LEADER_CLEOPATRA",
-    ]
+    rows = _overview_response(
+        ["IDENTITY", 0, "CIVILIZATION_BABYLON_STK", "LEADER_HAMMURABI"],
+        ["IDENTITY", 0, "CIVILIZATION_EGYPT", "LEADER_CLEOPATRA"],
+    )
     overview = asyncio.run(GameState(ResponseConn(rows)).get_game_overview())
     assert overview.civilization_type is None and overview.leader_type is None
 
 
 def test_conflicting_diplomacy_identity_is_unknown_instead_of_last_record_winning():
-    rows = [
-        "CIV|1|Egypt|Cleopatra|1|0|NEUTRAL|0|1|0|0|0|0",
-        "IDENTITY|1|CIVILIZATION_EGYPT|LEADER_CLEOPATRA",
-        "IDENTITY|1|CIVILIZATION_EGYPT|LEADER_CLEOPATRA_ALT",
-    ]
+    rows = _json_frame(
+        "DIPLOMACY_JSON",
+        _civ_row(),
+        ["IDENTITY", 1, "CIVILIZATION_EGYPT", "LEADER_CLEOPATRA"],
+        ["IDENTITY", 1, "CIVILIZATION_EGYPT", "LEADER_CLEOPATRA_ALT"],
+    )
     rival, = asyncio.run(GameState(ResponseConn(rows)).get_diplomacy())
     assert rival.civilization_type is None and rival.leader_type is None
 
@@ -282,12 +312,13 @@ def test_real_mcp_overview_and_diplomacy_expose_only_public_stable_identities(mo
     assert "leader:3" not in list(conn.lua.globals().identity_reads.values())
 
 
-@pytest.mark.parametrize("marker", ["", "IDENTITY|9|CIVILIZATION_WRONG|LEADER_WRONG",
-                                    "IDENTITY|²|CIVILIZATION_WRONG|LEADER_WRONG"])
-def test_legacy_or_wrong_player_diplomacy_record_preserves_unknown_identity(marker):
-    rows = ["CIV|1|Egypt|Cleopatra|1|0|NEUTRAL|0|1|0|0|0|0"]
-    if marker:
-        rows.append(marker)
+@pytest.mark.parametrize("marker", [
+    None,
+    ["IDENTITY", 9, "CIVILIZATION_WRONG", "LEADER_WRONG"],
+    ["IDENTITY", "²", "CIVILIZATION_WRONG", "LEADER_WRONG"],
+])
+def test_missing_or_wrong_player_diplomacy_record_preserves_unknown_identity(marker):
+    rows = _json_frame("DIPLOMACY_JSON", _civ_row(), *([marker] if marker else []))
     rival, = asyncio.run(GameState(ResponseConn(rows)).get_diplomacy())
     assert rival.civilization_type is None and rival.leader_type is None
 

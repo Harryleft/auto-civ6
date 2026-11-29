@@ -87,23 +87,17 @@ def decode_rows(lines: list[str], prefix: str) -> list[list]:
 
 
 def valid_cells(values, schema: str) -> bool:
-    if len(values) > len(schema):
+    if len(values) != len(schema):
         return False
-    try:
-        for value, kind in zip(values, schema):
-            if kind == "s":
-                if not isinstance(value, str):
-                    return False
-            elif kind in "nNi":
-                if kind == "N" and (value is None or value == "unknown"):
-                    continue
-                if type(value) is bool or not math.isfinite(float(value)):
-                    return False
-                if kind == "i" and float(value) != math.floor(float(value)):
-                    return False
-            elif type(value) is not bool and value not in {"true", "false"} and not (
-                    kind == "B" and (value is None or value == "unknown")):
-                return False
-    except (ValueError, TypeError, OverflowError):
-        return False
+    for value, kind in zip(values, schema):
+        if kind == "N" and value is None or kind == "B" and value is None:
+            continue
+        if kind == "s" and type(value) is not str:
+            return False
+        if kind in "nN" and (type(value) not in (int, float) or not math.isfinite(value)):
+            return False
+        if kind == "i" and type(value) is not int:
+            return False
+        if kind in "bB" and type(value) is not bool:
+            return False
     return True

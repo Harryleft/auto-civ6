@@ -381,15 +381,11 @@ print("{SENTINEL}")
 
 
 def _records(lines: list[str], prefix: str):
-    if lines and isinstance(lines[0], list):
-        return lines
-    if any(isinstance(line, str) and line.startswith(prefix + "|") for line in lines):
-        return decode_rows(lines, prefix)
-    return [line.split("|") for line in lines]
+    return decode_rows(lines, prefix)
 
 
 def _bool(value):
-    return value if type(value) is bool else {"true": True, "false": False}.get(value)
+    return value if type(value) is bool else None
 
 
 def _number(value):
@@ -422,21 +418,19 @@ def parse_policies_response(lines: list[str]) -> GovernmentStatus:
             changed_this_turn = _bool(parts[3])
         elif tag == "POLICY_COVERAGE" and len(parts) == 6:
             coverage = dict(zip(("unlocked", "shown", "obsolete", "no_add_slot", "unknown"), map(int, parts[1:])))
-        elif tag == "GOV" and len(parts) >= 4:
+        elif tag == "GOV" and len(parts) == 4:
             gov_type = parts[1]
             gov_name = parts[2]
-        elif tag == "SLOT" and len(parts) >= 5:
+        elif tag == "SLOT" and len(parts) == 5:
             slots.append(PolicySlot(
                 slot_index=int(parts[1]), slot_type=parts[2],
                 current_policy=None if parts[3] == "NONE" else parts[3],
                 current_policy_name=None if parts[4] == "Empty" else parts[4],
             ))
-        elif tag == "AVAIL" and len(parts) >= 5:
+        elif tag == "AVAIL" and len(parts) == 8:
             available.append(PolicyInfo(
                 policy_type=parts[1], name=parts[2], description=parts[3], slot_type=parts[4],
-                obsolete=_bool(parts[5]) if len(parts) > 5 else None,
-                can_use_now=_bool(parts[6]) if len(parts) > 6 else None,
-                reason=parts[7] if len(parts) > 7 else "OBSERVATION_UNAVAILABLE",
+                obsolete=_bool(parts[5]), can_use_now=_bool(parts[6]), reason=parts[7],
             ))
 
     return GovernmentStatus(
@@ -460,28 +454,26 @@ def parse_governors_response(lines: list[str]) -> GovernorStatus:
         tag = parts[0]
         if tag == "GOV_COVERAGE" and len(parts) == 3:
             omitted_promotions, omitted_appointments = map(int, parts[1:])
-        elif tag == "STATUS" and len(parts) >= 4:
+        elif tag == "STATUS" and len(parts) == 4:
             pts_spent = int(parts[2])
             pts_avail = int(parts[1]) - pts_spent
-            can_appoint = parts[3] is True or parts[3] == "1"
-        elif tag == "APPOINTED" and len(parts) >= 7:
+            can_appoint = parts[3] is True
+        elif tag == "APPOINTED" and len(parts) == 8:
             appointed.append(AppointedGovernor(
                 governor_type=parts[1], name=parts[2], assigned_city_id=int(parts[4]),
-                assigned_city_name=parts[5], is_established=parts[6] is True or parts[6] == "1",
-                turns_to_establish=int(parts[7]) if len(parts) >= 8 else 0,
+                assigned_city_name=parts[5], is_established=parts[6] is True,
+                turns_to_establish=int(parts[7]),
             ))
-        elif tag == "GOV_PROMO" and len(parts) >= 5:
+        elif tag == "GOV_PROMO" and len(parts) in (7, 8):
             promos_by_gov.setdefault(parts[1], []).append(GovernorPromotion(
                 promotion_type=parts[2], name=parts[3], description=parts[4],
-                level=int(parts[5]) if len(parts) > 5 else 0,
-                column=int(parts[6]) if len(parts) > 6 else 0,
-                can_earn=_bool(parts[7]) if len(parts) > 7 else None,
+                level=int(parts[5]), column=int(parts[6]),
+                can_earn=_bool(parts[7]) if len(parts) == 8 else None,
             ))
-        elif tag == "AVAILABLE" and len(parts) >= 4:
+        elif tag == "AVAILABLE" and len(parts) == 6:
             available.append(GovernorInfo(
                 governor_type=parts[1], name=parts[2], title=parts[3],
-                description=parts[4] if len(parts) > 4 else "",
-                can_appoint=_bool(parts[5]) if len(parts) > 5 else None,
+                description=parts[4], can_appoint=_bool(parts[5]),
             ))
 
     for gov in appointed:

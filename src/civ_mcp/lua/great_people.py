@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import math
 import json
 import re
-from urllib.parse import unquote
 
-from civ_mcp.lua._helpers import SENTINEL, _bail, _int, _lua_get_unit
+from civ_mcp.lua._helpers import SENTINEL, _bail, _lua_get_unit
 from civ_mcp.lua._json_wire import LUA_JSON, decode_rows, valid_cells
 from civ_mcp.lua.models import GPAdvisorCity, GPAdvisorResult, GreatPersonInfo, GreatPeopleReport
 
@@ -126,78 +124,25 @@ for _,key in ipairs(slots)do
  end
 end
 emit('GP_TIMELINE',nativeTotal,matched,shown,scanComplete,requestedId,requestedClass,exhaustedCount)
-local function escape(value)
- return tostring(value):gsub('%%','%%25'):gsub('|','%%7C'):gsub('\r','%%0D'):gsub('\n','%%0A')
-end
-local function wire(value)
- if value==nil or value==NULL then return '?' end
- if type(value)=='number' then return string.format('%.17g',value) end
- return escape(value)
-end
-for _,row in ipairs(rows) do
- local tag=row[1]
- if tag=='GP_TIMELINE_ERROR' then print('GP_TIMELINE_ERROR|'..wire(row[2]))
- elseif tag=='GP_EXHAUSTED' then print('GP_EXHAUSTED|'..wire(row[2])..'|'..wire(row[3]))
- elseif tag=='GP' then
-  local costs='gold:'..wire(row[9])..',faith:'..wire(row[10])..',recruit:'..wire(row[11])
-    ..',can_gold:'..wire(row[13])..',can_faith:'..wire(row[14])..',gold_balance:'..wire(row[15])..',faith_balance:'..wire(row[16])
-  print('GP|'..wire(row[2])..'|'..wire(row[3])..'|'..wire(row[4])..'|'..wire(row[5])..'|'..wire(row[6])..'|'..wire(row[7])..'|'..wire(row[8])..'|'..costs..'|'..wire(row[12])..'|'..wire(row[17]))
- elseif tag=='GP_TIMELINE' then
-  print('GP_TIMELINE|'..wire(row[2])..'|'..wire(row[3])..'|'..wire(row[4])..'|'..wire(row[5])..'|'..wire(row[6])..'|'..wire(row[7])..'|'..wire(row[8]))
- end
-end
 print('GP_JSON|'..encode({schema_version=1,rows=rows}))
 ''' + f'print("{SENTINEL}")'
 
 
-def _records(lines: list[str], prefix: str) -> list[list]:
-    if any(line.startswith(prefix + "|") for line in lines):
-        return decode_rows([line for line in lines if line == SENTINEL or line.startswith(prefix + "|")], prefix)
-    return [line.split("|") for line in lines]
-
-
-def _person(parts: list, native: bool = False) -> GreatPersonInfo:
-    if native:
-        if (len(parts) != 17 or not valid_cells(parts[1:16], "sssNsNsNNBiBBNN")
-                or type(parts[11]) is not int or parts[11] < 0
-                or any(isinstance(parts[i], str) for i in (4, 6, 8, 9, 10, 12, 13, 14, 15))):
-            raise ValueError('malformed candidate')
-        if parts[16] is not None and (type(parts[16]) is not str
-                                      or not re.fullmatch(r'GREAT_PERSON_CLASS_[A-Z0-9_]+', parts[16])):
-            raise ValueError('invalid candidate class')
-        if any(parts[i] is not None and not 0 <= parts[i] < 2147483647 for i in (4, 6, 8, 9, 14, 15)):
-            raise ValueError('invalid candidate number')
-        values = parts[1:]
-    else:
-        text = unquote if len(parts) > 10 else lambda value: value
-        costs = {}
-        if len(parts) >= 10:
-            for kv in parts[8].split(","):
-                key, _, value = kv.partition(":")
-                if key in ('recruit', 'can_gold', 'can_faith'):
-                    costs[key] = {'true': True, 'false': False}.get(value)
-                else:
-                    try:
-                        number = float(value)
-                        costs[key] = number if math.isfinite(number) and 0 <= number < 2147483647 else None
-                    except ValueError:
-                        costs[key] = None
-        values = [
-            text(parts[1]), text(parts[2]), text(parts[3]),
-            None if parts[4] == "?" else float(parts[4]), text(parts[5]),
-            None if parts[6] == "?" else float(parts[6]),
-            unquote(parts[7]) if len(parts) >= 8 else "", costs.get('gold'), costs.get('faith'),
-            costs.get('recruit'), _int(parts[9]) if len(parts) >= 10 else 0,
-            costs.get("can_gold"), costs.get("can_faith"), costs.get("gold_balance"),
-            costs.get("faith_balance"), unquote(parts[10]) if len(parts) > 10 and parts[10] != '?' else None,
-        ]
-    return GreatPersonInfo(*values)
+def _person(parts: list) -> GreatPersonInfo:
+    if (len(parts) != 17 or not valid_cells(parts[1:16], "sssNsNsNNBiBBNN")
+            or type(parts[11]) is not int or parts[11] < 0
+            or any(isinstance(parts[i], str) for i in (4, 6, 8, 9, 10, 12, 13, 14, 15))):
+        raise ValueError('malformed candidate')
+    if parts[16] is not None and (type(parts[16]) is not str
+                                  or not re.fullmatch(r'GREAT_PERSON_CLASS_[A-Z0-9_]+', parts[16])):
+        raise ValueError('invalid candidate class')
+    if any(parts[i] is not None and not 0 <= parts[i] < 2147483647 for i in (4, 6, 8, 9, 14, 15)):
+        raise ValueError('invalid candidate number')
+    return GreatPersonInfo(*parts[1:])
 
 
 def parse_great_people_response(lines: list[str]) -> list[GreatPersonInfo]:
-    native = any(line.startswith("GP_JSON|") for line in lines)
-    return [_person(row, native) for row in _records(lines, "GP_JSON")
-            if row[0] == "GP" and (native or len(row) >= 7)]
+    return [_person(row) for row in decode_rows(lines, "GP_JSON") if row[0] == "GP"]
 
 
 def _index(value) -> int:
@@ -209,37 +154,21 @@ def _index(value) -> int:
 
 
 def parse_great_people_report(lines: list[str]) -> GreatPeopleReport:
-    native = any(line.startswith("GP_JSON|") for line in lines)
-    mirror = None
-    if native:
-        legacy = [line for line in lines if line.startswith(
-            ('GP|', 'GP_EXHAUSTED|', 'GP_TIMELINE|', 'GP_TIMELINE_ERROR|'))]
-        if legacy:
-            mirror = parse_great_people_report(legacy)
-    def finish(result):
-        if mirror:
-            result.errors.extend(error for error in mirror.errors if error not in result.errors)
-            result.scan_complete = result.scan_complete and mirror.scan_complete
-        return result
-    records = _records(lines, "GP_JSON")
+    records = decode_rows(lines, "GP_JSON")
     people, errors = [], []
     markers = [row for row in records if row[0] == 'GP_TIMELINE']
     for row in records:
         tag = row[0]
         if tag == 'GP_TIMELINE_ERROR':
-            if not native:
-                errors.append(unquote(row[1]))
-            elif len(row) == 2 and isinstance(row[1], str):
+            if len(row) == 2 and isinstance(row[1], str):
                 errors.append(row[1])
             else:
                 errors.append('TIMELINE_ERROR_INVALID')
         elif tag == 'GP':
             try:
-                parsed = _person(row, native)
+                parsed = _person(row)
                 people.append(parsed)
-                if markers and ((native and parsed.class_type is None) or
-                                (not native and (len(row) != 11 or not row[9].isdigit()
-                                                 or parsed.class_type is None))):
+                if markers and parsed.class_type is None:
                     errors.append('CANDIDATE_IDENTITY_INCOMPLETE')
             except (ValueError, TypeError, IndexError, OverflowError):
                 errors.append('CANDIDATE_ROW_INVALID')
@@ -248,7 +177,7 @@ def parse_great_people_report(lines: list[str]) -> GreatPeopleReport:
         if row[0] != 'GP_EXHAUSTED':
             continue
         try:
-            class_type = row[2] if native else unquote(row[2]) if len(row) == 3 else ''
+            class_type = row[2]
             if len(row) != 3 or not re.fullmatch(r'GREAT_PERSON_CLASS_[A-Z0-9_]+', class_type):
                 raise ValueError('invalid exhausted class')
             _index(row[1])
@@ -259,35 +188,33 @@ def parse_great_people_report(lines: list[str]) -> GreatPeopleReport:
                 result.errors.append('EXHAUSTED_CLASS_DUPLICATED')
             else:
                 result.exhausted_classes.append(class_type)
-    if len(markers) != 1 or len(markers[0]) not in (7, 8) or (native and len(markers[0]) != 8):
+    if len(markers) != 1 or len(markers[0]) != 8:
         result.errors.append('TIMELINE_COMPLETENESS_UNKNOWN')
-        return finish(result)
+        return result
     meta = markers[0]
     try:
         result.native_total, result.matched, native_shown = [_index(value) for value in meta[1:4]]
-        complete = meta[4] is True if native else meta[4] == 'true'
-        if (native and type(meta[4]) is not bool) or (not native and meta[4] not in ('true', 'false')):
+        complete = meta[4]
+        if type(complete) is not bool:
             raise ValueError('invalid completeness')
     except (ValueError, TypeError, IndexError):
         result.errors.append('TIMELINE_METADATA_INVALID')
-        return finish(result)
-    if len(meta) == 8:
-        try:
-            result.exhausted_count = _index(meta[7])
-        except (ValueError, TypeError):
-            result.errors.append('TIMELINE_METADATA_INVALID')
-    if meta[5] not in (None, '?'):
+        return result
+    try:
+        result.exhausted_count = _index(meta[7])
+    except (ValueError, TypeError):
+        result.errors.append('TIMELINE_METADATA_INVALID')
+    if meta[5] is not None:
         try:
             result.individual_id = _index(meta[5])
         except (ValueError, TypeError):
             result.errors.append('TIMELINE_FILTER_INVALID')
-    if meta[6] not in (None, '?'):
+    if meta[6] is not None:
         try:
             if not isinstance(meta[6], str):
                 raise ValueError('invalid class filter')
-            class_type = meta[6] if native else unquote(meta[6])
-            result.class_type = class_type
-            if not re.fullmatch(r'GREAT_PERSON_CLASS_[A-Z0-9_]+', class_type):
+            result.class_type = meta[6]
+            if not re.fullmatch(r'GREAT_PERSON_CLASS_[A-Z0-9_]+', result.class_type):
                 raise ValueError('invalid class filter')
         except (ValueError, TypeError):
             result.errors.append('TIMELINE_FILTER_INVALID')
@@ -302,7 +229,7 @@ def parse_great_people_report(lines: list[str]) -> GreatPeopleReport:
            or (result.class_type is not None and p.class_type != result.class_type) for p in people):
         result.errors.append('TIMELINE_FILTER_MISMATCH')
     result.scan_complete = complete and not result.errors
-    return finish(result)
+    return result
 
 
 def build_gp_advisor_query(unit_index: int) -> str:
@@ -402,45 +329,34 @@ print("{sentinel}")
 
 
 def parse_gp_advisor_response(lines: list[str]) -> GPAdvisorResult | None:
-    native = any(line.startswith("GP_ADVISOR_JSON|") for line in lines)
     gp_name = gp_class = target_district = ""
     gp_x = gp_y = 0
     charges = -1
     cities: list[GPAdvisorCity] = []
     cities_known = None
-    for row in _records(lines, "GP_ADVISOR_JSON"):
+    for row in decode_rows(lines, "GP_ADVISOR_JSON"):
         tag = row[0]
-        if tag == "GP_INFO" and (native or len(row) >= 7):
-            if native and (len(row) != 7 or not valid_cells(row[1:], "sssiii")):
+        if tag == "GP_INFO":
+            if len(row) != 7 or not valid_cells(row[1:], "sssiii"):
                 raise ValueError('Malformed GP advisor identity')
             gp_name, gp_class, target_district = row[1:4]
             gp_x, gp_y, charges = int(row[4]), int(row[5]), int(row[6])
         elif tag == "GP_SCAN":
-            if native and (len(row) != 2 or type(row[1]) is not bool):
+            if len(row) != 2 or type(row[1]) is not bool:
                 raise ValueError('Malformed GP advisor scan marker')
-            if len(row) == 2 or not native:
-                cities_known = row[1] if native else {"true": True, "false": False}.get(row[1])
-        elif tag == "GP_CITY" and (native or len(row) >= 10):
-            try:
-                if native:
-                    if len(row) != 10 or not valid_cells(row[1:], "siiiBiNii"):
-                        raise ValueError('malformed advisor city')
-                    if row[5] is not None and type(row[5]) is not bool:
-                        raise ValueError('unknown activation eligibility')
-                    if row[7] is not None and type(row[7]) not in (int, float):
-                        raise ValueError('invalid city yield')
-                    can_activate, city_yield = row[5], row[7]
-                else:
-                    can_activate = {"true": True, "false": False}.get(row[5])
-                    city_yield = None if row[7] == "?" else float(row[7])
-                cities.append(GPAdvisorCity(
-                    city_name=row[1], city_id=int(row[2]), district_x=int(row[3]), district_y=int(row[4]),
-                    can_activate=can_activate, distance=int(row[6]), city_yield=city_yield,
-                    slots_free=int(row[8]), slots_total=int(row[9]),
-                ))
-            except (ValueError, TypeError, IndexError):
-                if native:
-                    raise
+            cities_known = row[1]
+        elif tag == "GP_CITY":
+            if len(row) != 10 or not valid_cells(row[1:], "siiiBiNii"):
+                raise ValueError('malformed advisor city')
+            if row[5] is not None and type(row[5]) is not bool:
+                raise ValueError('unknown activation eligibility')
+            if row[7] is not None and type(row[7]) not in (int, float):
+                raise ValueError('invalid city yield')
+            cities.append(GPAdvisorCity(
+                city_name=row[1], city_id=int(row[2]), district_x=int(row[3]), district_y=int(row[4]),
+                can_activate=row[5], distance=int(row[6]), city_yield=row[7],
+                slots_free=int(row[8]), slots_total=int(row[9]),
+            ))
     if not gp_name:
         return None
     return GPAdvisorResult(

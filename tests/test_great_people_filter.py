@@ -1,11 +1,16 @@
 """Current timeline membership precedes GP filters and detail getter work."""
 from dataclasses import replace
+import json
 
 import pytest
 
-from civ_api import great_people
+from civ_api import decode_rows, great_people
 from civ_api import narrate_great_people
 from test_great_person_pool_confirmation import GreatPeopleConn
+
+
+def frame(rows):
+    return ['GP_JSON|' + json.dumps({'schema_version': 1, 'rows': rows})]
 
 
 def connection():
@@ -110,7 +115,7 @@ def test_missing_exhausted_class_row_keeps_report_incomplete():
     conn=connection();conn.lua.execute('current[3]={Class=4,Cost=2147483647}')
     r=read(conn)
     assert r.scan_complete
-    truncated=[row for row in conn.rows if not row.startswith('GP_EXHAUSTED|')]
+    truncated=frame([row for row in decode_rows(conn.rows, 'GP_JSON') if row[0] != 'GP_EXHAUSTED'])
     r=great_people.parse_great_people_report(truncated)
     assert not r.scan_complete and 'EXHAUSTED_COUNT_MISMATCH'in r.errors
 
@@ -128,15 +133,17 @@ def test_unknown_class_binding_and_duplicate_identity_keep_partial_known_records
 def test_truncated_or_missing_scan_metadata_never_claims_complete_timeline():
     conn=connection();r=read(conn)
     assert r.scan_complete
-    without_row=[line for line in conn.rows if not line.startswith('GP|Scientist|Zero|')]
+    rows=decode_rows(conn.rows, 'GP_JSON')
+    without_row=frame([row for row in rows if row[0] != 'GP' or row[1:3] != ['Scientist', 'Zero']])
     assert not great_people.parse_great_people_report(without_row).scan_complete
-    legacy=[line for line in conn.rows if line.startswith('GP|')]
-    assert len(great_people.parse_great_people_response(legacy))==3
-    assert not great_people.parse_great_people_report(legacy).scan_complete
+    candidates=frame([row for row in rows if row[0] == 'GP'])
+    assert len(great_people.parse_great_people_response(candidates))==3
+    assert not great_people.parse_great_people_report(candidates).scan_complete
 
 
-def test_historical_rows_keep_literal_percent_names_and_default_list_api():
-    rows=['GP|Scientist|Name%20literal|Modern|100|Unclaimed|150|condition%7Ckept|gold:4,faith:2,recruit:true|42']
+def test_json_rows_keep_literal_percent_names_and_default_list_api():
+    rows=frame([['GP', 'Scientist', 'Name%20literal', 'Modern', 100, 'Unclaimed', 150,
+                 'condition|kept', 4, 2, True, 42, None, None, None, None, None]])
     person,=great_people.parse_great_people_response(rows)
     assert person.individual_name=='Name%20literal' and person.ability=='condition|kept'
     assert person.class_type is None
@@ -144,8 +151,11 @@ def test_historical_rows_keep_literal_percent_names_and_default_list_api():
 
 def test_parsed_candidate_identity_must_match_the_echoed_native_filter():
     conn=connection();read(conn)
-    rows=[line if not line.startswith('GP_TIMELINE|') else 'GP_TIMELINE|3|3|3|true|0|?'for line in conn.rows]
-    report=great_people.parse_great_people_report(rows)
+    rows=decode_rows(conn.rows, 'GP_JSON')
+    for row in rows:
+        if row[0] == 'GP_TIMELINE':
+            row[5]='0'
+    report=great_people.parse_great_people_report(frame(rows))
     assert not report.scan_complete and 'TIMELINE_FILTER_MISMATCH'in report.errors
 
 

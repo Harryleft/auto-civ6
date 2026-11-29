@@ -1,5 +1,7 @@
 """Strategic-map and empire-resource JSON rows through Lua 5.1."""
 
+import json
+
 from lupa.lua51 import LuaRuntime
 
 from civ_api import lua as lq
@@ -42,11 +44,12 @@ PlayersVisibility={[0]={IsRevealed=function()return true end}}
     assert output[-2].startswith("STRATEGIC_JSON|")
 
 
-def test_strategic_legacy_rows_remain_accepted():
-    result = lq.parse_strategic_map_response([
-        "FOG|Kish|0,0|3,-1,4,3,-1,4",
-        "UNCLAIMED|RESOURCE_IRON|2,5|RESOURCECLASS_STRATEGIC",
-    ])
+def test_strategic_typed_rows_preserve_coordinates_and_fog_distances():
+    payload = json.dumps({"schema_version": 1, "rows": [
+        ["FOG", "Kish", 0, 0, [3, -1, 4, 3, -1, 4]],
+        ["UNCLAIMED", "RESOURCE_IRON", 2, 5, "RESOURCECLASS_STRATEGIC"],
+    ]})
+    result = lq.parse_strategic_map_response([f"STRATEGIC_JSON|{payload}"])
     assert result.fog_boundaries == [lq.FogBoundary("Kish", 0, 0, [3, -1, 4, 3, -1, 4])]
     assert result.unclaimed_resources == [
         lq.UnclaimedResource("RESOURCE_IRON", 2, 5, "RESOURCECLASS_STRATEGIC")

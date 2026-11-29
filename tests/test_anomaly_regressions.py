@@ -14,6 +14,7 @@ from civ_api import GameConnection
 from civ_api import GameState
 from civ_api import observe_end_turn_blocking
 from test_action_confirmation import Engine, no_dismiss
+from city_fixtures import city_row, frame as city_frame
 from test_end_turn import FakeGameState, clock
 from test_notification_details import NotificationConn
 from test_p1_recovery import command, debug
@@ -21,7 +22,10 @@ from test_tuner_client import frame
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CITY = "42|Capital|10,20|2|3|4|5|6|7|8|9|10|11|Monument|4|10|1/2|0/0||||100|100|0|0|1|2|3||"
+CITY = city_row(42, "Capital")
+INVALID_CITY = city_row(43, "Invalid")
+INVALID_CITY[6] = "nan"
+EMPTY_CITIES = city_frame([["CITY_COUNT", 0]])
 
 
 class Replies:
@@ -41,15 +45,14 @@ class Replies:
 
 @pytest.mark.parametrize("reply,status,ids", [
     ([], "unknown", []),
-    (["123|Capital|10,20"], "unknown", []),
-    ([CITY, "123|New city|10,20", "CITY_COUNT|2"], "partial", [42]),
-    ([CITY, CITY.replace("42|Capital", "43|Invalid").replace("|3|4|", "|nan|4|"), "CITY_COUNT|2"],
-     "partial", [42]),
-    ([CITY, "CITY_COUNT|2"], "partial", [42]),
+    (city_frame([["CITY", 123, "Capital", 10, 20]]), "unknown", []),
+    (city_frame([CITY, ["CITY", 123, "New city", 10, 20], ["CITY_COUNT", 2]]), "partial", [42]),
+    (city_frame([CITY, INVALID_CITY, ["CITY_COUNT", 2]]), "partial", [42]),
+    (city_frame([CITY, ["CITY_COUNT", 2]]), "partial", [42]),
 ])
 def test_city_list_retries_a_partial_read_without_certifying_absence(tmp_path, reply, status, ids):
     async def scenario():
-        session, events = debug(GameState(Replies(reply, ["CITY_COUNT|0"])), tmp_path / "evidence")
+        session, events = debug(GameState(Replies(reply, EMPTY_CITIES)), tmp_path / "evidence")
         await session.start()
         incomplete = await command(session, events, "city list")
         assert incomplete["disposition"]["submitted"] is False
@@ -69,7 +72,7 @@ def test_partial_city_list_keeps_the_receipt_it_just_confirmed(tmp_path):
 
         async def execute_write(self, source):
             if source == lq.build_cities_query():
-                return [CITY, "CITY_COUNT|2"]
+                return city_frame([CITY, ["CITY_COUNT", 2]])
             return await super().execute_write(source)
 
     engine = CityEngine(writes=[["OK:MOVING_TO|22,9|from:22,11"]],

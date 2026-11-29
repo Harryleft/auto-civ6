@@ -1,5 +1,4 @@
 import asyncio
-import json
 
 import pytest
 from lupa.lua51 import LuaRuntime
@@ -11,6 +10,7 @@ from civ_api import (
     observe_victory_progress_response,
     parse_victory_progress_response,
 )
+from test_units_aux_json_wire import frame
 from test_victory_lua_execution import VictoryConn
 
 
@@ -20,10 +20,6 @@ def execute(source):
     lua.globals().print = lambda row: rows.append(str(row))
     lua.execute(source)
     return rows
-
-
-def envelope(rows):
-    return ["VICTORY_JSON|" + json.dumps({"schema_version": 1, "rows": rows}, separators=(",", ":"))]
 
 
 def test_lua_json_distinguishes_empty_collections_and_escapes_utf8_and_controls():
@@ -83,7 +79,7 @@ def test_native_victory_builders_emit_one_strict_json_frame(builder):
 
 
 def test_native_json_preserves_unknown_false_and_zero_without_legacy_defaults():
-    rows = envelope([
+    rows = frame("VICTORY_JSON", [
         ["VICTORY_CONTEXT", 12, 0], ["VICTORY_ENABLED_KNOWN", True],
         ["VICTORY_CONTACTS_KNOWN", False],
         ["PLAYER", 0, "Rome", 0, None, 0, None, 0, 0, 0, 0, 0, None, False, 0, 0.0, 0.0, 0.0],
@@ -98,29 +94,34 @@ def test_native_json_preserves_unknown_false_and_zero_without_legacy_defaults():
     assert facts.enabled_victories == set() and facts.diplomatic_vp_needed is None
 
 
-def test_truncated_native_rows_cannot_use_legacy_trailing_defaults():
+def test_truncated_native_rows_cannot_supply_trailing_defaults():
     player = ["PLAYER", 0, "Rome", 0, None, 0, None, 0, 0, 0, 0, 0, None, False]
+    rows = frame("VICTORY_JSON", [player])
     with pytest.raises(ValueError, match="truncated"):
-        parse_victory_progress_response(envelope([player]))
-    assert observe_victory_progress_response(envelope([player])).problems
-    legacy = parse_victory_progress_response(["PLAYER|" + "|".join(
-        "unknown" if value is None else str(value).lower() for value in player[1:])])
-    assert legacy.players[0].num_cities == 0 and legacy.players[0].science_yield == 0
+        parse_victory_progress_response(rows)
+    observation = observe_victory_progress_response(rows)
+    assert observation.problems and observation.value.players == []
+
+
+def test_legacy_pipe_rows_are_rejected():
+    legacy = "PLAYER|0|Rome|0|unknown|0|unknown|0|0|0|0|0|unknown|false"
+    with pytest.raises(ValueError):
+        parse_victory_progress_response([legacy])
 
 
 def test_direct_native_parser_rejects_unknown_required_booleans_and_duplicate_singletons():
     rows = [["VICTORY_CONTEXT", 12, 0], ["VICTORY_ENABLED_KNOWN", True],
             ["CAPITAL", "Rome", None], ["VICTORY_COMPLETE"]]
     with pytest.raises(ValueError, match="malformed"):
-        parse_victory_progress_response(envelope(rows))
+        parse_victory_progress_response(frame("VICTORY_JSON", rows))
     rows = [rows[0], ["VICTORY_CONTACTS_KNOWN", False],
             ["VICTORY_CONTACTS_KNOWN", True], rows[3]]
     with pytest.raises(ValueError, match="duplicate singleton"):
-        parse_victory_progress_response(envelope(rows))
+        parse_victory_progress_response(frame("VICTORY_JSON", rows))
 
 
 def test_observer_keeps_valid_native_neighbours_when_one_row_is_malformed():
-    rows = envelope([
+    rows = frame("VICTORY_JSON", [
         ["VICTORY_CONTEXT", 12, 0], ["VICTORY_ENABLED_KNOWN", True],
         ["CAPITAL", "Rome", None],
         ["VFACT", 0, "Rome", None, 0, None, 0, None, 0, 1, 0, 0, 1, 0],

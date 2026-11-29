@@ -16,6 +16,7 @@ payload is an exception instance is raised instead of returned.
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -24,8 +25,27 @@ from action_scope_support import scope_rows, with_action_identity
 from civ_api import lua as lq
 from civ_api import _extract_city_defense, _extract_post_hp, _extract_pre_hp, _format_attack_followup
 from civ_api import GameState, _action_result
+from test_cities_json_wire import city_row as _json_city_row
+from test_units_json_wire import unit_row as _json_unit_row
 
 run = asyncio.run
+
+
+def _json_frame(prefix, *rows):
+    payload = json.dumps({"schema_version": 1, "rows": list(rows)}, separators=(",", ":"))
+    return [f"{prefix}|{payload}"]
+
+
+def _game_active():
+    return _json_frame("GAME_OVER", ["GAME_ACTIVE"])
+
+
+def _empty_diplomacy_session():
+    return ["CONTEXT_COMPLETE", *_json_frame(
+        "DIPLOMACY_SESSION_JSON",
+        ["CONTEXT", "NONE", "NO_OPEN_SESSION"],
+        ["CONTEXT_COMPLETE"],
+    )]
 
 
 class FakeConn:
@@ -262,7 +282,7 @@ class TestCheckGameOver:
     exported from the lua package) when the InGame call fails."""
 
     def test_ingame_answer_short_circuits_the_fallback(self):
-        gs, conn = _gs([("write", ["GAME_ACTIVE"])])
+        gs, conn = _gs([("write", _game_active())])
 
         async def go():
             return await gs.check_game_over()
@@ -276,7 +296,10 @@ class TestCheckGameOver:
         gs, conn = _gs(
             [
                 ("write", ConnectionError("InGame frozen")),
-                ("read", ["GAME_OVER|DEFEAT|Unknown|Unknown|dead|Unknown|-1"]),
+                ("read", _json_frame(
+                    "GAME_OVER",
+                    ["GAME_OVER", "DEFEAT", "Unknown", "Unknown", "dead", "Unknown", -1],
+                )),
             ]
         )
 
@@ -308,12 +331,41 @@ class TestCheckGameOver:
 # ---------------------------------------------------------------------------
 
 
-_OVERVIEW_LINE = (
-    "12|0|Rome|Trajan|100.0|5.0|3.0|2.0|10.0|Pottery|Code of Laws|1|1|45"
-)
-_UNIT_LINE = "65536|1|Warrior|UNIT_WARRIOR|10,20|2.0/2.0|100/100"
-_CITY_LINE = "123|Capital|10,20|2|4.0|3.0|2.0|1.0|1.0|0.5|6.0|1|5|BUILDING_MONUMENT|3"
-_STOCKPILE_LINE = "STOCKPILE|Iron|10|50|2|0|0"
+def _overview_response(turn=12, player_id=0, num_cities=1, *extra_rows):
+    return _json_frame(
+        "OVERVIEW_JSON",
+        ["OVERVIEW", turn, player_id, "Rome", "Trajan", 100.0, 5.0, 3.0, 2.0,
+         10.0, "Pottery", "Code of Laws", num_cities, 1, 45, 0, 0, 0, 0.0, 0.0],
+        *extra_rows,
+    )
+
+
+def _unit_row():
+    row = _json_unit_row()
+    row[1:22] = [
+        65536, 1, "Warrior", "UNIT_WARRIOR", 10, 20, 2.0, 2.0, 100, 100,
+        0, 0, 0, [], False, False, "", 0, [], "", None,
+    ]
+    return row
+
+
+def _city_row():
+    row = _json_city_row(123, "Capital")
+    row[3:17] = [
+        10, 20, 2, 4.0, 3.0, 2.0, 1.0, 1.0, 0.5, 6.0, 1, 5,
+        "BUILDING_MONUMENT", 3,
+    ]
+    return row
+
+
+def _cities_response(*extra_rows):
+    return _json_frame("CITY_JSON", _city_row(), *extra_rows, ["CITY_COUNT", 1])
+
+
+_OVERVIEW_LINE = _overview_response()
+_UNIT_LINE = _json_frame("UNITS_JSON", _unit_row())
+_CITY_LINE = _cities_response()
+_STOCKPILE_LINE = ["STOCKPILE|Iron|10|50|2|0|0"]
 
 
 class TestGetGameOverviewBootstrap:
@@ -323,12 +375,12 @@ class TestGetGameOverviewBootstrap:
 
     def test_overview_then_units_and_cities_share_working_ingame_context(self):
         gs, conn = _gs([
-            ("write", [_OVERVIEW_LINE]),
-            ("write", [_UNIT_LINE]),
-            ("write", [_CITY_LINE]),
-            ("write", [_STOCKPILE_LINE]),
-            ("write", [_UNIT_LINE]),
-            ("write", [_CITY_LINE]),
+            ("write", _OVERVIEW_LINE),
+            ("write", _UNIT_LINE),
+            ("write", _CITY_LINE),
+            ("write", _STOCKPILE_LINE),
+            ("write", _UNIT_LINE),
+            ("write", _CITY_LINE),
         ])
 
         async def go():
@@ -344,20 +396,22 @@ class TestGetGameOverviewBootstrap:
         assert gs._last_snapshot is not None
         assert conn.exhausted
 
-    def test_empty_overview_cannot_confirm_a_loaded_game(self):
-        import pytest
-
-        gs, _ = _gs([("write", [])])
-        with pytest.raises(ValueError, match="Empty overview"):
+    @pytest.mark.parametrize(("lines", "message"), [
+        ([], "Expected one OVERVIEW_JSON JSON frame"),
+        (_json_frame("OVERVIEW_JSON"), "Empty overview"),
+    ])
+    def test_missing_or_empty_overview_cannot_confirm_a_loaded_game(self, lines, message):
+        gs, _ = _gs([("write", lines)])
+        with pytest.raises(ValueError, match=message):
             run(gs.get_game_overview())
 
     def test_first_call_captures_a_snapshot(self):
         gs, conn = _gs(
             [
-                ("write", [_OVERVIEW_LINE]),
-                ("write", [_UNIT_LINE]),
-                ("write", [_CITY_LINE]),
-                ("write", [_STOCKPILE_LINE]),
+                ("write", _OVERVIEW_LINE),
+                ("write", _UNIT_LINE),
+                ("write", _CITY_LINE),
+                ("write", _STOCKPILE_LINE),
             ]
         )
 
@@ -378,11 +432,11 @@ class TestGetGameOverviewBootstrap:
     def test_second_call_does_not_re_snapshot(self):
         gs, conn = _gs(
             [
-                ("write", [_OVERVIEW_LINE]),
-                ("write", [_UNIT_LINE]),
-                ("write", [_CITY_LINE]),
-                ("write", [_STOCKPILE_LINE]),
-                ("write", [_OVERVIEW_LINE]),
+                ("write", _OVERVIEW_LINE),
+                ("write", _UNIT_LINE),
+                ("write", _CITY_LINE),
+                ("write", _STOCKPILE_LINE),
+                ("write", _OVERVIEW_LINE),
             ]
         )
 
@@ -397,7 +451,7 @@ class TestGetGameOverviewBootstrap:
         assert conn.exhausted
 
     def test_overview_sets_actual_local_player_for_combat_followup(self):
-        gs, _ = _gs([("write", [_OVERVIEW_LINE.replace("12|0|", "12|3|")])])
+        gs, _ = _gs([("write", _overview_response(player_id=3))])
         gs._last_snapshot = object()
         ov = run(gs.get_game_overview())
         assert ov.player_id == 3
@@ -406,7 +460,7 @@ class TestGetGameOverviewBootstrap:
     def test_snapshot_failure_is_swallowed(self):
         gs, _ = _gs(
             [
-                ("write", [_OVERVIEW_LINE]),
+                ("write", _OVERVIEW_LINE),
                 ("write", RuntimeError("units query blew up")),
             ]
         )
@@ -420,9 +474,9 @@ class TestGetGameOverviewBootstrap:
 
     @pytest.mark.parametrize("failed_query", ["units", "cities", "stockpiles"])
     def test_required_snapshot_never_uses_cached_or_partial_load_evidence(self, failed_query):
-        script = [("write", [_OVERVIEW_LINE])]
-        for query, lines in [("units", [_UNIT_LINE]), ("cities", [_CITY_LINE]),
-                             ("stockpiles", [_STOCKPILE_LINE])]:
+        script = [("write", _OVERVIEW_LINE)]
+        for query, lines in [("units", _UNIT_LINE), ("cities", _CITY_LINE),
+                             ("stockpiles", _STOCKPILE_LINE)]:
             script.append(("write", ValueError(f"{query} unavailable") if query == failed_query else lines))
             if query == failed_query:
                 break
@@ -436,13 +490,14 @@ class TestGetGameOverviewBootstrap:
 
 class TestReadOnlyCityFacts:
     @pytest.mark.parametrize("city_rows", [
-        [_CITY_LINE.rsplit("|", 2)[0]],
+        _json_frame("CITY_JSON", _city_row()[:-1], ["CITY_COUNT", 1]),
         [],
-        [_CITY_LINE, _CITY_LINE],
+        _json_frame("CITY_JSON", ["CITY_COUNT", 0]),
+        _json_frame("CITY_JSON", _city_row(), _city_row(), ["CITY_COUNT", 2]),
     ])
     def test_turn_snapshot_rejects_incomplete_or_duplicate_city_census(self, city_rows):
-        gs, _ = _gs([("write", [_UNIT_LINE]), ("write", city_rows), ("write", [])])
-        overview = lq.parse_overview_response([_OVERVIEW_LINE])
+        gs, _ = _gs([("write", _UNIT_LINE), ("write", city_rows), ("write", [])])
+        overview = lq.parse_overview_response(_OVERVIEW_LINE)
         overview.num_cities = 1
 
         with pytest.raises(ValueError, match="City"):
@@ -450,9 +505,11 @@ class TestReadOnlyCityFacts:
 
     def test_snapshot_preserves_observed_city_completion_facts(self):
         gs, _ = _gs([
-            ("write", [_OVERVIEW_LINE]), ("write", [_UNIT_LINE]),
-            ("write", [_CITY_LINE, "CITYBLDG|123|PALACE,MONUMENT",
-                       "CITYFACTS|123|0|CIVILIZATION_ROME|42|DISTRICT_CAMPUS@11,20"]),
+            ("write", _OVERVIEW_LINE), ("write", _UNIT_LINE),
+            ("write", _cities_response(
+                ["CITYBLDG", 123, ["PALACE", "MONUMENT"]],
+                ["CITYFACTS", 123, 0, "CIVILIZATION_ROME", 42, ["DISTRICT_CAMPUS@11,20"]],
+            )),
             ("write", []),
         ])
         run(gs.get_game_overview())
@@ -465,9 +522,11 @@ class TestReadOnlyCityFacts:
 
     def test_partial_city_facts_do_not_turn_into_completion_evidence(self):
         gs, _ = _gs([
-            ("write", [_OVERVIEW_LINE]), ("write", [_UNIT_LINE]),
-            ("write", [_CITY_LINE, "CITYFACTS|123|0|CIVILIZATION_ROME|nil|",
-                       "CITYFACTS|123|0|CIVILIZATION_ROME"]),
+            ("write", _OVERVIEW_LINE), ("write", _UNIT_LINE),
+            ("write", _cities_response(
+                ["CITYFACTS", 123, 0, "CIVILIZATION_ROME", None, []],
+                ["CITYFACTS", 123, 0, "CIVILIZATION_ROME"],
+            )),
             ("write", []),
         ])
         run(gs.get_game_overview())
@@ -477,8 +536,9 @@ class TestReadOnlyCityFacts:
         assert city.completed_districts is None
 
     def test_invalid_queue_is_reported_without_repair(self):
-        line = _CITY_LINE.replace("BUILDING_MONUMENT", "CORRUPTED_QUEUE")
-        gs, conn = _gs([("write", [line])])
+        row = _city_row()
+        row[15] = "CORRUPTED_QUEUE"
+        gs, conn = _gs([("write", _json_frame("CITY_JSON", row, ["CITY_COUNT", 1]))])
         cities, _ = run(gs.get_cities())
         assert cities[0].currently_building == "CORRUPTED_QUEUE"
         # This existing boundary carries generated Lua to the real engine.
@@ -1309,7 +1369,7 @@ class TestSendDiplomaticAction:
 
 class TestDiplomacyRespond:
     def test_absent_session_does_not_submit_generic_response(self):
-        gs, conn = _gs([("write", ["CONTEXT|NONE|NO_OPEN_SESSION", "CONTEXT_COMPLETE"])])
+        gs, conn = _gs([("write", _empty_diplomacy_session())])
         result = run(gs.diplomacy_respond(1, "POSITIVE"))
         assert result.outcome["status"] == "not_submitted"
         assert result.outcome["code"] == "NO_DIALOGUE"
@@ -1373,7 +1433,7 @@ class TestSaveCheckpoint:
         monkeypatch.setattr(checkpoints, "CHECKPOINT_DIR", tmp_path / "metadata")
         monkeypatch.setitem(checkpoints._BASELINES, "test_babylon", ("0" * 64, ("babylon", 42, 1)))
         assert checkpoints.begin_baseline_run("test_babylon") is None
-        gs, conn = _gs([("write", ["GAME_ACTIVE"])])
+        gs, conn = _gs([("write", _game_active())])
         snapshots = iter(turns)
         game_ids = iter(identities or [("babylon", 42), ("babylon", 42)])
         saves = []
@@ -1476,14 +1536,19 @@ class TestSessionReset:
             run(gs.get_diplomacy_sessions())
 
     def test_empty_pending_deals_requires_completion_marker(self):
-        gs, _ = _gs([("write", ["CONTEXT|NONE|NO_OPEN_SESSION", "CONTEXT_COMPLETE"])])
+        gs, _ = _gs([("write", _empty_diplomacy_session())])
         assert run(gs.get_pending_deals()).status == "NONE"
 
 
 def test_map_area_keeps_native_precision_with_one_gamecore_read():
-    line="10,24|TERRAIN_PLAINS|none|none|0|1|0|none|-1|none|visible|1|4.75,2.5,-0.75,0,0,0|none||none|-1|1"
-    fog=line.replace("visible", "revealed").replace("4.75,2.5,-0.75,0,0,0", "0,0,0,0,0,0")
-    conn=FakeConn([("read",[line,fog])]);state=GameState(conn)
+    visible_row = [
+        "TILE", 10, 24, "TERRAIN_PLAINS", None, None, False, True, False, None, -1,
+        "visible", True, [4.75, 2.5, -0.75, 0, 0, 0], None, [], None, False, None, None, -1, 1,
+    ]
+    fog_row = visible_row.copy()
+    fog_row[11:15] = ["revealed", False, None, None]
+    conn = FakeConn([("read", _json_frame("MAP_JSON", visible_row, fog_row))])
+    state = GameState(conn)
     visible,hidden=run(state.get_map_area(10,24,radius=2))
     assert visible.yields == (4.75,2.5,-0.75,0,0,0)
     assert hidden.yields is None and hidden.visibility=="revealed"

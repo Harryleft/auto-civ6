@@ -1,6 +1,7 @@
 """Terminal outcome and save boundaries through real GameState and Lua 5.1."""
 
 import asyncio
+import json
 import sys
 
 import pytest
@@ -133,7 +134,9 @@ SaveTypes={SINGLE_PLAYER=2}
             self.calls.append(context)
             if self.terminal_after_overview:
                 self.lua.execute('winner=17')
-            return ['244|0|Sumeria|Gilgamesh|822|72|123.6|54.2|1394|Refining|Mobilization|2|7|326|287|6|27|119|47']
+            rows = [["OVERVIEW", 244, 0, "Sumeria", "Gilgamesh", 822, 72, 123.6, 54.2,
+                     1394, "Refining", "Mobilization", 2, 7, 326, 287, 6, 27, 119, 47]]
+            return ["OVERVIEW_JSON|" + json.dumps({"schema_version": 1, "rows": rows})]
         return super().execute(context,source)
 
 

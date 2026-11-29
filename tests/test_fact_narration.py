@@ -5,10 +5,29 @@ import asyncio
 import pytest
 
 from civ_api import GameState
-from test_game_state import FakeConn
+from test_game_state import FakeConn, _json_frame
+from test_units_json_wire import unit_row
 
 
-OVERVIEW = "41|0|Sumeria|Gilgamesh|29|12|13.2|13.5|20|Wheel|Mysticism|0|1|92"
+def _overview_row(turn):
+    return [
+        "OVERVIEW", turn, 0, "Sumeria", "Gilgamesh", 29, 12, 13.2, 13.5, 20,
+        "Wheel", "Mysticism", 0, 1, 92, 0, 0, 0, 0.0, 0.0,
+    ]
+
+
+def _overview_response(turn, *extra_rows):
+    return _json_frame("OVERVIEW_JSON", _overview_row(turn), *extra_rows)
+
+
+def _archer_row():
+    row = unit_row()
+    row[1:11] = [65536, 1, "Archer", "UNIT_ARCHER", 18, 18, 2, 2, 100, 100]
+    return row
+
+
+EMPTY_CITIES = _json_frame("CITY_JSON", ["CITY_COUNT", 0])
+EMPTY_UNITS = _json_frame("UNITS_JSON")
 
 
 def test_unknown_research_duration_is_not_an_urgent_recommendation():
@@ -25,13 +44,19 @@ def test_unknown_research_duration_is_not_an_urgent_recommendation():
 
 def test_confirmed_turn_reports_missing_unit_without_inventing_a_cause():
     conn = FakeConn([
-        ("write", [OVERVIEW]),
-        ("write", ["65536|1|Archer|UNIT_ARCHER|18,18|2/2|100/100"]),
-        ("write", []), ("write", []),
-        ("write", [OVERVIEW.replace("41|", "42|", 1)]),
-        ("write", []), ("write", []), ("write", []),
-        ("write", ["TOTAL|0|0"]),
-        ("write", ["VICTORY_CONTEXT|42|0", "VICTORY_ENABLED_KNOWN|true", "VICTORY_COMPLETE"]),
+        ("write", _overview_response(41)),
+        ("write", _json_frame("UNITS_JSON", _archer_row())),
+        ("write", EMPTY_CITIES), ("write", []),
+        ("write", _overview_response(42)),
+        ("write", EMPTY_UNITS), ("write", EMPTY_CITIES), ("write", []),
+        ("write", _json_frame("NOTIF", ["TOTAL", 0, 0])),
+        ("write", _json_frame(
+            "VICTORY_JSON",
+            ["VICTORY_CONTEXT", 42, 0],
+            ["VICTORY_ENABLED_KNOWN", True],
+            ["VFACT", 0, "Sumeria", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            ["VICTORY_COMPLETE"],
+        )),
     ])
     game = GameState(conn)
 
@@ -50,9 +75,12 @@ def test_confirmed_turn_reports_missing_unit_without_inventing_a_cause():
 def test_trade_destinations_assign_domestic_food_and_production_to_origin():
     from civ_api import narrate_trade_destinations
 
-    conn = FakeConn([("write", [
-        "TDEST|Kish|Sumeria|23,16|1|0|0|0|0||0||F1P1G2|",
-    ])])
+    conn = FakeConn([("write", _json_frame(
+        "TRADE_DESTINATIONS_JSON",
+        ["TDEST_STATUS", "AVAILABLE", ""],
+        ["TDEST", "Kish", "Sumeria", "23,16", True, False, False, False,
+         0, "", 0, "", "F1P1G2", ""],
+    ))])
     destinations = asyncio.run(GameState(conn).get_trade_destinations(5))
     text = narrate_trade_destinations(destinations)
     assert "Domestic (food + production to origin):" in text
@@ -127,14 +155,17 @@ def test_missing_native_age_api_keeps_overview_available_and_age_unknown():
     assert overview.gold == 30
 
 
-@pytest.mark.parametrize("age_suffix", ["", "|unknown", "|invalid"])
-def test_legacy_or_unrecognized_age_does_not_infer_age_from_score(age_suffix):
+@pytest.mark.parametrize("age", [None, "unknown", "invalid"])
+def test_missing_or_unrecognized_age_does_not_infer_age_from_score(age):
     from test_civilization_identity import ResponseConn
     from civ_api import narrate_overview
 
-    overview = asyncio.run(GameState(ResponseConn([
-        OVERVIEW, "ERA|Classical|999|43|56" + age_suffix,
-    ])).get_game_overview())
+    era = ["ERA", "Classical", 999, 43, 56]
+    if age is not None:
+        era.append(age)
+    overview = asyncio.run(GameState(ResponseConn(
+        _overview_response(41, era),
+    )).get_game_overview())
     assert overview.current_age is None
     assert "Current age: unknown" in narrate_overview(overview)
     assert "-> GOLDEN AGE" not in narrate_overview(overview)

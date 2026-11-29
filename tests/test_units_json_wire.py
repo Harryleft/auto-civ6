@@ -63,7 +63,9 @@ def test_malformed_json_unit_retains_valid_neighbours_without_certifying_complet
 
 
 @pytest.mark.parametrize("rows", [
+    [],
     ["UNITS_JSON|{"],
+    ["65536|0|Warrior|UNIT_WARRIOR|1,2|2/2|100/100"],
     frame([unit_row()]) + ["unexpected"],
     frame([unit_row()[:-1]]),
 ])

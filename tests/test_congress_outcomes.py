@@ -1,6 +1,7 @@
 """Native chosen labels, not Winner numbers, determine the displayed effect."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -82,12 +83,13 @@ end})
     assert conn.operations == conn.actions == conn.opens == []
 
 
-@pytest.mark.parametrize("suffix", ["", "|", "|0", "|b", "|A "])
-def test_parser_legacy_or_invalid_label_does_not_infer_option_from_winner(suffix):
-    status = parse_world_congress_response([
-        "WC_STATUS|false|15|10|0|",
-        "WC_RES|13|TEST|Resolution|YIELD|Effect A|Effect B|1|0|Production|" + suffix,
-    ])
+@pytest.mark.parametrize("label", ["", None, "0", "b", "A "])
+def test_parser_invalid_label_does_not_infer_option_from_winner(label):
+    payload = json.dumps({"schema_version": 1, "rows": [
+        ["WC_STATUS", False, 15, 10, 0, []],
+        ["WC_RES", 13, "TEST", "Resolution", "YIELD", "Effect A", "Effect B", True, 0, "Production", [], label],
+    ]}, separators=(",", ":"))
+    status = parse_world_congress_response(["WC_STATUS|" + payload])
     assert status.resolutions[0].chosen_label == ""
     assert "Outcome UNKNOWN (Production)" in narrate_world_congress(status)
     assert "Effect A" not in narrate_world_congress(status)

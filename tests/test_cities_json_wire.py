@@ -8,19 +8,7 @@ from civ_api import cities
 from civ_api import GameState, SENTINEL
 from civ_api import CityInfo, decode_rows
 from test_city_religion_majority import MajorityConn
-
-
-def frame(rows):
-    return ["CITY_JSON|" + json.dumps({"schema_version": 1, "rows": rows})]
-
-
-def city_row(city_id=65536, name="Kish"):
-    return [
-        "CITY", city_id, name, 10, 20, 4, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5,
-        11.5, 12, 13, "BUILDING_GRANARY", 14, 15, 16, 17, 18, 19,
-        ["UNIT_ARCHER@1,2(20hp)"], ["DISTRICT_CAMPUS"], ["DISTRICT_CAMPUS@1,2"],
-        20.5, 21.5, 22.5, 23, 24.5, 25.5, 26, ["BUILDING_GRANARY"], "UNIT_WARRIOR",
-    ]
+from city_fixtures import city_row, frame
 
 
 def test_complete_json_roster_preserves_all_fields_extensions_and_distances():
@@ -99,9 +87,6 @@ def test_bad_json_city_retains_valid_neighbour_without_certifying_count(damage):
 ])
 def test_missing_or_malformed_json_is_not_an_observed_empty_roster(lines):
     observed = cities.observe_cities_response(lines)
-    if not lines:
-        assert observed.require_complete() == ([], [])
-        return
     assert observed.value == ([], []) and not observed.complete
 
 

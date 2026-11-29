@@ -108,12 +108,6 @@ print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
 
-def _records(lines: list[str], prefix: str) -> list[list]:
-    if any(isinstance(line, str) and line.startswith(prefix + "|") for line in lines):
-        return decode_rows(lines, prefix)
-    return [line.split("|") for line in lines]
-
-
 def parse_religion_beliefs_response(lines: list[str]) -> ReligionFoundingStatus:
     status = ReligionFoundingStatus(
         has_religion=False,
@@ -122,27 +116,17 @@ def parse_religion_beliefs_response(lines: list[str]) -> ReligionFoundingStatus:
         pantheon_index=-1,
         faith_balance=0.0,
     )
-    for parts in _records(lines, "RELIGION_BELIEFS_JSON"):
+    for parts in decode_rows(lines, "RELIGION_BELIEFS_JSON"):
         tag = parts[0]
         if tag == "MYRELIGION":
             status.has_religion = True
             status.religion_type = parts[1]
             status.religion_name = parts[2] if len(parts) > 2 else parts[1]
         elif tag == "STATUS":
-            if len(parts) >= 4 and type(parts[1]) is not str:
+            if len(parts) >= 4:
                 status.has_religion = int(parts[1]) >= 0
                 status.pantheon_index = int(parts[2])
                 status.faith_balance = float(parts[3])
-            else:
-                for kv in parts[1:]:
-                    if "=" in kv:
-                        k, v = kv.split("=", 1)
-                        if k == "relCreated":
-                            status.has_religion = int(v) >= 0
-                        elif k == "pantheon":
-                            status.pantheon_index = int(v)
-                        elif k == "faith":
-                            status.faith_balance = float(v)
         elif tag == "RELIGION" and len(parts) >= 3:
             status.available_religions.append((parts[1], parts[2]))
         elif tag == "BELIEF" and len(parts) >= 5:
@@ -164,9 +148,9 @@ def parse_pantheon_status_response(lines: list[str]) -> PantheonStatus:
     faith_balance = 0.0
     beliefs: list[BeliefInfo] = []
 
-    for parts in _records(lines, "PANTHEON_JSON"):
+    for parts in decode_rows(lines, "PANTHEON_JSON"):
         if parts[0] == "STATUS" and len(parts) >= 5:
-            has_pantheon = parts[1] is True or parts[1] == "1"
+            has_pantheon = parts[1] is True
             current_belief = parts[2] if parts[2] != "None" else None
             current_belief_name = parts[3] if parts[3] != "None" else None
             faith_balance = float(parts[4])
@@ -252,7 +236,7 @@ print("{SENTINEL}")
 def parse_religion_status_response(lines: list[str]) -> ReligionStatus:
     cities: list[CityReligionInfo] = []
     summary: list[ReligionSummary] = []
-    for parts in _records(lines, "RELIGION_STATUS_JSON"):
+    for parts in decode_rows(lines, "RELIGION_STATUS_JSON"):
         if parts[0] == "RCITY" and len(parts) >= 7:
             followers: dict[str, int] = {}
             if type(parts[6]) is list:
@@ -261,14 +245,6 @@ def parse_religion_status_response(lines: list[str]) -> ReligionStatus:
                         try:
                             followers[entry[0]] = int(entry[1])
                         except (TypeError, ValueError, OverflowError):
-                            pass
-            elif parts[6]:
-                for entry in parts[6].split(","):
-                    name, _, count = entry.rpartition(":")
-                    if name and count:
-                        try:
-                            followers[name] = int(count)
-                        except ValueError:
                             pass
             cities.append(CityReligionInfo(
                 player_id=int(parts[1]),

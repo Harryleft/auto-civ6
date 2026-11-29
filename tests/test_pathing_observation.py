@@ -6,9 +6,13 @@ import pytest
 from civ_api import GameState
 from civ_api import PathingEstimate
 from civ_api import narrate_pathing_estimate
+from test_units_aux_json_wire import frame, path_row
 
 
-@pytest.mark.parametrize('rows',[[],['ERR:UNIT_NOT_FOUND'],['WAYPOINTS|'],['PATH|0|3|2']])
+@pytest.mark.parametrize('rows', [
+    [], ['ERR:UNIT_NOT_FOUND'], ['WAYPOINTS|'], ['PATH|0|3|2'],
+    ['PATHING_JSON|{'], frame('PATHING_JSON', [path_row()[:-1]]),
+])
 def test_missing_or_inconsistent_path_is_unknown(rows):
     class Conn:
         async def execute_write(self, _source):return rows
@@ -17,22 +21,37 @@ def test_missing_or_inconsistent_path_is_unknown(rows):
     assert 'unknown' in narrate_pathing_estimate(result).lower()
 
 
-def test_future_turn_count_is_explicitly_a_heuristic_not_native_timing():
-    class Conn:
-        async def execute_write(self, _source):return ['PATH|3|8|2','WAYPOINTS|(1,1);(2,1);(3,1)']
-    result=asyncio.run(GameState(Conn()).get_pathing_estimate(9,3,1))
-    assert 'heuristic' in narrate_pathing_estimate(result)
+def test_future_turn_count_uses_native_timing():
+    row = path_row()
+    row[1:7] = [3, 4, 2, ["(1,1)", "(2,1)", "(3,1)", "(4,1)"], "native", [1, 1, 2, 4]]
 
-
-@pytest.mark.parametrize("path_row", ["PATH|0|4|4", "PATH|2|4|2"])
-def test_legacy_path_preserves_waypoints_without_promising_execution(path_row):
     class Conn:
         async def execute_write(self, _source):
-            return [path_row, "WAYPOINTS|(14,18);(13,19);(12,19);(12,20)"]
+            return frame('PATHING_JSON', [row])
+
+    result=asyncio.run(GameState(Conn()).get_pathing_estimate(9,4,1))
+    assert result.turns == 3
+    assert 'Native path preview' in narrate_pathing_estimate(result)
+    assert 'heuristic' not in narrate_pathing_estimate(result)
+
+
+@pytest.mark.parametrize("turns,reachable,path_turns", [
+    (0, 4, [1, 1, 1, 1]),
+    (2, 2, [1, 1, 2, 3]),
+])
+def test_json_path_preserves_waypoints_without_promising_execution(turns, reachable, path_turns):
+    row = path_row()
+    row[1:7] = [turns, 4, reachable, ["(14,18)", "(13,19)", "(12,19)", "(12,20)"],
+                "native", path_turns]
+
+    class Conn:
+        async def execute_write(self, _source):
+            return frame('PATHING_JSON', [row])
 
     result = asyncio.run(GameState(Conn()).get_pathing_estimate(9, 12, 20))
     text = narrate_pathing_estimate(result)
-    assert "Legacy heuristic preview" in text
+    assert result.turns == turns
+    assert "Native path preview" in text
     assert "(14,18) -> (13,19) -> (12,19) -> (12,20)" in text
     assert "Reachable this turn" not in text
     assert "does not guarantee displacement or route" in text

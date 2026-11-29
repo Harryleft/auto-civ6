@@ -4,6 +4,7 @@ import pytest
 from civ_api import narrate
 from civ_api import observe_units_response
 from test_unit_upgrade_hint import UpgradeHintConn, read
+from test_units_json_wire import frame, unit_row
 
 
 @pytest.mark.parametrize("native,expected", [
@@ -28,22 +29,24 @@ def test_unavailable_readiness_does_not_hide_other_unit_facts(patch):
     assert unit.can_upgrade and unit.upgrade_target == "UNIT_MAN_AT_ARMS"
 
 
-def test_legacy_rows_keep_readiness_unknown_and_bad_new_rows_are_incomplete():
-    legacy = "65536|0|Warrior|UNIT_WARRIOR|1,2|2/2|100/100"
-    full = legacy + "|20|0|0||0|0||0||"
-    for row in (legacy, full):
-        unit, = observe_units_response([row]).require_complete()
+def test_json_rows_keep_readiness_unknown_and_bad_new_rows_are_incomplete():
+    basic = ["UNIT", 65536, 0, "Warrior", "UNIT_WARRIOR", 1, 2, 2, 2, 100, 100,
+             20, 0, 0, [], False, False, "", 0, [], "", None]
+    full = unit_row(None)
+    for row in (basic, full):
+        unit, = observe_units_response(frame([row])).require_complete()
         assert unit.ready_to_move is None
     for invalid in ("", "1", "nil", "unknown", "true|false"):
-        result = observe_units_response([legacy, full + "|" + invalid])
+        bad = unit_row(invalid)
+        result = observe_units_response(frame([basic, bad]))
         assert not result.complete and len(result.value) == 1
 
 
 def test_decision_context_retains_readiness_in_brief_and_structured_views():
     from test_decision_context import read as decision_read, response
 
-    row = "65536|0|Warrior|UNIT_WARRIOR|1,2|2/2|100/100|20|0|0||0|0||0|||false"
-    rows = response({"units": [row]})
+    row = unit_row(False)
+    rows = response({"units": frame([row])})
     structured, _, conn = decision_read(rows, view="structured")
     assert len(conn.calls) == 1 and structured["status"] == "ready"
     assert structured["sections"]["units"]["data"][0]["ready_to_move"] is False

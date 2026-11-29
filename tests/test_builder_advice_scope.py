@@ -4,6 +4,7 @@ import asyncio
 from civ_api import GameState
 from civ_api import narrate_builder_tasks
 from test_resource_hint_visibility import ResourceConn
+from test_units_aux_json_wire import frame
 
 
 def test_all_terrain_candidates_survive_the_old_twenty_tile_cap():
@@ -37,8 +38,11 @@ Players[0].GetUnits=function()return {Members=function()return ipairs({builder})
 def test_locked_improvement_is_visible_with_reason_instead_of_silently_removed():
     class Conn:
         async def execute_write(self, _source):
-            return ['TASK|high|1,0|IMPROVEMENT_MINE_LOCKED|IRON|strategic|Kish|-1|999',
-                    'RESOURCE_VISIBILITY|true']
+            return frame("BUILDERS_JSON", [
+                ["TASK", "high", 1, 0, "IMPROVEMENT_MINE", "IRON", "strategic", "Kish", -1, 999,
+                 "PREREQUISITE_TECH_LOCKED"],
+                ["RESOURCE_VISIBILITY", True],
+            ])
     report=asyncio.run(GameState(Conn()).get_builder_tasks())
     assert len(report.tasks)==1
     assert report.tasks[0].eligibility_note=='PREREQUISITE_TECH_LOCKED'

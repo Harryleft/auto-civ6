@@ -157,7 +157,7 @@ def test_ambiguous_missing_or_conflicting_extensions_stay_unknown(tamper):
     assert values[0].population == 3
 
 
-def test_legacy_city_rows_keep_unknown_compatibility_without_inference():
+def test_absent_religion_extension_stays_unknown_without_inference():
     conn = MajorityConn()
     read(conn)
     rows = [row for row in native_city_rows(conn) if row[0] != "CITYRELIGION"]
@@ -183,7 +183,12 @@ def test_default_decision_brief_and_structured_keep_five_scope_checks():
     sections = {"cities": conn.rows}
     framed = response(sections)
     overview = framed.index("DECISION_BEGIN|overview") + 1
-    parts = framed[overview].split("|");parts[11] = "3";framed[overview] = "|".join(parts)
+    prefix, payload = framed[overview].split("|", 1)
+    assert prefix == "OVERVIEW_JSON"
+    envelope = json.loads(payload)
+    row = next(row for row in envelope["rows"] if row[0] == "OVERVIEW")
+    row[12] = 3
+    framed[overview] = prefix + "|" + json.dumps(envelope)
     for view in ("brief", "structured"):
         fake = Conn(framed)
         result = asyncio.run(GameState(fake).get_decision_context(view=view))
