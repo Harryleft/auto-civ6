@@ -3,7 +3,7 @@ import asyncio
 from copy import deepcopy
 import pytest
 from test_diplomacy_context_lua import DiplomacyConn
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 
 class AsyncDiplomacyConn(DiplomacyConn):
@@ -156,7 +156,7 @@ Events.DiplomacyStatement.Emit(0,1,{SessionID=71,StatementType="MAKE_DEAL",State
 
 @pytest.fixture
 def quick_trade(monkeypatch):
-    from civ_mcp import diplomacy
+    from civ_api import diplomacy
     monkeypatch.setattr(diplomacy, "TRADE_CONFIRM_SECONDS", .04)
     monkeypatch.setattr(diplomacy, "TRADE_POLL_SECONDS", .001)
 
@@ -284,7 +284,7 @@ def test_closed_dialogue_reports_retained_trade_confirmation_without_resending(q
 
 
 def test_closed_dialogue_hint_uses_the_retained_preview_mode():
-    from civ_mcp.diplomacy import TradeAttempt
+    from civ_api import TradeAttempt
 
     conn=AsyncDiplomacyConn(); state=GameState(conn)
     asyncio.run(state.get_diplomacy_sessions())
@@ -304,8 +304,8 @@ def test_closed_dialogue_hint_uses_the_retained_preview_mode():
 def test_mcp_new_trade_cannot_claim_the_previous_receipt_or_release_its_gate(monkeypatch,tmp_path,quick_trade):
     import anyio
     from mcp import ClientSession
-    from civ_mcp import server
-    from civ_mcp.logger import GameLogger
+    from civ_api import server
+    from civ_api import GameLogger
 
     class CountedConn(TradeConn):
         calls=0

@@ -1,10 +1,3 @@
-"""Lossless presentation of newly read decisions, never a game-state cache.
-
-One foreground display baseline requires the caller's explicit token. Runtime
-still reads every fact and owns all pending/confirmation decisions. Text edits
-refer to exact old line offsets; anchors are current text for human orientation,
-not extra facts or a strategy filter. A decoder verifies exact reconstruction.
-"""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -18,8 +11,6 @@ from civ_mcp.results import explicit_outcome
 
 CORE = frozenset(("overview", "units", "cities", "threats", "victory", "notifications", "blockers", "outcome"))
 PENDING = frozenset(("action", "turn", "diplomacy", "congress", "save", "replacement", "popup"))
-# These calls may replace the world even if a later response is lost/refused.
-# An ordinary end-turn is deliberately not a replacement.
 REPLACEMENT_TOOLS = frozenset(("load_save", "load_game_save", "reload_game_save", "kill_game",
     "return_to_main_menu", "launch_game", "load_save_from_menu", "restart_and_load", "restart_run", "run_lua",
     "begin_hotseat_turn", "end_hotseat_turn"))
@@ -54,11 +45,8 @@ def _entity_id(line):
 
 
 def _anchors(lines, ranges, section):
-    """Attach current owning row/header, without interpreting its game meaning."""
     found = {}
     for start, end in ranges:
-        # Only added/replacement text needs a current parent. A deletion at the
-        # end of an entity must not be labelled with the next surviving entity.
         if start == end:
             continue
         for index in range(start, -1, -1):
@@ -87,10 +75,7 @@ def _text_patch(old, new, section):
         removed = [[index, line] for index, line in enumerate(before)
                    if _entity_id(line) is not None and _entity_id(line) not in observed_ids]
         if removed:
-            # Absence from a current observation is not evidence of death.
             patch["removed_from_observation"] = removed
-        # Deleted attached lines have no replacement to orient the reader.
-        # Their old owner is explicit, even when the next row is another city.
         old_anchors = {}
         for i, j in deletions:
             if _entity_id(before[i]) is not None:
@@ -101,12 +86,10 @@ def _text_patch(old, new, section):
                     break
         if old_anchors:
             patch["old_anchors"] = [[i, line] for i, line in sorted(old_anchors.items())]
-    # Small/full-changing strings cost less and are clearer without a patch.
     return patch if len(_json(patch)) < len(_json(new)) else new
 
 
 class DecisionDisplay:
-    """Own one bounded display document; it never answers a game query."""
     def __init__(self, namespace):
         self.namespace = namespace
         self.serial = 0
@@ -164,13 +147,6 @@ class DecisionDisplay:
 
 
 def restore_display(baseline, displayed):
-    """Reconstruct the exact current payload; never interpolate missing facts.
-
-Splice offsets/counts are zero-based old-text lines (line terminators retained),
-and all offsets refer to the same base. Anchors are redundant current context.
-Pass the previous *full reconstructed document plus its presentation metadata*
-as baseline, not an undecoded chain of patches.
-"""
     value = deepcopy(displayed)
     metadata = value.pop("presentation")
     if metadata.get("encoding") != "decision-lines-v1":
@@ -203,7 +179,6 @@ as baseline, not an undecoded chain of patches.
 
 
 def project_result(display, result, *, arguments, owner, since):
-    """Project only the known duplicated query envelope after raw persistence."""
     content, structured = result.get("content"), result.get("structuredContent")
     if not isinstance(content, list) or len(content) != 1 or content[0].get("type") != "text":
         display.invalidate("unsupported_response")

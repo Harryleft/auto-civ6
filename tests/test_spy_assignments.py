@@ -1,8 +1,9 @@
 """Public spy assignment lifecycle with native API adapters and real Lua."""
+from civ_api import patch_runtime
 import asyncio
 import pytest
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx, app_of
 from test_unit_readiness import ReadyConn
 
@@ -92,8 +93,8 @@ Players[0].GetDiplomacy=function() return {
 
 @pytest.fixture(autouse=True)
 def quick_confirmation(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT',.01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL',.001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT',.01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL',.001)
 
 
 class OffMapAssignmentConn(AssignmentConn):
@@ -136,7 +137,7 @@ end
 
 
 def test_public_query_includes_own_offmap_travel_without_fabricating_actionable_unit_id():
-    from civ_mcp.narrate import narrate_spies
+    from civ_api import narrate_spies
     conn=OffMapAssignmentConn();state=GameState(conn);ctx=make_ctx();app_of(ctx).game=state
     conn.lua.execute('''
 units={}
@@ -429,7 +430,7 @@ def test_cancelled_offmap_submission_only_confirms_original_travel():
     '{NameIndex=37,Name="Spy",Level=1,XLocation=10,YLocation=10}',
 ])
 def test_query_does_not_report_captured_or_unknown_rows_as_travelling(row):
-    from civ_mcp.connection import LuaError
+    from civ_api import LuaError
     conn=OffMapAssignmentConn();state=GameState(conn)
     conn.lua.execute('''
 units={}

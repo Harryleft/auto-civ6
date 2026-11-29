@@ -1,12 +1,9 @@
-"""Fixed readbacks for effects whose original native context is still alive."""
-
 import json
 
 from civ_mcp.lua._helpers import _LUA_ACTION_SCOPE
 from civ_mcp.lua.notifications import LUA_TURN_WORLD
 
 
-# Optional evidence. Missing native event APIs must not change attack eligibility.
 UNIT_ATTACK_WITNESS = _LUA_ACTION_SCOPE + r'''
 local function trackedAttack(token, owner, actor, defender, x, y, operation, params)
  local prior=__civmcpUnitAttack

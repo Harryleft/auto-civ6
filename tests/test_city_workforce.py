@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from civ_mcp.city_workforce import read_context
-from civ_mcp.game_state import GameState
+from civ_api import read_context
+from civ_api import GameState
 from test_public_reports import engine
 
 

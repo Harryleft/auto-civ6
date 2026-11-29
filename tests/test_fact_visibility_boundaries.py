@@ -1,7 +1,7 @@
 """Current dynamic observations must not depend on hidden or missing facts."""
 import pytest
 
-from civ_mcp.narrate import narrate_settle_candidates
+from civ_api import narrate_settle_candidates
 from test_settle_advice_scope import SettleConn, read
 from test_public_reports import execute
 from test_resource_plot_facts import MAP

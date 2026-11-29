@@ -1,8 +1,8 @@
 """Builder hints are complete observations, not action or priority guarantees."""
 import asyncio
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_builder_tasks
+from civ_api import GameState
+from civ_api import narrate_builder_tasks
 from test_resource_hint_visibility import ResourceConn
 
 

@@ -1,8 +1,3 @@
-"""Single submission and evidence-based confirmation for tracked game actions.
-
-This module owns the pending intent. A transport acknowledgement is neither
-completion nor permission to replay; each action keeps its native evidence.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -24,19 +19,11 @@ from civ_mcp.submission import complete_submission, continue_submission, enter_s
 from civ_mcp.native_action_recovery import NativePurchaseWitness
 from civ_mcp.crash_effects import NativeEffectWitness
 
-# Bind a single native action to the currently executing CLI write. Direct
-# GameState callers and read-only confirmations have no dispatch context.
 bind_live_action: ContextVar[Callable[[str, str], None] | None] = ContextVar("bind_live_action", default=None)
 
 
 @dataclass(frozen=True)
 class _ActionEvidence:
-    """Domain receipt rules; the lifecycle alone owns submission and retirement.
-
-    The confirmation callbacks interpret native rows. They must not submit
-    commands or change lifecycle state. An explicit confirmation entry blocks
-    other tools from consuming a pending receipt.
-    """
     tool: str
     entrypoint: str
     accepted: tuple[str, ...]
@@ -56,7 +43,6 @@ class _ActionEvidence:
 
 @dataclass(frozen=True)
 class ActionIntent:
-    """Facts needed to identify reentry before preparing another native action."""
     kind: str
     entity: tuple[str, int] | None
     intent: tuple | None = None
@@ -68,7 +54,6 @@ class ActionIntent:
 
 @dataclass(frozen=True)
 class ActionContinuation:
-    """An explicit owner's unstarted native stage; never used by confirm()."""
     ready: Callable[[list[str]], bool]
     code: str
     steps: int
@@ -77,12 +62,6 @@ class ActionContinuation:
 
 @dataclass(frozen=True)
 class ActionPlan:
-    """Domain observations and evidence, without mutable lifecycle state.
-
-    Scope is captured by execute and bound by this owner. Domains supply only
-    their native observation/submission protocols; they cannot initialize or
-    mutate pending observations, confirmation or invalidation flags.
-    """
     kind: str
     entity: tuple[str, int]
     query: str
@@ -128,11 +107,7 @@ class _PendingAction:
     confirmed: str | None = None
     intent: tuple | None = None
     evidence: _ActionEvidence | None = None
-    # FireTuner names contexts read (GameCore) / write (InGame); a GameCore
-    # mutation still uses the same pending owner and single-submission guard.
     submit_context: str = "write"
-    # Inquisition's authoritative flag lives in GameCore while its exact
-    # command/removal receipt lives in InGame. None keeps the ordinary path.
     gamecore_query: str | None = None
     continuation: ActionContinuation | None = None
     request_id: str = field(default_factory=lambda: uuid4().hex)
@@ -155,7 +130,6 @@ class _ActionScope:
 
     @classmethod
     def from_fields(cls, civilization: str, seed: str, turn: str, owner: str) -> _ActionScope:
-        """Validate native facts before either capturing or invalidating scope."""
         _, seed_value = native_game_identity(civilization, seed)
         return cls(civilization, seed_value, native_integer(turn, minimum=0),
                    native_integer(owner, minimum=0, maximum=63))
@@ -165,8 +139,6 @@ class _ActionScope:
         return self.civilization.removeprefix("CIVILIZATION_").lower(), self.seed
 
     def guard(self, code: str) -> str:
-        # A fresh read alone cannot prevent a turn/world change before dispatch.
-        # This guard must precede even witness/listener installation.
         return f'''-- ACTION_SUBMIT_SCOPE|{self.civilization}|{self.seed}|{self.turn}|{self.owner}
 do
     local ok, scope = pcall(function()
@@ -186,12 +158,7 @@ end
 
 
 def _scope_probe(tag: str, *, bound_owner: int | None = None, game_identity: bool = False) -> str:
-    # Preserve native types before serialization: tostring("42") otherwise
-    # makes an unavailable numeric getter indistinguishable from a valid fact.
-    # Read independently: an unavailable seed must not hide a changed turn.
     identity_row = 'print("GAMESEED|" .. civ .. "|" .. tostring(seed))' if game_identity else ''
-    # Confirmation already knows whose civilization the request belongs to.
-    # Reading that player does not depend on a readable current local player.
     civilization_owner = 'owner' if bound_owner is None else str(bound_owner)
     return f'''
 do
@@ -237,7 +204,6 @@ def _native_refusal_code(receipt: str) -> str | None:
 
 
 def preparation_refusal(lines: list[str]) -> ResultText:
-    """Interpret a refused or incomplete native read before the target action."""
     receipt = _submission_receipt(lines)
     code = _native_refusal_code(receipt) if receipt else None
     message = (f"Error: {receipt[4:]}" if code else
@@ -286,12 +252,6 @@ class ActionLifecycle:
         present: Callable[[str], Awaitable[str]] | None = None,
         scope: _ActionScope | None = None,
     ) -> str:
-        """Resume the original intent or prepare and submit one new request.
-
-        Domain preflight runs only after reentry and dependency checks. The
-        native scope guard and submit's second check remain necessary because
-        preparation may await and another caller can arrive meanwhile.
-        """
         if self.matches(intent.kind, intent.entity, intent=intent.intent, **intent.details):
             pending = self.pending
             result = await self.confirm(wait=pending.continuation is None, timeout=timeout, interval=interval)
@@ -311,9 +271,6 @@ class ActionLifecycle:
             scope = await self.prepare_scope(known_identity())
         if isinstance(scope, str):
             return scope
-        # Domain preparation only reads facts and builds the plan. Earlier
-        # preflight may dismiss a popup, and submit may already mutate the
-        # game. Neither belongs inside this zero-submission boundary.
         try:
             prepared = await prepare(scope)
         except (OSError, LuaError, ValueError, IndexError, KeyError, TypeError) as exc:
@@ -359,8 +316,6 @@ class ActionLifecycle:
 
     async def submit(self, pending: _PendingAction, scope: _ActionScope, code: str, intent: ActionIntent,
                      *, timeout: float, interval: float) -> str:
-        # Recheck after asynchronous preparation. Two callers can both pass
-        # GameState's gate while reading scope, but only one may submit.
         if self.pending is not None:
             same_intent = self.matches(intent.kind, intent.entity, intent=intent.intent, **intent.details)
             if not same_intent and self.explicit_confirmation_entry is not None:
@@ -413,7 +368,6 @@ class ActionLifecycle:
             tag = receipt.partition("|")[0]
             noop = tag in evidence.noops
             if evidence.refused is None:
-                # Legacy builders use ERR with a machine code for pre-entry refusals.
                 refused = (noop or tag in evidence.legacy_terminal
                            or code not in {None, "OUTCOME_UNKNOWN", "TOOL_REPORTED_ERROR"})
             else:
@@ -427,8 +381,6 @@ class ActionLifecycle:
                                   data={"action": pending.kind, "entity": list(pending.entity), "noop": noop})
         if not acknowledged and not evidence.probe_without_ack:
             return self.unknown("submission acknowledgement missing")
-        # Keep the captured intent when a concurrent observer completed it
-        # before its acknowledgement arrived; never report a different action.
         return await self._confirm(pending, wait=True, timeout=timeout, interval=interval)
 
     @property
@@ -451,14 +403,12 @@ class ActionLifecycle:
 
     @property
     def entrypoint(self) -> str | None:
-        """Original protocols keep their owner without replacing their receipts."""
         pending = self.pending
         if pending is None:
             return None
         return pending.evidence.entrypoint if pending.evidence is not None else None
 
     async def prepare_scope(self, known_identity: tuple[str, int] | None) -> _ActionScope | str:
-        """Read submission identity without touching the narration baseline."""
         code = _scope_probe("ACTION_SCOPE") + f'print("{lq.SENTINEL}")'
         try:
             lines = await self.conn.execute_write(code)
@@ -470,20 +420,16 @@ class ActionLifecycle:
                 raise ValueError("world changed; read the current game before acting")
             return scope
         except (OSError, TimeoutError, LuaError, ValueError) as exc:
-            # A compound command may already have attempted popup dismissal.
-            # The dispatcher has the evidence needed to classify the whole call.
             return ResultText(f"Error: ACTION_SCOPE_UNAVAILABLE|{exc}; no action submitted.",
                               kind="action", status="error", code="ACTION_SCOPE_UNAVAILABLE",
                               data={"submitted": None})
 
     def observe_identity(self, civilization: str, seed: str) -> tuple[str, int]:
-        """Only a valid native identity can invalidate a retained request."""
         self.observe_scope(civilization, seed)
         return native_game_identity(civilization, seed)
 
     def observe_scope(self, civilization: str, seed: str,
                       turn: str | None = None, owner: str | None = None) -> bool:
-        """Retain each valid mismatch even when another native field is unknown."""
         pending = self.pending
         identity = pending.identity if pending is not None else None
         fields = [
@@ -506,7 +452,6 @@ class ActionLifecycle:
         return known
 
     def observe_scope_rows(self, rows: list[list[str]]) -> bool:
-        """Latch valid mismatches even if the response cannot confirm a request."""
         complete = len(rows) == 1
         for row in rows:
             if len(row) != 5 or not self.observe_scope(*row[1:]):
@@ -542,11 +487,6 @@ class ActionLifecycle:
         return None
 
     async def confirm(self, *, wait: bool = True, timeout: float = 5.0, interval: float = 0.15) -> str:
-        """Only observe a previously submitted action; never replay its mutation.
-
-        The deadline includes connection and Lua time. Reconnection by itself
-        cannot clear this state. Explicit session replacement is the only reset.
-        """
         pending = self.pending
         if pending is None:
             return ResultText("CONFIRMED|No pending action", kind="action", status="confirmed")
@@ -572,17 +512,11 @@ class ActionLifecycle:
                         return retired
                     pending.observed = rows
                     if pending.gamecore_query is not None:
-                        # Consume readable scope history before another await
-                        # or overwriting this response. This never interprets
-                        # completion or retires the pending owner.
                         self.observe_scope_rows(_identity_rows(pending.observed))
                         core_rows = await self.conn.execute_read(pending.gamecore_query)
                         retired = self._retired_result(pending)
                         if retired is not None:
                             return retired
-                        # The original InGame witness is re-read after the core
-                        # getters. No partial or lost intermediate response can
-                        # retire the owner or authorize another submission.
                         rows = await execute(identity_probe + pending.query)
                         retired = self._retired_result(pending)
                         if retired is not None:
@@ -631,12 +565,6 @@ def _identity_rows(lines: list[str]) -> list[list[str]]:
 
 
 def _action_result(lines: list[str]) -> str:
-    """Parse OK:/ERR: prefixed action responses.
-
-    Scans all lines for the first OK:/ERR: prefix, since LuaEvent
-    callbacks (e.g. ShowIngameUI → BulkHide debug prints) can inject
-    spurious output before the actual result line.
-    """
     if not lines:
         return "Error: OUTCOME_UNKNOWN — no action confirmation; read game state before retrying."
     for line in lines:

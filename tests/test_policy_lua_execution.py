@@ -1,20 +1,21 @@
 """Policy plans execute real Lua through GameState; only native APIs are faked."""
+from civ_api import patch_runtime
 import asyncio
 import sys
 
 import pytest
 from lupa.lua51 import LuaRuntime, LuaError as NativeLuaError
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx
-from civ_mcp.connection import LuaError
+from civ_api import LuaError
 
 
 @pytest.fixture(autouse=True)
 def short_policy_confirmation(monkeypatch):
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT", 0.1 if sys.platform == "win32" else 0.02)
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_INTERVAL", 0.001)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_TIMEOUT", 0.1 if sys.platform == "win32" else 0.02)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_INTERVAL", 0.001)
 
 
 class PolicyConn:
@@ -355,7 +356,7 @@ def test_policy_read_error_keeps_unconfirmed_without_replay(error):
     ('unlockCost=nil;GlobalParameters=nil', None, None, None, 'unknown'),
 ])
 def test_policy_query_exposes_native_payment_facts_without_submitting(initial, cost, currency, balance, text):
-    from civ_mcp.narrate import narrate_policies
+    from civ_api import narrate_policies
     conn = PolicyConn()
     conn.lua.execute(initial)
     status = asyncio.run(GameState(conn).get_policies())
@@ -367,8 +368,8 @@ def test_policy_query_exposes_native_payment_facts_without_submitting(initial, c
 
 
 def test_legacy_policy_response_keeps_payment_unknown():
-    from civ_mcp.lua import parse_policies_response
-    from civ_mcp.narrate import narrate_policies
+    from civ_api import parse_policies_response
+    from civ_api import narrate_policies
     status = parse_policies_response(['GOV|GOVERNMENT_TEST|Test|0'])
     assert status.policy_unlock_cost is None
     assert status.policy_unlock_currency is None
@@ -399,6 +400,37 @@ def test_delayed_unlock_preserves_paid_plan_and_never_replays_payment():
     assert conn.lua.eval('goldBalance') == 860
     assert conn.current_slots() == {0:3,1:4,2:2,3:5}
     assert state.pending_action_summary is None
+
+
+@pytest.mark.parametrize("failure", ["ambiguous", "unavailable"])
+def test_policy_continuation_requires_a_current_complete_scope(failure):
+    class FaultyScope(PolicyConn):
+        fault = None
+
+        async def execute_write(self, code):
+            if "ACTION_IDENTITY|" in code and self.fault == "unavailable":
+                raise ConnectionError("confirmation unavailable")
+            rows = await super().execute_write(code)
+            if self.fault == "ambiguous" and any(row.startswith("POLICY_READY|") for row in rows):
+                rows += [row for row in rows if row.startswith("ACTION_IDENTITY|")]
+            return rows
+
+    async def scenario():
+        conn = FaultyScope()
+        conn.lose_after = "unlock"
+        state = GameState(conn)
+        plan = {2: "POLICY_CIVIL_PRESTIGE"}
+        assert (await state.set_policies(plan)).outcome["status"] == "unknown"
+        # Expose a previous READY through a read that cannot submit any stage.
+        assert (await state.confirm_pending_action(wait=False)).outcome["status"] == "unknown"
+        conn.fault = failure
+        assert (await state.set_policies(plan)).outcome["status"] == "unknown"
+        assert conn.submissions == []
+        conn.fault = None
+        assert (await state.set_policies(plan)).outcome["status"] == "confirmed"
+        assert len(conn.unlocks) == len(conn.submissions) == 1
+
+    asyncio.run(scenario())
 
 
 
@@ -565,8 +597,20 @@ def test_preexisting_complete_plan_remains_noop_without_unlock_eligibility():
     conn.lua.execute('unlockCost=nil;policyMade=true;GlobalParameters=nil')
     result = asyncio.run(state.set_policies({0:'POLICY_DISCIPLINE',1:'POLICY_URBAN_PLANNING',2:'POLICY_NATURAL_PHILOSOPHY',3:'POLICY_DIPLOMATIC'}))
     assert result.startswith('POLICIES_UNCHANGED|')
+    assert result.outcome["data"]["submitted"] is False
     assert conn.unlocks == conn.submissions == []
     assert state.pending_action_summary is None
+
+
+def test_unconfirmed_policy_acknowledgement_does_not_prove_native_submission():
+    conn = PolicyConn()
+    conn.receipt_mode = "missing"
+    state = GameState(conn)
+    result = asyncio.run(state.set_policies({2: "POLICY_NATURAL_PHILOSOPHY"}))
+    assert result.outcome["status"] == "unknown"
+    assert result.outcome["data"]["submitted"] is None
+    assert state.pending_recovery_facts["action"]["submitted"] is None
+    assert conn.unlocks == conn.submissions == []
 
 
 def test_policy_query_uses_native_hash_for_unlock_status():

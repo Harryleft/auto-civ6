@@ -5,9 +5,9 @@ import asyncio
 from lupa.lua51 import LuaRuntime
 import pytest
 
-from civ_mcp.connection import LuaError
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_overview
+from civ_api import LuaError
+from civ_api import GameState
+from civ_api import narrate_overview
 
 
 class IdentityConn:
@@ -128,7 +128,7 @@ def test_overview_uses_native_net_favor_including_bonuses_and_penalties(native_r
 
 
 def test_diplomacy_keeps_variants_distinct_and_never_reads_unmet_identity():
-    from civ_mcp.narrate import narrate_diplomacy
+    from civ_api import narrate_diplomacy
 
     conn = IdentityConn()
     rivals = asyncio.run(GameState(conn).get_diplomacy())
@@ -148,7 +148,7 @@ def test_diplomacy_keeps_variants_distinct_and_never_reads_unmet_identity():
 
 @pytest.mark.parametrize("native_value", ["nil", "42", '"Babylon"', '"LEADER_BAD|injected"', 'error("API unavailable")'])
 def test_unavailable_or_invalid_native_identity_does_not_break_other_facts(native_value):
-    from civ_mcp.narrate import narrate_diplomacy
+    from civ_api import narrate_diplomacy
 
     conn = IdentityConn()
     conn.lua.execute(f'''
@@ -242,8 +242,8 @@ def test_one_unavailable_identity_api_does_not_erase_the_other(missing, expected
 def test_real_mcp_overview_and_diplomacy_expose_only_public_stable_identities(monkeypatch, tmp_path):
     import anyio
     from mcp import ClientSession
-    from civ_mcp import server
-    from civ_mcp.logger import GameLogger
+    from civ_api import server
+    from civ_api import GameLogger
 
     conn = IdentityConn()
     monkeypatch.setattr(server, "GameConnection", lambda: conn)
@@ -314,6 +314,6 @@ end
     assert first.leader_type == "LEADER_CLEOPATRA"
     assert [(agenda.category, agenda.name) for agenda in first.agendas] == [
         ("HISTORICAL", "Historical agenda"), ("HIDDEN", "???")]
-    from civ_mcp.narrate import narrate_diplomacy
+    from civ_api import narrate_diplomacy
     text = narrate_diplomacy([first])
     assert "Secret random agenda" not in text and "Hidden preferences" not in text

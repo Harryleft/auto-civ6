@@ -1,4 +1,3 @@
-"""Read-only religious defense observations; no action or strategic safety policy."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -14,7 +13,6 @@ local function religionID(v) if v==-1 or integer(v) then return v end;return nil
 local function boolean(v) if type(v)=='boolean' then return v end;return nil end
 local function wire(v)
  if v==nil then return 'unknown' end
- -- %c is locale-sensitive and can classify UTF-8 continuation bytes as controls.
  return tostring(v):gsub('|','/'):gsub('[%z\1-\31\127]',' ')
 end
 local function emit(tag,...) local a={tag};for i=1,select('#',...) do a[#a+1]=wire(select(i,...)) end;print(table.concat(a,'|')) end
@@ -41,7 +39,6 @@ end
 
 
 def build_query() -> str:
-    """InGame: own cities, own/visible foreign religious units, current commands."""
     return _READ + r'''
 local owner=scope('InGame:start')
 local p=playerFacts('InGame',owner)
@@ -49,7 +46,6 @@ local cityScan=pcall(function()
  for _,c in p:GetCities():Members() do
   local id=integer(read(function() return c:GetID() end))
   local co=integer(read(function() return c:GetOwner() end))
-  -- A collection mismatch is evidence of a partial scan, never a foreign-city disclosure.
   if co~=owner or id==nil then error('OWN_CITY_IDENTITY_UNKNOWN') end
   local cr=read(function() return c:GetReligion() end)
   emit('RD_CITY',id,co,read(function() return Locale.Lookup(c:GetName()) end),
@@ -130,15 +126,11 @@ for _,a in ipairs(own) do
     if type(reason)=='string' then emit('RD_CONDEMN_REASON',a.id,reason) end
    end
   end
-  -- The command has no explicit target parameter: only a unique observed religious
-  -- target can bind its qualification. A partial scan cannot prove uniqueness.
   local target=(#targets==1 and unitScan) and targets[1].id or nil
   emit('RD_CONDEMN',a.id,target,eligible,#targets==1 and unitScan and 'unique_visible_target' or 'ambiguous_or_partial',
    'unknown','unknown')
  end
 end
--- The current active-effects API differs from historical GetReview. Preserve
--- raw localized keys; these fields do not prove numeric target/effect identity.
 local congress=read(function() return Game.GetWorldCongress() end)
 local resolutions=read(function() return congress:GetResolutions(owner) end)
 local meeting=read(function() return congress:GetMeetingStatus() end)
@@ -173,7 +165,6 @@ def build_final_scope_query() -> str:
 
 @dataclass
 class ReligionDefense:
-    """Original context-tagged facts, including incomplete observations."""
     records: list[list[str]] = field(default_factory=list)
     unavailable: list[str] = field(default_factory=list)
 
@@ -230,9 +221,6 @@ def narrate(report: ReligionDefense) -> str:
     for religion, count in sorted(counts.items()):
         lines.append(f'owned_city_majorities: religion={religion} count={count} / owned_cities={total}' + ('' if majority_complete else ' (partial)'))
     if majority_complete:
-        # A strict majority proves a contradiction with a different native value.
-        # No strict majority does NOT prove the native no-religion sentinel: the
-        # native boundary/tie rule is not established by these count observations.
         majority = next((r for r, n in counts.items() if r != '-1' and n > len(cities) / 2), None)
         if majority is None:
             lines.append('owned_city_majority_consistency=unknown (native boundary rule not inferred)')
@@ -250,8 +238,6 @@ def narrate(report: ReligionDefense) -> str:
             continue
         follower_majority = next((r[1] for r in stocks if r[1] != '-1' and int(r[2]) > int(city[5]) / 2), None)
         if follower_majority is None:
-            # Native T131 Eridu reported religion 12 with 6/12 followers. Do not
-            # replace that observation with an invented strict >50% necessity.
             lines.append(f'city={city[0]} follower_majority_consistency=unknown (native boundary rule not inferred)')
         elif follower_majority != city[6]:
             conflicts.append(f'city={city[0]} native majority={city[6]} disagrees with follower majority={follower_majority}')

@@ -1,5 +1,3 @@
-"""All dataclasses for Lua query responses and game state."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -22,11 +20,10 @@ class ScoreCategory:
 
 @dataclass
 class ReligionInfo:
-    """Religion founded by a civilization."""
 
     player_id: int
     civ_name: str
-    religion_name: str  # e.g. "Eastern Orthodoxy"
+    religion_name: str
 
 
 @dataclass
@@ -50,42 +47,34 @@ class GameOverview:
     explored_land: int = 0
     total_land: int = 0
     rankings: list[ScoreEntry] | None = None
-    # Religion slot tracking
     religions_founded: int = 0
     religions_max: int = 0
-    our_religion: str | None = None  # religion name if we founded one
+    our_religion: str | None = None
     founded_religions: list[ReligionInfo] | None = None
-    # Era score tracking
     total_population: int = 0
     era_name: str = ""
     era_score: int = 0
     era_dark_threshold: int = 0
     era_golden_threshold: int = 0
-    max_turns: int = 0  # 0 = unlimited / not set
-    difficulty: str = ""  # e.g. "King", "Emperor"
-    # Gold breakdown
-    gold_income: float = 0.0  # gross gold yield before maintenance
-    total_maintenance: float = 0.0  # total maintenance cost
-    unit_maintenance: int = 0  # maintenance from units specifically
-    # Unit type breakdown
-    unit_breakdown: dict[str, int] | None = None  # e.g. {"Builder": 45}
-    # Game speed
-    game_speed: str = ""  # e.g. "GAMESPEED_QUICK"
-    game_speed_name: str = ""  # e.g. "Quick"
-    speed_cost_multiplier: int = 100  # 67 for Quick, 100 for Standard, etc.
-    # Victory conditions (empty = all enabled)
+    max_turns: int = 0
+    difficulty: str = ""
+    gold_income: float = 0.0
+    total_maintenance: float = 0.0
+    unit_maintenance: int = 0
+    unit_breakdown: dict[str, int] | None = None
+    game_speed: str = ""
+    game_speed_name: str = ""
+    speed_cost_multiplier: int = 100
     enabled_victories: set[str] = field(default_factory=set)
-    # None means the native positive-weight category set was not complete.
     score_categories: list[ScoreCategory] | None = None
     civilization_type: str | None = None
     leader_type: str | None = None
-    current_age: str | None = None  # Native current age, not inferred from era score.
+    current_age: str | None = None
 
     @property
     def score_category_total(self) -> int | None:
         if self.score_categories is None:
             return None
-        # GetCategoryScore already includes weighting; this is diagnostic only.
         return sum(category.score for category in self.score_categories)
 
 
@@ -116,22 +105,22 @@ class UnitInfo:
 
 @dataclass
 class SpyInfo:
-    unit_id: int | None  # Native off-map travel has no actionable unit ID.
-    unit_index: int | None  # per-player index (unit_id % 65536), if on map
-    name: str  # e.g. "Artimpasa"
+    unit_id: int | None
+    unit_index: int | None
+    name: str
     x: int
     y: int
-    rank: int  # 1=Recruit, 2=Agent, 3=Special Agent, 4=Senior Agent
+    rank: int
     xp: int | None
     moves: int | None
-    city_name: str  # city at current position, or "none"
-    city_owner: int  # player ID of city owner, or -1
-    available_ops: list[str]  # e.g. ["TRAVEL", "COUNTERSPY"]
-    current_mission: str = "none"  # active mission e.g. "COUNTERSPY", or "none"
-    is_escaping: bool = False  # True if spy is caught and needs escape route
-    status: str = "idle"  # "idle", "in_transit", "on_mission", "escaping"
-    escape_routes: list[str] = field(default_factory=list)  # Native legal choices only.
-    return_turn: int | None = None  # Native travelling-spy ReturnTurn, not arrival proof.
+    city_name: str
+    city_owner: int
+    available_ops: list[str]
+    current_mission: str = "none"
+    is_escaping: bool = False
+    status: str = "idle"
+    escape_routes: list[str] = field(default_factory=list)
+    return_turn: int | None = None
 
 
 @dataclass
@@ -172,19 +161,19 @@ class CityInfo:
     garrison_unit: str = ""
     unimproved_resources: list[str] = field(
         default_factory=list
-    )  # e.g. ["HORSES@5,10"]
-    pillaged_improvements: list[str] = field(default_factory=list)  # e.g. ["MINE@6,11"]
+    )
+    pillaged_improvements: list[str] = field(default_factory=list)
     buildings: list[str] = field(
         default_factory=list
-    )  # completed buildings (BUILDING_ prefix stripped)
+    )
     owner_id: int | None = None
     game_identity: tuple[str, int] | None = None
-    completed_districts: list[str] | None = None  # native IsComplete, with coordinates
-    resource_visibility_known: bool | None = None  # absent in legacy city rows
+    completed_districts: list[str] | None = None
+    resource_visibility_known: bool | None = None
     archaeology_sites: list[str] = field(default_factory=list)
-    religion_majority_id: int | None = None  # Native -1 is none; None is unknown.
+    religion_majority_id: int | None = None
     religion_majority_name: str | None = None
-    religion_majority_source: str | None = None  # InGame; not Core freshness proof.
+    religion_majority_source: str | None = None
 
 
 @dataclass
@@ -199,18 +188,18 @@ class PurchaseQuote:
 
 @dataclass
 class ProductionOption:
-    category: str  # "UNIT", "BUILDING", "DISTRICT"
-    item_name: str  # "UNIT_WARRIOR", "BUILDING_MONUMENT"
-    cost: float | None  # native current production cost, never static fallback
-    turns: int | None = None  # native estimate; zero is valid, None is unknown
-    gold_cost: float = -1  # Legacy price field; never evidence of purchase eligibility.
-    is_repair: bool = False  # True if repairing a pillaged district/building
-    repair_x: int | None = None  # district repair X coordinate
-    repair_y: int | None = None  # district repair Y coordinate
+    category: str
+    item_name: str
+    cost: float | None
+    turns: int | None = None
+    gold_cost: float = -1
+    is_repair: bool = False
+    repair_x: int | None = None
+    repair_y: int | None = None
     can_produce: bool | None = True
     purchases: list[PurchaseQuote] = field(default_factory=list)
-    base_cost: float | None = None  # static GameInfo cost, a separate scope
-    production_progress: float | None = None  # native invested production
+    base_cost: float | None = None
+    production_progress: float | None = None
 
 
 @dataclass
@@ -225,23 +214,23 @@ class TileInfo:
     is_coastal: bool
     improvement: str | None
     owner_id: int
-    visibility: str = "visible"  # "visible", "revealed", or "unexplored"
+    visibility: str = "visible"
     is_fresh_water: bool = False
-    yields: tuple[float, ...] | None = None  # (food, prod, gold, science, culture, faith)
-    units: list[str] | None = None  # visible foreign units, e.g. ["Barbarian WARRIOR"]
+    yields: tuple[float, ...] | None = None
+    units: list[str] | None = None
     own_units: list[str] | None = (
-        None  # player's own units on this tile, e.g. ["WARRIOR", "BUILDER"]
+        None
     )
-    resource_class: str | None = None  # "strategic", "luxury", "bonus"
+    resource_class: str | None = None
     is_pillaged: bool = False
-    district: str | None = None  # e.g. "DISTRICT_CAMPUS", None if no district
+    district: str | None = None
     owner_name: str | None = (
-        None  # resolved name, e.g. "Vatican City" (with :CS suffix for city-states)
+        None
     )
     route_type: int = (
         -1
-    )  # -1=none, 0=ancient, 1=medieval, 2=industrial, 3=modern, 4=railroad
-    movement_cost: int = 1  # base movement cost for land units
+    )
+    movement_cost: int = 1
 
 
 @dataclass
@@ -264,11 +253,10 @@ class VisibleCity:
 
 @dataclass
 class AgendaInfo:
-    """Leader agenda (historical or hidden random)."""
 
-    category: str  # "HISTORICAL" or "HIDDEN"
-    name: str  # localized name, or "???" if hidden
-    description: str  # localized description
+    category: str
+    name: str
+    description: str
 
 
 @dataclass
@@ -278,23 +266,23 @@ class CivInfo:
     leader_name: str
     has_met: bool
     is_at_war: bool
-    diplomatic_state: str = "UNKNOWN"  # FRIENDLY, NEUTRAL, UNFRIENDLY, etc.
+    diplomatic_state: str = "UNKNOWN"
     relationship_score: int = 0
     modifiers: list[DiplomacyModifier] | None = None
     grievances: int = 0
-    access_level: int = 0  # 0=None, higher=more visibility
+    access_level: int = 0
     has_delegation: bool = False
     has_embassy: bool = False
     they_have_delegation: bool = False
     they_have_embassy: bool = False
-    available_actions: list[str] | None = None  # actions we can take
+    available_actions: list[str] | None = None
     alliance_type: str | None = None
     alliance_level: int = 0
     defensive_pacts: list[int] = field(
         default_factory=list
-    )  # player IDs with defensive pacts
-    military_strength: int = 0  # their military strength
-    num_cities: int = 0  # number of cities they own
+    )
+    military_strength: int = 0
+    num_cities: int = 0
     visible_cities: list[VisibleCity] = field(default_factory=list)
     agendas: list[AgendaInfo] = field(default_factory=list)
     civilization_type: str | None = None
@@ -305,52 +293,49 @@ class CivInfo:
 class LockedCivic:
     name: str
     civic_type: str
-    missing_prereqs: list[str]  # localized names of unmet prerequisites
-    era: str = ""  # e.g. "ERA_MODERN"
+    missing_prereqs: list[str]
+    era: str = ""
     boosted: bool = False
-    boost_desc: str = ""  # trigger description
+    boost_desc: str = ""
 
 
 @dataclass
 class LockedTech:
     name: str
     tech_type: str
-    missing_prereqs: list[str]  # localized names of unmet prerequisites
-    era: str = ""  # e.g. "ERA_MODERN"
+    missing_prereqs: list[str]
+    era: str = ""
     boosted: bool = False
-    boost_desc: str = ""  # trigger description
+    boost_desc: str = ""
 
 
 @dataclass
 class TechOption:
-    """An available technology for research."""
 
     name: str
-    tech_type: str  # e.g. "TECHNOLOGY_MINING"
+    tech_type: str
     cost: int
-    progress_pct: int  # 0-100
+    progress_pct: int
     turns: int
     boosted: bool
-    boost_desc: str  # trigger description, empty if none
-    unlocks: str  # comma-separated unlock names
-    prereqs: str = ""  # comma-separated prereq tech type names
-    era: str = ""  # e.g. "ERA_ANCIENT"
+    boost_desc: str
+    unlocks: str
+    prereqs: str = ""
+    era: str = ""
 
 
 @dataclass
 class CivicOption:
-    """An available civic for progression."""
 
     name: str
-    civic_type: str  # e.g. "CIVIC_CODE_OF_LAWS"
+    civic_type: str
     cost: int | None
-    progress_pct: int | None  # native accumulated percentage; None means unreadable
+    progress_pct: int | None
     turns: int | None
     boosted: bool
-    boost_desc: str  # trigger description, empty if none
-    prereqs: str = ""  # comma-separated prereq civic type names
-    era: str = ""  # e.g. "ERA_MEDIEVAL"
-    # native_current, native_civic, remaining_cost_estimate, unknown
+    boost_desc: str
+    prereqs: str = ""
+    era: str = ""
     turns_source: str | None = None
 
 
@@ -372,9 +357,9 @@ class TechCivicStatus:
 
 @dataclass
 class DiplomacyChoice:
-    key: str  # e.g. "CHOICE_POSITIVE", "CHOICE_EXIT"
-    text: str  # localized display text
-    tooltip: str | None = None  # native selection description, not inferred effect
+    key: str
+    text: str
+    tooltip: str | None = None
     diplomatic_action_type: str | None = None
 
 
@@ -385,14 +370,14 @@ class DiplomacySession:
     other_civ_name: str
     other_leader_name: str
     choices: list[DiplomacyChoice]
-    dialogue_text: str = ""  # leader's spoken text (from UI controls)
-    reason_text: str = ""  # agenda/reason subtext
+    dialogue_text: str = ""
+    reason_text: str = ""
     buttons: str = (
-        ""  # semicolon-separated visible button labels; "GOODBYE" if goodbye phase
+        ""
     )
-    deal_summary: str = ""  # human-readable deal content when AI proposes a deal (e.g. "They offer: Research Alliance (25 turns)")
+    deal_summary: str = ""
     is_at_war: bool = (
-        False  # True if this player declared war (session is war declaration)
+        False
     )
     choice_status: str = "UNKNOWN"
 
@@ -402,7 +387,6 @@ class DiplomacySession:
 
 @dataclass
 class CitySnapshot:
-    """Minimal city state for diffing between turns."""
 
     city_id: int
     name: str
@@ -422,11 +406,10 @@ class CitySnapshot:
 
 @dataclass
 class TurnSnapshot:
-    """Full game state snapshot taken before/after end_turn."""
 
     turn: int
-    units: dict[int, UnitInfo]  # keyed by unit_id
-    cities: dict[int, CitySnapshot]  # keyed by city_id
+    units: dict[int, UnitInfo]
+    cities: dict[int, CitySnapshot]
     current_research: str
     current_civic: str
     stockpiles: list[ResourceStockpile] = field(default_factory=list)
@@ -434,16 +417,14 @@ class TurnSnapshot:
 
 @dataclass
 class TurnEvent:
-    """An event detected by diffing two snapshots."""
 
-    priority: int  # 1=critical, 2=important, 3=info
-    category: str  # "unit", "city", "research", "civic"
+    priority: int
+    category: str
     message: str
 
 
 @dataclass
 class GameNotification:
-    """An active notification from NotificationManager."""
 
     type_name: str
     message: str
@@ -457,32 +438,26 @@ class GameNotification:
 
 @dataclass
 class CombatEstimate:
-    """Predicted combat outcome."""
 
     attacker_type: str
     defender_type: str
     attacker_cs: int | float
     defender_cs: int | float
     is_ranged: bool
-    modifiers: list[str]  # ["fortified +6", "hills +3"]
+    modifiers: list[str]
     est_damage_to_defender: int | float
-    est_damage_to_attacker: int | float  # 0 for ranged
+    est_damage_to_attacker: int | float
     defender_hp: int | float
     attacker_hp: int | float
 
 
 @dataclass
 class PathingEstimate:
-    """Read-only preview, with native timing or legacy heuristic provenance.
-
-    Native counts include the origin; reachable_this_turn counts turn-1 labels,
-    not a promise that an operation can move through those tiles.
-    """
 
     turns: int | None
     total_tiles: int
     reachable_this_turn: int
-    waypoints: list[str] = field(default_factory=list)  # ["(x,y)", ...]
+    waypoints: list[str] = field(default_factory=list)
     source: str = "legacy_heuristic"
     path_turns: list[int] = field(default_factory=list)
     moves_remaining: float | None = None
@@ -496,23 +471,22 @@ class PathingEstimate:
 
 @dataclass
 class SettleCandidate:
-    """A candidate location for founding a city."""
 
     x: int
     y: int
     score: float
     total_food: float | None
     total_prod: float | None
-    water_type: str  # "fresh", "coast", "none"
-    resources: list[str]  # S=strategic, L=luxury, B=bonus, A=artifact, ?=unknown class
+    water_type: str
+    resources: list[str]
     defense_score: int = 0
     luxury_count: int = 0
     strategic_count: int = 0
-    loyalty_pressure: float | None = None  # Native settler warning, missing is unknown
+    loyalty_pressure: float | None = None
     resource_visibility_known: bool | None = None
-    owner_id: int | None = None  # Current owner, only from a visible center
+    owner_id: int | None = None
     visible_now: bool | None = None
-    dynamic_tiles_total: int | None = None  # Revealed radius-3 footprint
+    dynamic_tiles_total: int | None = None
     current_visible_tiles: int | None = None
     food_observed_tiles: int | None = None
     production_observed_tiles: int | None = None
@@ -523,27 +497,24 @@ class SettleCandidate:
 
 @dataclass
 class FogBoundary:
-    """Fog-of-war boundary distances from a city in 6 hex directions."""
 
     city_name: str
     city_x: int
     city_y: int
-    fog_distances: list[int]  # NE,E,SE,SW,W,NW — -1 means all explored
+    fog_distances: list[int]
 
 
 @dataclass
 class UnclaimedResource:
-    """A luxury or strategic resource on revealed, unowned land."""
 
     resource_type: str
     x: int
     y: int
-    resource_class: str  # "RESOURCECLASS_LUXURY" or "RESOURCECLASS_STRATEGIC"
+    resource_class: str
 
 
 @dataclass
 class StrategicMapData:
-    """Strategic map overview: fog boundaries and unclaimed resources."""
 
     fog_boundaries: list[FogBoundary]
     unclaimed_resources: list[UnclaimedResource]
@@ -551,22 +522,20 @@ class StrategicMapData:
 
 @dataclass
 class ResourceStockpile:
-    """Strategic resource stockpile info."""
 
     name: str
     amount: int
     cap: int
-    per_turn: int  # 每回合总收入，包含本土、进口和奖励
-    demand: int  # 每回合单位和发电的总消耗
-    imported: int  # 总收入中的进口部分，不重复相加
+    per_turn: int
+    demand: int
+    imported: int
 
 
 @dataclass
 class OwnedResource:
-    """A resource on a tile owned by the player."""
 
     name: str
-    resource_class: str  # "strategic", "luxury", "bonus"
+    resource_class: str
     improved: bool | None
     x: int
     y: int
@@ -579,7 +548,6 @@ class OwnedResource:
 
 @dataclass
 class NearbyResource:
-    """A revealed resource near a city; ownership may be foreign or unknown."""
 
     name: str
     resource_class: str
@@ -596,7 +564,6 @@ class NearbyResource:
 
 @dataclass
 class ThreatInfo:
-    """A hostile military unit spotted near our empire."""
 
     unit_type: str
     x: int
@@ -614,46 +581,40 @@ class ThreatInfo:
 
 @dataclass
 class VictoryPlayerProgress:
-    """Victory progress for a single civilization."""
 
     player_id: int
-    name: str  # "Unmet" if not met
+    name: str
     score: int
-    science_vp: float | None  # native space-race progress, including fractions
+    science_vp: float | None
     science_vp_needed: float | None
-    diplomatic_vp: float | None  # requirement comes from active native rules
+    diplomatic_vp: float | None
     tourism: int
     military_strength: int
     techs_researched: int
     civics_completed: int
-    religion_cities: int  # cities following their religion
-    # Culture dominance (only for our civ)
-    staycationers: float | None = 0  # domestic tourists
-    # Religion details (only meaningful if they founded one)
+    religion_cities: int
+    staycationers: float | None = 0
     has_religion: bool | None = False
-    # Rival intel
     num_cities: int = 0
     science_yield: float = 0.0
     culture_yield: float = 0.0
     gold_yield: float = 0.0
-    # Space race
     spaceports: float | None = 0
-    space_progress: str = ""  # e.g. "3/20"
+    space_progress: str = ""
     science_rate: float | None = None
     completed_space_projects: float | None = None
     culture_visiting: float | None = None
     culture_required: float | None = None
     religion_civilizations: float | None = None
     religion_civilizations_required: float | None = None
-    spaceports_verified: float = 0  # observed lower bound when total is unknown
+    spaceports_verified: float = 0
 
 
 @dataclass
 class DemographicEntry:
-    """A single demographics metric (mirrors in-game Demographics panel)."""
 
-    rank: int  # 1-based (1 = best)
-    value: float  # our value
+    rank: int
+    value: float
     best: float
     average: float
     worst: float
@@ -661,81 +622,68 @@ class DemographicEntry:
 
 @dataclass
 class VictoryProgress:
-    """Full victory progress snapshot."""
 
     players: list[VictoryPlayerProgress]
-    # Culture victory details (our perspective)
     our_tourists_from: dict[str, float | None] = field(
         default_factory=dict
-    )  # civ_name -> tourists
+    )
     their_staycationers: dict[str, float | None] = field(
         default_factory=dict
-    )  # civ_name -> domestic tourists
-    # Domination: who holds their original capital?
+    )
     capitals_held: dict[str, bool] = field(
         default_factory=dict
-    )  # civ_name -> still_holds_own_capital
-    # Religion majority per civ
+    )
     religion_majority: dict[str, str] = field(
         default_factory=dict
-    )  # civ_name -> religion name
-    # Religion slot tracking
+    )
     religion_founded_names: dict[str, str] = field(
         default_factory=dict
-    )  # civ_name -> religion display name
+    )
     religions_founded: float | None = 0
     religions_max: int = 0
-    # Demographics (anonymized aggregates for all civs, mirrors in-game panel)
     demographics: dict[str, DemographicEntry] = field(default_factory=dict)
-    # Space race project detail (our player only)
     space_projects: list[SpaceProject] = field(default_factory=list)
-    # Empty is all disabled only when enabled_known is true.
     enabled_victories: set[str] = field(default_factory=set)
     enabled_known: bool = False
     turn: float | None = None
     local_player_id: float | None = None
-    complete: bool = False  # protocol completeness; individual facts may remain unknown
+    complete: bool = False
     diplomatic_vp_needed: float | None = None
     contacts_known: bool = False
-    # Full-query native culture facts; keys are observed, met player IDs.
-    # Nonpositive forecasts are retained verbatim, not interpreted as victory.
     culture_turns_until_victory: dict[int, float | None] = field(default_factory=dict)
     culture_dominance: dict[int, dict[int, bool | None]] = field(default_factory=dict)
 
 
 @dataclass
 class SpaceProject:
-    """Status of a single space race project."""
 
-    project_type: str  # e.g. "PROJECT_LAUNCH_EARTH_SATELLITE"
-    name: str  # localized name
-    status: str  # completed / building / ready / unlocked / locked / unknown
-    progress_pct: float | None = 0  # only if building
-    turns_remaining: float | None = 0  # only if building
-    cost: float | None = 0  # speed-adjusted production cost
-    tech_prereq: str = ""  # e.g. "TECH_ROCKETRY"
+    project_type: str
+    name: str
+    status: str
+    progress_pct: float | None = 0
+    turns_remaining: float | None = 0
+    cost: float | None = 0
+    tech_prereq: str = ""
     has_tech: bool | None = False
-    city_name: str = ""  # city building it (if status=building)
+    city_name: str = ""
     can_produce: bool | None = None
     completed_count: float | None = None
 
 
 @dataclass
 class DealItem:
-    """A single item in a trade deal."""
 
     from_player_id: int
     from_player_name: str
-    item_type: str  # "GOLD", "RESOURCE", "AGREEMENT", "FAVOR", "CITY", "GREAT_WORK"
-    name: str  # human-readable: "Gold", "Tobacco", "Open Borders"
+    item_type: str
+    name: str
     amount: int
-    duration: int  # 0 = lump sum, >0 = per-turn
+    duration: int
     is_from_us: bool
 
 
 @dataclass
 class PendingDeal:
-    """A trade deal offered by another civilization."""
 
     other_player_id: int
     other_player_name: str
@@ -746,9 +694,8 @@ class PendingDeal:
 
 @dataclass
 class DiplomacyContext:
-    """Current UI/session association; working data alone does not establish an offer."""
 
-    status: str = "UNKNOWN"  # NONE, DIALOGUE, INCOMING, UNKNOWN
+    status: str = "UNKNOWN"
     reason: str = ""
     sessions: list[DiplomacySession] = field(default_factory=list)
     deals: list[PendingDeal] = field(default_factory=list)
@@ -768,7 +715,6 @@ class TradeableCity:
 
 @dataclass
 class DealOptions:
-    """What's available to trade with a civilization."""
 
     other_player_id: int
     other_civ_name: str
@@ -791,12 +737,12 @@ class DealOptions:
 
 @dataclass
 class TestTradeItem:
-    side: str  # "US" or "THEM"
-    item_type: str  # GOLD, RESOURCE, AGREEMENT, FAVOR, CITY, GREAT_WORK
+    side: str
+    item_type: str
     amount: int
     duration: int
-    value_id: str  # e.g. "YIELD_GOLD", "RESOURCE_HORSES"
-    subtype_id: str  # e.g. "DIPLOACTION_OPEN_BORDERS"
+    value_id: str
+    subtype_id: str
 
 
 @dataclass
@@ -810,11 +756,10 @@ class TestTradeResult:
 
 @dataclass
 class PolicySlot:
-    """A government policy slot with its current policy."""
 
     slot_index: int
     slot_type: (
-        str  # "SLOT_MILITARY", "SLOT_ECONOMIC", "SLOT_DIPLOMATIC", "SLOT_WILDCARD"
+        str
     )
     current_policy: str | None
     current_policy_name: str | None
@@ -822,12 +767,11 @@ class PolicySlot:
 
 @dataclass
 class PolicyInfo:
-    """An available (unlocked) policy."""
 
-    policy_type: str  # e.g. "POLICY_AGOGE"
+    policy_type: str
     name: str
     description: str
-    slot_type: str  # compatible slot type
+    slot_type: str
     obsolete: bool | None = None
     can_use_now: bool | None = None
     reason: str = "OBSERVATION_UNAVAILABLE"
@@ -835,7 +779,6 @@ class PolicyInfo:
 
 @dataclass
 class GovernmentStatus:
-    """Current government and policy configuration."""
 
     government_name: str
     government_type: str
@@ -852,38 +795,35 @@ class GovernmentStatus:
 
 @dataclass
 class GovernorInfo:
-    """An available governor type."""
 
     governor_type: str
     name: str
     title: str
     description: str = ""
-    base_ability: str = ""  # name of the base (level 0) promotion
-    base_ability_desc: str = ""  # description of the base promotion
+    base_ability: str = ""
+    base_ability_desc: str = ""
     promotions: list["GovernorPromotion"] = field(default_factory=list)
 
     can_appoint: bool | None = None
 
 @dataclass
 class GovernorPromotion:
-    """A promotion available for a governor."""
 
     promotion_type: str
     name: str
     description: str
-    level: int = 0  # 0 = base ability, 1-3 = promotion tiers
-    column: int = 0  # position in the promotion tree
+    level: int = 0
+    column: int = 0
 
     can_earn: bool | None = None
 
 @dataclass
 class AppointedGovernor:
-    """A governor the player has appointed."""
 
     governor_type: str
     name: str
-    assigned_city_id: int  # -1 = unassigned
-    assigned_city_name: str  # "Unassigned" if not placed
+    assigned_city_id: int
+    assigned_city_name: str
     is_established: bool
     turns_to_establish: int = 0
     available_promotions: list[GovernorPromotion] = field(default_factory=list)
@@ -891,7 +831,6 @@ class AppointedGovernor:
 
 @dataclass
 class GovernorStatus:
-    """Full governor status for the player."""
 
     points_available: int
     points_spent: int
@@ -904,7 +843,6 @@ class GovernorStatus:
 
 @dataclass
 class PromotionOption:
-    """One native returned promotion, with separate UI/current membership."""
 
     promotion_type: str
     name: str | None
@@ -918,7 +856,6 @@ class PromotionOption:
 
 @dataclass
 class UnitPromotionStatus:
-    """InGame native promotion observation; None is unknown, [] is known empty."""
 
     unit_id: int
     unit_index: int
@@ -941,21 +878,19 @@ class UnitPromotionStatus:
 
 @dataclass
 class CityStateInfo:
-    """A known city-state with envoy info."""
 
     player_id: int
     name: str
-    city_state_type: str  # "Scientific", "Industrial", "Trade", etc.
-    envoys_sent: int  # envoys we've sent
-    suzerain_id: int  # player ID of suzerain (-1 = none)
-    suzerain_name: str  # "None" or civ name
+    city_state_type: str
+    envoys_sent: int
+    suzerain_id: int
+    suzerain_name: str
     can_send_envoy: bool
-    capital_city_id: int | None = None  # Full ID, only for a revealed capital.
+    capital_city_id: int | None = None
 
 
 @dataclass
 class EnvoyStatus:
-    """Full envoy status for the player."""
 
     tokens_available: int
     city_states: list[CityStateInfo] = field(default_factory=list)
@@ -963,19 +898,17 @@ class EnvoyStatus:
 
 @dataclass
 class BeliefInfo:
-    """A pantheon belief available for selection."""
 
-    belief_type: str  # e.g. "BELIEF_DANCE_OF_THE_AURORA"
+    belief_type: str
     name: str
     description: str
 
 
 @dataclass
 class PantheonStatus:
-    """Current pantheon status and available beliefs."""
 
     has_pantheon: bool
-    current_belief: str | None  # belief type if has pantheon
+    current_belief: str | None
     current_belief_name: str | None
     faith_balance: float
     available_beliefs: list[BeliefInfo] = field(default_factory=list)
@@ -983,33 +916,30 @@ class PantheonStatus:
 
 @dataclass
 class UnitUpgradeInfo:
-    """Info about a unit's upgrade path."""
 
     unit_id: int
     current_type: str
-    upgrade_type: str  # e.g. "UNIT_ARCHER"
+    upgrade_type: str
     upgrade_name: str
     gold_cost: int
     can_upgrade: bool
-    reason: str = ""  # failure reason if can't upgrade
+    reason: str = ""
 
 
 @dataclass
 class DedicationChoice:
-    """A dedication/commemoration available for selection."""
 
     index: int
-    name: str  # e.g. "COMMEMORATION_SCIENTIFIC"
-    normal_desc: str  # bonus in Normal age
-    golden_desc: str  # bonus in Golden/Heroic age
-    dark_desc: str  # bonus in Dark age
+    name: str
+    normal_desc: str
+    golden_desc: str
+    dark_desc: str
 
 
 @dataclass
 class DedicationStatus:
-    """Current dedication/commemoration state."""
 
-    age_type: str  # "Normal", "Golden", "Dark", "Heroic"
+    age_type: str
     era: int
     era_score: int
     dark_threshold: int
@@ -1021,42 +951,39 @@ class DedicationStatus:
 
 @dataclass
 class DistrictPlacement:
-    """A valid tile for placing a district, with adjacency bonuses."""
 
     x: int
     y: int
-    adjacency: dict[str, float | None]  # Nonzero native yields and unknowns
+    adjacency: dict[str, float | None]
     total_adjacency: float | None
-    terrain_desc: str  # e.g. "Plains Hills"
+    terrain_desc: str
 
 
 @dataclass
 class WonderPlacement:
-    """A valid tile for placing a wonder, ranked by displacement cost."""
 
     x: int
     y: int
-    terrain: str  # e.g. "TERRAIN_GRASS_HILLS"
-    feature: str  # e.g. "FEATURE_JUNGLE" or "none"
+    terrain: str
+    feature: str
     has_river: bool
     is_coastal: bool
-    resource: str  # e.g. "RESOURCE_IRON" or "none"
-    improvement: str  # e.g. "IMPROVEMENT_FARM" or "none"
+    resource: str
+    improvement: str
     displacement_score: (
-        int  # 0 = empty bare tile (best), higher = more valuable yields lost
+        int
     )
 
 
 @dataclass
 class PurchasableTile:
-    """A tile that can be purchased with gold."""
 
     x: int
     y: int
     cost: float | None
     terrain: str
     resource: str | None
-    resource_class: str | None  # "strategic", "luxury", "bonus"
+    resource_class: str | None
 
     balance: float | None = None
     can_purchase: bool | None = None
@@ -1064,63 +991,58 @@ class PurchasableTile:
 
 @dataclass
 class StaticMapTile:
-    """Per-tile static terrain data from full map dump."""
 
-    terrain: int  # TerrainType index
-    feature: int  # FeatureType index (-1 = none)
+    terrain: int
+    feature: int
     hills: bool
     river: bool
     coastal: bool
-    resource: int  # ResourceType index (-1 = none)
+    resource: int
 
 
 @dataclass
 class StaticMapDump:
-    """Full static terrain dump of the game map."""
 
     grid_w: int
     grid_h: int
-    tiles: list[StaticMapTile]  # row-major: index = y * grid_w + x
-    initial_owners: list[int]  # one per tile, -1 = unowned
-    initial_routes: list[int]  # one per tile, -1 = none
-    initial_cities: list[tuple[int, int, int, int, str]]  # (x, y, pid, pop, name)
-    players: list[tuple[int, str, str | None]]  # (pid, civ_type, cs_type)
+    tiles: list[StaticMapTile]
+    initial_owners: list[int]
+    initial_routes: list[int]
+    initial_cities: list[tuple[int, int, int, int, str]]
+    players: list[tuple[int, str, str | None]]
 
 
 @dataclass
 class OwnershipDelta:
-    """Per-turn ownership/road changes + city snapshot."""
 
-    owner_changes: list[tuple[int, int]]  # (tile_idx, new_owner)
-    road_changes: list[tuple[int, int]]  # (tile_idx, route_type)
-    cities: list[tuple[int, int, int, int, str]]  # (x, y, pid, pop, name)
+    owner_changes: list[tuple[int, int]]
+    road_changes: list[tuple[int, int]]
+    cities: list[tuple[int, int, int, int, str]]
 
 
 @dataclass
 class GreatPersonInfo:
-    """Info about an available or claimed Great Person."""
 
-    class_name: str  # e.g. "Great Scientist"
-    individual_name: str  # e.g. "Hypatia"
+    class_name: str
+    individual_name: str
     era_name: str
-    cost: float | None  # native great person points quote
-    claimant: str  # civ name or "Unclaimed"
-    player_points: float | None  # our observed points toward this class
-    ability: str = ""  # activation/passive ability description
+    cost: float | None
+    claimant: str
+    player_points: float | None
+    ability: str = ""
     gold_cost: float | None = None
     faith_cost: float | None = None
-    can_recruit: bool | None = None  # native eligibility, not a point comparison
-    individual_id: int = 0  # GameInfo index for recruit/patronize actions
+    can_recruit: bool | None = None
+    individual_id: int = 0
     can_patronize_gold: bool | None = None
     can_patronize_faith: bool | None = None
     gold_balance: float | None = None
     faith_balance: float | None = None
-    class_type: str | None = None  # native GREAT_PERSON_CLASS_* identity
+    class_type: str | None = None
 
 
 @dataclass
 class GreatPeopleReport:
-    """Current timeline observations and whether absence can be established."""
 
     people: list[GreatPersonInfo]
     native_total: int | None = None
@@ -1140,22 +1062,20 @@ class GreatPeopleReport:
 
 @dataclass
 class GPAdvisorCity:
-    """A candidate city for Great Person activation."""
 
     city_name: str
     city_id: int
     district_x: int
     district_y: int
-    can_activate: bool | None  # Native activation highlight membership, not readiness
-    distance: int  # hex distance from GP's current position
-    city_yield: float | None = None  # Current city total, not activation benefit
-    slots_free: int = -1  # empty great work slots (-1 = N/A)
-    slots_total: int = -1  # total great work slots (-1 = N/A)
+    can_activate: bool | None
+    distance: int
+    city_yield: float | None = None
+    slots_free: int = -1
+    slots_total: int = -1
 
 
 @dataclass
 class GPAdvisorResult:
-    """Result of GP placement advisor query."""
 
     gp_name: str
     gp_class: str
@@ -1169,42 +1089,40 @@ class GPAdvisorResult:
 
 @dataclass
 class TradeDestination:
-    """A valid trade route destination city."""
 
     city_name: str
-    owner_name: str  # civ/city-state name, or "Domestic"
+    owner_name: str
     x: int
     y: int
     is_domestic: bool
     is_city_state: bool = False
-    has_quest: bool = False  # city-state wants a trade route
-    has_trading_post: bool = False  # established trading post (bonus yields)
-    origin_yields: str = ""  # e.g. "Food:3 Prod:2 Gold:4"
-    dest_yields: str = ""  # food+prod for domestic routes
-    pressure_out: float = 0.0  # our religion → destination
-    religion_out: str = ""  # our majority religion name
-    pressure_in: float = 0.0  # their religion → our city
-    religion_in: str = ""  # destination's majority religion name
+    has_quest: bool = False
+    has_trading_post: bool = False
+    origin_yields: str = ""
+    dest_yields: str = ""
+    pressure_out: float = 0.0
+    religion_out: str = ""
+    pressure_in: float = 0.0
+    religion_in: str = ""
 
 
 @dataclass
 class TraderInfo:
-    """A trader unit with its route status."""
 
     unit_id: int
     x: int
     y: int
     has_moves: bool
     on_route: bool = False
-    route_origin: str = ""  # origin city name
-    route_dest: str = ""  # destination city name
-    route_owner: str = ""  # civ/city-state name
+    route_origin: str = ""
+    route_dest: str = ""
+    route_owner: str = ""
     is_domestic: bool = False
-    origin_yields: str = ""  # e.g. "Food:3 Prod:2 Gold:4"
+    origin_yields: str = ""
     dest_yields: str = ""
-    pressure_out: float = 0.0  # our religion → destination
+    pressure_out: float = 0.0
     religion_out: str = ""
-    pressure_in: float = 0.0  # their religion → our city
+    pressure_in: float = 0.0
     religion_in: str = ""
     has_quest: bool = False
     is_city_state: bool = False
@@ -1212,34 +1130,31 @@ class TraderInfo:
 
 @dataclass
 class TradeRouteStatus:
-    """Trade route capacity and trader status."""
 
     capacity: int
     active_count: int
     traders: list[TraderInfo] = field(default_factory=list)
-    ghost_count: int = 0  # ghost route records inflating engine count
+    ghost_count: int = 0
 
 
 @dataclass
 class CongressResolution:
-    """A resolution to vote on or that has been passed."""
 
-    resolution_type: str  # e.g. "WC_RES_MERCENARY_COMPANIES"
-    resolution_hash: int  # e.g. -1027166762
-    name: str  # e.g. "Mercenary Companies"
-    target_kind: str  # e.g. "YIELD", "RELIGION", "PLAYER"
-    effect_a: str  # description of option A
-    effect_b: str  # description of option B
-    possible_targets: list[str]  # ["Production", "Gold", ...] or player names etc.
+    resolution_type: str
+    resolution_hash: int
+    name: str
+    target_kind: str
+    effect_a: str
+    effect_b: str
+    possible_targets: list[str]
     is_passed: bool = False
-    winner: int = -1  # Raw native diagnostic; not an A/B option index.
-    chosen_thing: str = ""  # target that was chosen
-    chosen_label: str = ""  # Native A/B label; empty means unknown.
+    winner: int = -1
+    chosen_thing: str = ""
+    chosen_label: str = ""
 
 
 @dataclass
 class CongressProposal:
-    """A discussion proposal to vote on."""
 
     sender_id: int | None
     sender_name: str
@@ -1265,59 +1180,74 @@ class CongressProposal:
 
 
 @dataclass
+class CongressVoteEvidence:
+    stage: str
+    kind: str
+    key: str
+    expected: tuple[int, int]
+    observed: tuple[int, int] | None
+    status: str
+
+
+@dataclass
+class CongressReviewFact:
+    stage: str
+    kind: str
+    key: str
+    status: str
+    data: dict
+
+
+@dataclass
 class WorldCongressStatus:
-    """Full World Congress state."""
 
     is_in_session: bool
     turns_until_next: int
     favor: int
     max_votes: int
-    favor_costs: list[int]  # [0, 10, 30, 60, 100, 150]
+    favor_costs: list[int]
     resolutions: list[CongressResolution]
     proposals: list[CongressProposal]
     native_stage: str = "UNKNOWN"
     local_request: str = "UNKNOWN"
-    proposal_status: str = "UNKNOWN"  # Eligible proposals: CHOICES, EMPTY, or UNKNOWN.
+    proposal_status: str = "UNKNOWN"
     proposal_error: str = ""
     vote_cost_status: str = "UNKNOWN"
     vote_allocation: str = ""
-
-
-# --- Scattered dataclasses (originally defined mid-file near their builders) ---
+    vote_review: list[CongressVoteEvidence] = field(default_factory=list)
+    review_facts: list[CongressReviewFact] = field(default_factory=list)
 
 
 @dataclass
 class GameOverStatus:
     is_game_over: bool
-    is_defeat: bool  # True = we lost, False = we won
+    is_defeat: bool
     winner_name: str
     winner_leader: str
-    victory_type: str  # e.g. "VICTORY_RELIGIOUS", "VICTORY_SCIENCE"
+    victory_type: str
     player_alive: bool
 
 
 @dataclass
 class ReligionBeliefOption:
-    """A belief available for selection when founding/enhancing a religion."""
 
-    belief_class: str  # BELIEF_CLASS_FOLLOWER, BELIEF_CLASS_FOUNDER, etc.
-    belief_type: str  # e.g. BELIEF_WORK_ETHIC
+    belief_class: str
+    belief_type: str
     name: str
     description: str
 
 
 @dataclass
 class ReligionFoundingStatus:
-    """Religion founding status and available options."""
 
     has_religion: bool
-    religion_type: str | None  # e.g. RELIGION_HINDUISM
+    religion_type: str | None
     religion_name: str | None
     pantheon_index: int
     faith_balance: float
     available_religions: list[tuple[str, str]] = field(
         default_factory=list
-    )  # (type, name) pairs
+    )
     beliefs_by_class: dict[str, list[ReligionBeliefOption]] = field(
         default_factory=dict
     )
@@ -1328,9 +1258,9 @@ class CityReligionInfo:
     player_id: int
     civ_name: str
     city_name: str
-    majority_religion: str  # display name or "none"
+    majority_religion: str
     population: int
-    followers: dict[str, int]  # religion_name -> follower count
+    followers: dict[str, int]
 
 
 @dataclass
@@ -1348,12 +1278,12 @@ class ReligionStatus:
 
 @dataclass
 class BuilderTask:
-    priority: str  # "urgent", "high", "normal"
+    priority: str
     x: int
     y: int
-    improvement: str  # e.g. "IMPROVEMENT_MINE"
-    resource: str  # e.g. "IRON", "" for non-resource tiles
-    resource_class: str  # "strategic", "luxury", "bonus", "pillaged", ""
+    improvement: str
+    resource: str
+    resource_class: str
     city_name: str
     nearest_builder_id: int = -1
     distance: int = 999
@@ -1362,7 +1292,7 @@ class BuilderTask:
 
 @dataclass
 class BuilderInfo:
-    unit_id: int  # composite ID
+    unit_id: int
     unit_index: int
     x: int
     y: int
@@ -1375,4 +1305,4 @@ class BuilderInfo:
 class BuilderTaskReport:
     tasks: list[BuilderTask]
     builders: list[BuilderInfo]
-    resource_visibility_known: bool | None = None  # legacy observations are unknown
+    resource_visibility_known: bool | None = None

@@ -1,8 +1,8 @@
 """Wonder candidates come only from the native available placement array."""
 import asyncio
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_wonder_advisor
+from civ_api import GameState
+from civ_api import narrate_wonder_advisor
 from test_district_advisor_native import DistrictAdvisorConn
 
 

@@ -8,10 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from civ_mcp.devtools.commands import HelpRequested, parse_command
-from civ_mcp.devtools.evidence import CommandError, Evidence
-from civ_mcp import server
-from civ_mcp.lua import CityInfo
+from civ_api import HelpRequested, parse_command
+from civ_api import CommandError, Evidence
+from civ_api import server
+from civ_api import CityInfo
 from test_debug_cli import MOVE, ROOT, run_fake
 from test_server import make_ctx, make_overview
 
@@ -92,7 +92,7 @@ def test_automatic_verification_does_not_accept_changed_or_unreadable_world(tmp_
 
 @pytest.mark.parametrize('flag', ['_pending_save','_pending_load','_pending_end_turn'])
 def test_snapshot_refuses_pending_before_any_engine_io(flag):
-    from civ_mcp.game_state import GameState
+    from civ_api import GameState
     from test_action_confirmation import Engine
     engine = Engine()
     game = GameState(engine)
@@ -166,7 +166,7 @@ def test_snapshot_does_not_consume_real_pending_action_confirmation(tmp_path):
 def test_typed_commands_cannot_bypass_offline_policy(tmp_path):
     from io import StringIO
     from mcp import StdioServerParameters
-    from civ_mcp.devtools.debug import serve
+    from civ_api import serve
     import sys
     evidence = Evidence(ROOT,['offline-domain-test'],str(tmp_path/'proof'))
     state,events={},[]

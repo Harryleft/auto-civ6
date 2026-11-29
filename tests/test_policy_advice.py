@@ -3,10 +3,10 @@ import asyncio
 
 from jsonschema import Draft202012Validator
 
-from civ_mcp import server
-from civ_mcp.devtools.commands import parse_command
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_policies
+from civ_api import server
+from civ_api import parse_command
+from civ_api import GameState
+from civ_api import narrate_policies
 from test_policy_lua_execution import PolicyConn
 
 

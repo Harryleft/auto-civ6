@@ -1,8 +1,8 @@
 """Governor advice uses the same native per-choice eligibility as actions."""
 import asyncio
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_governors
+from civ_api import GameState
+from civ_api import narrate_governors
 from test_governor_confirmation import GovernorConn
 
 

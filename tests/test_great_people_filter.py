@@ -3,8 +3,8 @@ from dataclasses import replace
 
 import pytest
 
-from civ_mcp.lua import great_people
-from civ_mcp.narrate import narrate_great_people
+from civ_api import great_people
+from civ_api import narrate_great_people
 from test_great_person_pool_confirmation import GreatPeopleConn
 
 

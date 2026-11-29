@@ -1,8 +1,8 @@
 """Tile quote precision, native eligibility and exact purchase receipts."""
 import asyncio
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_purchasable_tiles
+from civ_api import GameState
+from civ_api import narrate_purchasable_tiles
 from test_tile_purchase_confirmation import TileConn
 
 

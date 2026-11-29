@@ -1,10 +1,11 @@
 """Governor operations through MCP/GameState, real Lua and native-only adapters."""
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx
 from test_unit_readiness import ReadyConn
 
@@ -99,8 +100,8 @@ end
 
 @pytest.fixture(autouse=True)
 def quick_confirmation(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 @pytest.mark.parametrize('method,args,setup,prefix,spent', [

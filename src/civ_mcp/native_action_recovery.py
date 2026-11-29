@@ -1,5 +1,3 @@
-"""Reconstruct only the native readbacks that carry an exact purchase witness."""
-
 import re
 from dataclasses import dataclass
 
@@ -12,7 +10,7 @@ class NativePurchaseWitness:
     kind: str
     args: tuple
     token: str
-    journal_id: int | None = None  # Assigned by the dispatcher for a live tile purchase.
+    journal_id: int | None = None
 
     def command_matches(self, tool: str, arguments: dict) -> bool:
         if tool != self.kind or not isinstance(arguments, dict):

@@ -1,9 +1,3 @@
-"""Static command contracts shared by CLI translation and Runtime dispatch.
-
-These declarations never read game state, confirm requests or own pending state.
-A read-only command may still confirm an existing request; callers must not infer
-pending behaviour from its name or confuse static validation with eligibility.
-"""
 from __future__ import annotations
 
 import json
@@ -24,8 +18,6 @@ class Operation:
     idempotent: bool = False
 
     def allows_pending(self, domain: str) -> bool:
-        # This is dispatch permission only. The original owner still validates
-        # identity/intent and may refuse without submitting anything.
         return self.readonly or domain in self.allowed_pending
 
 
@@ -157,7 +149,6 @@ OFFLINE_TOOLS = frozenset({"get_runtime_status", "ack_runtime_result", "search_k
 STRICT_READERS = frozenset({"get_game_snapshot", "get_decision_context", "get_city_yields",
                             "get_city_growth", "get_city_workforce", "get_combat_preview"})
 
-# Ordinary entity queries can reconcile a retained action; other reads cannot.
 _CONFIRMING_READERS = frozenset({"get_units", "get_cities", "probe_runtime_action"})
 _ALLOWED_PENDING = {
     "congress": {"open_world_congress", "queue_wc_votes", "end_turn", "dismiss_popup", "restart_and_load", "restart_run"},
@@ -189,7 +180,7 @@ def _declaration(name: str) -> Operation:
 
 
 OPERATIONS = MappingProxyType({name: _declaration(name) for name in _READERS | _MUTATIONS | _HOTSEAT})
-_UNKNOWN = Operation()  # Undeclared diagnostic hooks get no read/permission privileges.
+_UNKNOWN = Operation()
 
 
 def operation(name: str) -> Operation:
@@ -197,8 +188,6 @@ def operation(name: str) -> Operation:
 
 
 def tool_annotations(name: str) -> dict[str, bool]:
-    # Registration is strict: every public tool must deliberately declare its
-    # contract. Unknown internal diagnostic hooks remain conservatively mutable.
     spec = OPERATIONS[name]
     result = {}
     if spec.readonly:
@@ -223,7 +212,7 @@ UNIT_ACTIONS = MappingProxyType({
     "cancel_move": ActionArguments(), "pillage": ActionArguments(),
     "attack": ActionArguments(("target_x", "target_y")),
     "fortify": ActionArguments(), "skip": ActionArguments(), "found_city": ActionArguments(),
-    "improve": ActionArguments(("improvement",), message="improve requires improvement name (e.g. IMPROVEMENT_FARM). To repair a pillaged improvement, use action='repair' instead."),
+    "improve": ActionArguments(("improvement",), optional_coordinates=True, message="improve requires improvement name (e.g. IMPROVEMENT_FARM). To repair a pillaged improvement, use action='repair' instead."),
     "repair": ActionArguments(), "remove_improvement": ActionArguments(), "remove_feature": ActionArguments(),
     "build_route": ActionArguments(), "automate": ActionArguments(), "heal": ActionArguments(),
     "alert": ActionArguments(), "sleep": ActionArguments(), "delete": ActionArguments(),
@@ -239,19 +228,12 @@ CITY_ACTIONS = MappingProxyType({
     **{name: ActionArguments() for name in ("keep", "reject", "raze", "liberate_founder", "liberate_previous")},
 })
 
-# These are the four routes exposed by the native EspionageEscape popup.
 SPY_ESCAPE_DISTRICTS = (
     "DISTRICT_AERODROME", "DISTRICT_HARBOR", "DISTRICT_COMMERCIAL_HUB", "DISTRICT_CITY_CENTER",
 )
 
 
 def validate_arguments(tool: str, arguments: dict) -> list[dict]:
-    """Validate action-specific static conditions after the tool schema.
-
-    Preserve historical case handling (unit: insensitive; city: exact) and
-    ignored optional fields. No entity existence, native eligibility or pending
-    request is read here. Issues use the same field paths as schema validation.
-    """
     if tool == "restart_run" and arguments.get("abandon_current_run") is not True:
         return [{"path": ["abandon_current_run"], "rule": "const",
                  "message": "Explicit authorization to abandon the current run is required."}]

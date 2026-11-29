@@ -1,7 +1,7 @@
-"""Religion choices retain original targets and confirm each native phase."""
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
+from civ_mcp.results import ResultText
 
 
 _FACTS = _LUA_ACTION_SCOPE + '''
@@ -205,7 +205,6 @@ print("{SENTINEL}")
 
 
 def build_religion_continuation(token: str) -> str:
-    """Only an explicit matching request may enter its next unstarted belief phase."""
     return _OBSERVE + f'''
 local r=__civmcpReligionPlan
 local ok,status,nextPhase=pcall(observe,r,{json.dumps(token)})
@@ -234,7 +233,11 @@ def parse_religion_confirmation(lines: list[str], kind: str, token: str) -> str 
         return None
     suffix = "UNCHANGED" if row[-1] == "UNCHANGED" else "FOUNDED"
     if kind == "choose_pantheon" and len(row) == 5:
-        return f"PANTHEON_{suffix}|{row[3]}"
-    if kind == "found_religion" and len(row) == 7:
-        return f"RELIGION_{suffix}|{row[3]}|{row[4]}|{row[5]}"
-    return None
+        message = f"PANTHEON_{suffix}|{row[3]}"
+    elif kind == "found_religion" and len(row) == 7:
+        message = f"RELIGION_{suffix}|{row[3]}|{row[4]}|{row[5]}"
+    else:
+        return None
+    if suffix == "UNCHANGED":
+        return ResultText(message, kind="action", status="confirmed", data={"submitted": False, "noop": True})
+    return message

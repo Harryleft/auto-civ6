@@ -3,8 +3,8 @@ import asyncio
 
 import pytest
 
-from civ_mcp import checkpoints, game_lifecycle, lua as lq
-from civ_mcp.game_state import GameState
+from civ_api import checkpoints, game_lifecycle, lua as lq
+from civ_api import GameState
 from test_terminal_boundary_lua import SaveBoundaryConn, save_environment
 
 

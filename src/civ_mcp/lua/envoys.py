@@ -1,7 +1,6 @@
-"""An InGame submission witness plus authoritative GameCore influence facts."""
 import json
 
-from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
+from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE, native_integer
 
 
 _COUNTS = '''
@@ -21,8 +20,6 @@ end
 '''
 
 _CORE_SCOPE = '''
--- GameCore has no UI local-player authority. The bound owner comes from the
--- InGame scope probe and is checked again by the original InGame witness.
 local function coreScope(r)
  if r.invalid then return false end
  local known=true
@@ -43,7 +40,6 @@ end
 
 
 def build_envoy_preparation(owner: int, target: int, civilization: str, seed: int, turn: int, token: str) -> str:
-    """Freeze engine counters before the single UI request; no gameplay writes."""
     return _COUNTS + _CORE_SCOPE + f'''
 local ok,r=pcall(function()
  local tokens,received,targetCiv=readInfluence({owner},{target})
@@ -73,8 +69,6 @@ def parse_envoy_preparation(lines: list[str], token: str, owner: int, target: in
 
 
 def build_send_envoy(target: int, token: str, tokens: int, received: int, target_civ: str) -> str:
-    # InGame influence getters can remain stale after a successful operation.
-    # Only GameCore's frozen counts are used for the completion baseline.
     return _LUA_ACTION_SCOPE + f'''
 local token={json.dumps(token)}
 local ok,receipt=pcall(function()
@@ -105,7 +99,6 @@ print("{SENTINEL}")
 
 
 def build_envoy_query(target: int, token: str) -> str:
-    """Observe only the exact UI submission; cached UI counts never confirm it."""
     return _LUA_ACTION_SCOPE + f'''
 local r=__civmcpEnvoy
 local ok,reason=pcall(function()
@@ -121,7 +114,6 @@ print("{SENTINEL}")
 
 
 def build_envoy_core_query(target: int, token: str) -> str:
-    """Confirm both native engine deltas in the retained request's scope."""
     return _COUNTS + _CORE_SCOPE + f'''
 local r=__civmcpEnvoyCore
 local observedTokens,observedReceived
@@ -151,16 +143,20 @@ def parse_envoy_confirmation(lines: list[str], token: str, owner: int, target: i
     if len(rows) != 1 or len(witnesses) != 1 or len(rows[0]) != 8 or len(witnesses[0]) != 6:
         return None
     row, witness = rows[0], witnesses[0]
-    if (row[1:4] == witness[1:4] == ids and all(value.isdigit() for value in row[4:])
-            and witness[4:] == [str(before[0]), str(before[1])]
-            and [row[4], row[6]] == witness[4:]
-            and int(row[4]) - int(row[5]) == 1 and int(row[7]) > int(row[6])):
+    if (row[1:4] != ids or witness[1:4] != ids or witness[4:] != [str(before[0]), str(before[1])]
+            or [row[4], row[6]] != witness[4:]):
+        return None
+    try:
+        tokens_before, tokens_after, received_before, received_after = (
+            native_integer(value, minimum=0) for value in row[4:])
+    except ValueError:
+        return None
+    if tokens_before - tokens_after == 1 and received_after > received_before:
         return f'ENVOY_SENT|player:{target}|remaining:{row[5]}|envoys:{row[6]}->{row[7]}'
     return None
 
 
 def build_city_states_observation(owner: int, civilization: str, seed: int, turn: int, eligibility: dict[int, bool]) -> str:
-    """Read only met city-states from GameCore in the UI-bound world."""
     from civ_mcp.lua.governance import build_city_states_query
     return _CORE_SCOPE + f'''
 do

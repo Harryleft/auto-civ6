@@ -5,8 +5,8 @@ import asyncio
 from lupa.lua51 import LuaRuntime
 import pytest
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_cities
+from civ_api import GameState
+from civ_api import narrate_cities
 
 
 class ResourceConn:
@@ -232,7 +232,7 @@ end} end
 
 def builder_tool_text(conn):
     from types import SimpleNamespace
-    from civ_mcp import server
+    from civ_api import server
 
     class Logger:
         async def log_tool_call(self, *_args):

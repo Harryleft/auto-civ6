@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from civ_mcp import game_launcher
+from civ_api import game_launcher
 
 
 pytestmark = pytest.mark.skipif(sys.platform != 'win32', reason='仅验证 Windows 原生进程生命周期')

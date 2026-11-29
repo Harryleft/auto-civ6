@@ -1,5 +1,3 @@
-"""本机 Civ6 MCP：游戏工具、单一连接和本地动作日志。"""
-
 import asyncio
 import json
 import logging
@@ -40,7 +38,6 @@ EntityId = Annotated[int, Field(ge=0, strict=True)]
 class AppContext:
     game: GameState
     logger: GameLogger
-    # 一次工具可能包含检查、执行、回读；整体串行，防止并发工具插入。
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     session_id: str = field(default_factory=lambda: uuid4().hex)
     journal: RuntimeJournal | None = None
@@ -73,7 +70,6 @@ def _get_game(ctx: Context) -> GameState:
 
 
 def _param_summary(params: dict[str, Any]) -> str:
-    """Compact one-line summary of tool params for console logging."""
     if not params:
         return ""
     parts = []
@@ -86,7 +82,6 @@ def _param_summary(params: dict[str, Any]) -> str:
 
 
 def _result_summary(result: str) -> str:
-    """First meaningful line of a result, truncated."""
     line = result.split("\n", 1)[0].strip()
     return line[:120] + "..." if len(line) > 120 else line
 
@@ -95,12 +90,10 @@ READ_TIMEOUT_SECONDS = 45.0
 
 
 def _is_read_tool(tool_name: str) -> bool:
-    """Read tools are bounded so an unresponsive game fails fast instead of hanging."""
     return operation(tool_name).bounded_read
 
 
 async def _bounded_read(tool_name: str, fn: Callable[[], Awaitable[str]]) -> str:
-    """Cancel an over-budget read without submitting a new game action."""
     try:
         async with asyncio.timeout(READ_TIMEOUT_SECONDS):
             return await fn()
@@ -196,7 +189,6 @@ def _finish_request(app, tool: str, result: str, tracker: SubmissionTracker, bef
         elif (client_id is None and tool in {"restart_and_load", "restart_run"}
               and tracker.state == "not_entered" and data.get("submitted") is False
               and any(row["journal_id"] != current for row in journal.requests())):
-            # An invalid recovery attempt must leave the original available to probe.
             journal.discard(current)
         elif _uncertain_result(result):
             completed.discard(current)
@@ -226,7 +218,6 @@ async def _logged(
     fn: Callable[..., Awaitable[str]],
     *, pass_journal_id: bool = False, validation_error: str | None = None, confirmations: list[str] | None = None,
 ) -> str:
-    """整体串行调用并记录结果；连接异常不会触发重启或重放。"""
     app = ctx.request_context.lifespan_context
     async with app.lock:
         start = time.monotonic()
@@ -259,7 +250,6 @@ async def _logged(
 
         async def execute_call() -> str:
             if purchase_record is not None:
-                # Only the original purchase's readback can run without a new write-ahead record.
                 return await app.game.confirm_pending_action()
             if pass_journal_id:
                 return await fn(journal_id)
@@ -269,8 +259,6 @@ async def _logged(
                 return await fn()
 
             def bind(action_tool: str, request_id: str) -> None:
-                # A batch may contain a unit action. Its confirmation cannot
-                # stand in for the entire batch's result.
                 if action_tool == tool_name:
                     journal.bind_action_request(journal_id, request_id)
 
@@ -340,20 +328,9 @@ async def _logged(
         return result
 
 
-# ---------------------------------------------------------------------------
-# Query tools (read-only)
-# ---------------------------------------------------------------------------
-
-
 @result_tool(mcp, annotations=tool_annotations("get_runtime_status"))
 async def get_runtime_status(ctx: Context) -> str:
-    """Read this MCP process/session and pending-owner facts without game I/O.
-
-    Reads live owners and separately reports detached pre-submit records.
-    """
     app = ctx.request_context.lifespan_context
-    # Keep this snapshot outside _logged's dispatch: status inspection must
-    # never grow into a confirmation path when domain gates change.
     async with app.lock:
         game = app.game
         pending = pending_facts(game)
@@ -404,7 +381,6 @@ async def get_runtime_status(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("ack_runtime_result"))
 async def ack_runtime_result(ctx: Context, receipt_id: Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]) -> str:
-    """Internal CLI delivery acknowledgement for one exact settled journal result. Performs no game I/O."""
     app = ctx.request_context.lifespan_context
     async with app.lock:
         if app.journal is not None:
@@ -423,7 +399,6 @@ _REPLACEMENT_TOOLS = {"load_save", "load_game_save", "reload_game_save", "kill_g
 
 @result_tool(mcp, annotations=tool_annotations("probe_runtime_action"))
 async def probe_runtime_action(ctx: Context, journal_id: Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]) -> str:
-    """Read a detached native effect by original journal ID. Never dispatch any gameplay action."""
     app = ctx.request_context.lifespan_context
     async with app.lock:
         journal = app.journal
@@ -452,13 +427,6 @@ async def probe_runtime_action(ctx: Context, journal_id: Annotated[int, Field(st
 
 @result_tool(mcp, annotations=tool_annotations("get_game_snapshot"))
 async def get_game_snapshot(ctx: Context) -> str:
-    """Read structured current-player identity, overview, units and cities.
-
-    Refuses all pending operations before game I/O. Checks identity/player/turn
-    across the reads and entity counts/scopes. Not an atomic engine snapshot;
-    off-map units and hidden foreign entities are outside its listed scope.
-    Does not submit actions, dismiss UI, load saves or confirm pending requests.
-    """
     async def read():
         try:
             return query_result(await read_snapshot(_get_game(ctx)))
@@ -475,17 +443,6 @@ async def get_decision_context(
     city_ids: list[EntityId] | None = None,
     view: Literal["brief", "compact", "structured"] = "brief",
 ) -> str:
-    """Read decision facts in one bounded InGame request; never select actions.
-
-    Core: overview, owned units/cities, visible threats, public victory progress,
-    notifications, native notification blockers and outcome. Optional research,
-    diplomacy, trade and production for explicitly queried city IDs. Brief keeps
-    existing domain reports; compact shares table headings for units, cities and
-    victory without dropping their facts; structured exposes parsed data. All check scope
-    and preserve section failures. Not atomic, no cache, no pending confirmation.
-    Missing optional sections are unqueried, not empty. End-turn still checks its
-    own readiness, diplomacy and congress; no blockers here does not permit it.
-    """
     async def read():
         try:
             result = await _get_game(ctx).get_decision_context(include or (), city_ids or (), view)
@@ -501,17 +458,6 @@ async def get_city_yields(ctx: Context,
     city_id: EntityId | None = None,
     view: Literal["brief", "structured", "evidence"] = "brief",
 ) -> str:
-    """Read native built-district yields and current Rationalism conditions.
-
-    Omit city_id for all owned cities. Includes unfinished/pillaged districts,
-    policy unlock/slot facts and separate current rule branches. Threshold
-    comparisons are observations, not native modifier confirmation or a net
-    science forecast. Structured retains current GameInfo rules and native
-    observations. Equipped policies also read GameCore requirement instances,
-    exact owned-city component bindings and a final InGame scope witness.
-    District/plot adjacency stay separate. Evidence adds science tooltips.
-    Refuses pending before game I/O; does not select policies or alter cities.
-    """
     async def read():
         try:
             result = await _get_game(ctx).get_city_yields(city_id, view)
@@ -526,13 +472,6 @@ async def get_city_growth(ctx: Context,
     city_id: EntityId | None = None,
     view: Literal["brief", "structured", "evidence"] = "brief",
 ) -> str:
-    """Read native growth turns and modifiers for current owned cities.
-
-    Separate percent/fraction/multiplier units, food consumption derived from
-    yield minus surplus, and native overall growth from component observations.
-    Evidence adds native six-yield tooltips and advice. Refuses all pending;
-    never changes citizens, policies or priorities. Omit city_id for all cities.
-    """
     async def read():
         try:
             result=await _get_game(ctx).get_city_growth(city_id, view)
@@ -547,12 +486,6 @@ async def get_city_workforce(ctx: Context,
     city_id: EntityId,
     view: Literal["brief", "structured", "evidence"] = "brief",
 ) -> str:
-    """Read one owned city's native citizen targets, workers, locks and yields.
-
-    Pairs native MANAGE arrays; reports unknown/incomplete observations instead
-    of assuming all radius-three plots are workable. Refuses pending before I/O.
-    Never assigns citizens or changes city focus. Use current city list IDs.
-    """
     async def read():
         try:
             result=await _get_game(ctx).get_city_workforce(city_id,view)
@@ -570,20 +503,6 @@ async def search_knowledge(
     limit: Annotated[int, Field(ge=1, le=20, strict=True)] = 5,
     view: knowledge.KnowledgeSearchView = 'evidence',
 ) -> str:
-    """Search static Civ6 rules by a Chinese/English name or internal ID fragment.
-
-    Matches names/IDs case-insensitively, not semantic text. Optionally filter
-    a topic, including civilizations for civilization/leader/trait identities;
-    returns bounded summaries and total/truncated metadata. Brief factors known
-    environment catalogs into a hashed reference with exact evidence expansion;
-    evidence (the API default) retains the complete profile.
-    At setup, use the overview's civilization/leader IDs to understand your
-    abilities before choosing a route; query newly met opponents by visible IDs.
-    Use get_knowledge(level='rule') for prerequisites, unlocks and mechanics;
-    evidence for source conflicts. Snapshot rules do not establish current-game
-    eligibility or DLC ownership. Installed-definition catalog entries remain
-    conditional and unapplied. Available offline and during pending operations.
-    """
     return await _logged(ctx, "search_knowledge", {"query": query, "topic": topic, "limit": limit, "view": view},
                          lambda: knowledge.search(query, topic, limit, view))
 
@@ -591,13 +510,6 @@ async def search_knowledge(
 @result_tool(mcp, annotations=tool_annotations("search_research"))
 async def search_research(ctx: Context, kind: str, query: str = "", filters: Optional[list[str]] = None,
                           match: str = "any", limit: int = 20, offset: int = 0) -> str:
-    """Search cached technology/civic names, unlocks and positive effect associations.
-
-    kind: technology or civic. Filters: food, science, production, culture,
-    gold, faith, housing, unit, improvement, wonder (Chinese names accepted).
-    match any/all; offset/limit paginate. Returns evidence for matched categories.
-    Static associations do not verify current unlock eligibility or conditions.
-    """
     params = dict(kind=kind, query=query, filters=filters, match=match, limit=limit, offset=offset)
     return await _logged(ctx, "search_research", params, lambda: knowledge.research(**params))
 
@@ -608,21 +520,6 @@ async def get_knowledge(
     entry_id: Annotated[str, Field(min_length=1)],
     level: knowledge.KnowledgeLevel = 'summary',
 ) -> str:
-    """Read a static knowledge entry ID from search_knowledge as UTF-8 JSON.
-
-    summary gives identity/overview; brief losslessly factors repeated records
-    and source links, with common fields applying to every grouped row and a
-    fingerprinted profile reference (full metadata at evidence). No conditions
-    or records are discarded; rule expands the same facts. rule gives prerequisites, conditions and
-    relations; evidence gives source references and facts. Read only the depth
-    needed. Profile/snapshot identify static data; current session, active mods
-    and action applicability remain unverified. Civilization entries distinguish
-    direct/inherited abilities and cached rules from unapplied installed records.
-    Stable definitions inform choices; current benefits, opponent intent and
-    victory-route judgments still require fresh facts and remain revisable.
-    Check game tools for current
-    candidates, costs and progress. No game connection is required.
-    """
     return await _logged(ctx, "get_knowledge", {"entry_id": entry_id, "level": level},
                          lambda: knowledge.get(entry_id, level))
 
@@ -632,15 +529,6 @@ async def get_public_report(ctx: Context, section: str, target_player: Annotated
                             limit: int = 50, offset: int = 0, since_turn: int = 0,
                             search_kind: str = "resource", query: str = "", include_rules: bool = False,
                             view: Literal['brief','structured'] = 'structured') -> str:
-    """Read JSON public UI reports without opening views or making choices.
-
-    Sections: empire, governments, climate, climate-history, history, great-people-history,
-    gossip, world-resources, encountered, map-search. Map kinds: resource,
-    luxury, strategic, antiquity, village. Foreign identities require contact;
-    map results obey revealed terrain and native resource visibility.
-    include_rules attaches cached abilities for encountered civilizations only.
-    Missing fields are unknown/null; carbon footprint is not ppm concentration.
-    """
     params = dict(section=section, target_player=target_player, limit=limit, offset=offset,
                   since_turn=since_turn, search_kind=search_kind, query=query)
     async def run():
@@ -668,7 +556,6 @@ async def get_public_report(ctx: Context, section: str, target_player: Annotated
 
 @result_tool(mcp, annotations=tool_annotations("get_game_overview"))
 async def get_game_overview(ctx: Context) -> str:
-    """Get current turn, civilization, yields, research, cities, units and game outcome."""
     gs = _get_game(ctx)
 
     async def _run():
@@ -685,15 +572,6 @@ async def get_game_overview(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_combat_preview"))
 async def get_combat_preview(ctx: Context, unit_id: EntityId, target_x: int, target_y: int) -> str:
-    """Read a native current-turn unit combat estimate without attacking.
-
-    Supports the existing melee, ranged and bombard simulation mappings only.
-    Binds current visible hostile target, actor/component identity and world/turn.
-    Current-turn preflight combines native facts with Runtime constraints; its
-    refusal can precede CanStartOperation. Estimates do not guarantee actual
-    damage or next-turn state. Any pending operation blocks this reader without
-    game I/O, confirmation, dismissal or cleanup. Use unit combat-preview ID X Y.
-    """
     gs = _get_game(ctx)
     return await _logged(ctx, "get_combat_preview",
                          {"unit_id": unit_id, "target_x": target_x, "target_y": target_y},
@@ -702,11 +580,6 @@ async def get_combat_preview(ctx: Context, unit_id: EntityId, target_x: int, tar
 
 @result_tool(mcp, annotations=tool_annotations("get_units"))
 async def get_units(ctx: Context) -> str:
-    """List all your units with position, type, movement, and health.
-
-    Each unit shows its id and idx (needed for action commands).
-    Consumed units (e.g. settlers that founded cities) are excluded.
-    """
     gs = _get_game(ctx)
     confirmations: list[str] = []
 
@@ -729,13 +602,6 @@ async def get_units(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_unit_formations"))
 async def get_unit_formations(ctx: Context, unit_id: EntityId) -> str:
-    """Read one owned unit's escort/military formation and native eligible targets.
-
-    Returns JSON link/unlink/corps/army eligibility and exact native target IDs.
-    No selection, movement, formation changes or pending confirmation occurs.
-    Unknown APIs return null rather than ineligible/empty. Query fresh targets
-    before using set_unit_formation; the engine decides military prerequisites.
-    """
     async def run():
         return json.dumps(await _get_game(ctx).get_unit_formations(unit_id), ensure_ascii=False)
     return await _logged(ctx, "get_unit_formations", {"unit_id": unit_id}, run)
@@ -744,15 +610,6 @@ async def get_unit_formations(ctx: Context, unit_id: EntityId) -> str:
 @result_tool(mcp, annotations=tool_annotations("set_unit_formation"))
 async def set_unit_formation(ctx: Context, unit_id: EntityId, action: str,
                              target_unit_id: EntityId | None = None) -> str:
-    """Explicitly link/unlink escorts or form a corps/army through native commands.
-
-    action: link, unlink, corps, army. link/corps/army require a distinct owned
-    target_unit_id from get_unit_formations. unlink accepts no target. Escort
-    linking preserves units; military merging consumes one unit. Native rules
-    decide availability, type, formation level, distance and civic requirements.
-    Submits once; confirms exact native events plus resulting unit state. Lost
-    responses remain pending; repeat the same complete intent to confirm only.
-    """
     params = {"unit_id": unit_id, "action": action, "target_unit_id": target_unit_id}
     return await _logged(ctx, "set_unit_formation", params,
                          lambda: _get_game(ctx).change_unit_formation(**params))
@@ -760,17 +617,6 @@ async def set_unit_formation(ctx: Context, unit_id: EntityId, action: str,
 
 @result_tool(mcp, annotations=tool_annotations("get_spies"))
 async def get_spies(ctx: Context) -> str:
-    """List all your spy units with position, rank, city, and available missions.
-
-    Shows each spy's composite id (needed for spy_action), current location,
-    rank (Recruit/Agent/Special Agent/Senior Agent), XP, and which operations
-    are available at their current position.
-    Native off-map travellers show destination and return turn, with no
-    actionable unit ID until the engine creates their on-map unit again.
-
-    Note: offensive missions only become available once the spy has physically
-    arrived in the target city. Use spy_action with action='travel' first.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -788,32 +634,6 @@ async def spy_action(
     target_x: int,
     target_y: int,
 ) -> str:
-    """Send a spy to a city, launch a mission, or choose an explicit escape route.
-
-    Args:
-        unit_id: The spy's composite ID (from get_spies output)
-        action: 'travel' to move spy to a city, or a mission type to launch a mission.
-            For a caught spy, use 'escape:DISTRICT_AERODROME',
-            'escape:DISTRICT_HARBOR', 'escape:DISTRICT_COMMERCIAL_HUB', or
-            'escape:DISTRICT_CITY_CENTER'. No route is chosen automatically.
-            Mission types: COUNTERSPY, GAIN_SOURCES, SIPHON_FUNDS, STEAL_TECH_BOOST,
-            SABOTAGE_PRODUCTION, DISRUPT_ROCKETRY, GREAT_WORK_HEIST, RECRUIT_PARTISANS,
-            NEUTRALIZE_GOVERNOR, FABRICATE_SCANDAL
-        target_x: X coordinate of the city center for travel, or native mission target tile; ignored for escape
-        target_y: Y coordinate of that target; ignored for escape
-
-    Travel notes:
-        - Native eligibility determines valid destinations; target the city center.
-        - SPY_ASSIGNMENT_STARTED confirms the bound assignment, not arrival.
-        - Travel may take multiple turns. Use end_turn and get_spies to observe it.
-        - An idle spy already at the destination needs no new travel command.
-
-    Mission notes:
-        - The spy must be in the target city. Supply the exact native target tile.
-        - Some missions require a district; a refused city-center request lists native candidates.
-        - Confirmation reports the assignment and native end turn, not success or rewards.
-        - After startup is confirmed, end_turn remains available while the mission runs.
-    """
     gs = _get_game(ctx)
     params = {
         "unit_id": unit_id,
@@ -837,11 +657,6 @@ async def spy_action(
 
 @result_tool(mcp, annotations=tool_annotations("get_cities"))
 async def get_cities(ctx: Context) -> str:
-    """List all your cities with yields, population, production, growth, and loyalty.
-
-    Each city shows its id (needed for production commands).
-    Cities losing loyalty show warnings with flip timers.
-    """
     gs = _get_game(ctx)
     confirmations: list[str] = []
 
@@ -866,15 +681,6 @@ async def get_city_production(ctx: Context, city_id: EntityId,
                               item_type: Literal['UNIT', 'BUILDING'] | None = None,
                               item_name: str | None = None,
                               view: Literal['brief','structured'] = 'brief') -> str:
-    """List production options and native GOLD/FAITH prices, eligibility and refusal reasons.
-
-    Args:
-        city_id: City ID (from get_cities output)
-
-    Pair item_type and item_name to inspect even a currently unavailable item.
-    A price alone is not purchase eligibility; unknown facts stay unknown.
-    Call this when a city finishes building or to decide what to produce next.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -897,13 +703,6 @@ async def get_city_production(ctx: Context, city_id: EntityId,
 async def get_map_area(
     ctx: Context, center_x: int, center_y: int, radius: int = 2
 ) -> str:
-    """Get terrain info for tiles around a point.
-
-    Args:
-        center_x: X coordinate of center tile
-        center_y: Y coordinate of center tile
-        radius: How many tiles out from center (default 2, max 4)
-    """
     radius = max(1, min(radius, 4))
     gs = _get_game(ctx)
 
@@ -922,13 +721,6 @@ async def get_map_area(
 
 @result_tool(mcp, annotations=tool_annotations("get_settle_advisor"))
 async def get_settle_advisor(ctx: Context, unit_id: EntityId) -> str:
-    """List observed settlement terrain candidates near a settler unit.
-
-    Args:
-        unit_id: The settler's composite ID (from get_units output)
-
-    Returns all candidates without ranking; native founding eligibility is unverified.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -942,15 +734,6 @@ async def get_settle_advisor(ctx: Context, unit_id: EntityId) -> str:
 async def get_pathing_estimate(
     ctx: Context, unit_id: EntityId, target_x: int, target_y: int
 ) -> str:
-    """Estimate how many turns a unit needs to reach a destination.
-
-    Args:
-        unit_id: The unit's composite ID (from get_units output)
-        target_x: Destination X coordinate
-        target_y: Destination Y coordinate
-
-    Returns estimated turns, path length, and reachable tiles this turn.
-    """
     gs = _get_game(ctx)
     unit_index = unit_id % 65536
 
@@ -974,16 +757,6 @@ async def get_global_settle_advisor(ctx: Context,
     center_y: Annotated[int, Field(strict=True)] | None = None,
     radius: Annotated[int, Field(ge=0, le=20, strict=True)] | None = None,
 ) -> str:
-    """Read unranked settlement terrain candidates across the revealed map.
-
-    Unlike get_settle_advisor (which searches near a specific settler),
-    This scans revealed terrain possibilities; current ownership may be unknown.
-    Optional center_x/center_y/radius must
-    be supplied together. Pages retain native map order; no scoring or ranking.
-    Reports total/shown/omitted and next_offset; use subsequent pages to recover
-    all candidates in the same scope. A new query observes current state again.
-    Use this when deciding WHERE to send a settler, not just where to settle.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -1005,13 +778,6 @@ async def get_global_settle_advisor(ctx: Context,
 
 @result_tool(mcp, annotations=tool_annotations("get_builder_tasks"))
 async def get_builder_tasks(ctx: Context) -> str:
-    """Read improvement hints and native builder readiness.
-
-    Returns all observed improvement hints and native builder readiness.
-    Repair/resource/terrain are observations, without fixed priorities. Remote
-    operation checks are unsafe in this installation and are never issued.
-    Geometric nearest builders do not prove reachability or eligibility.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -1023,12 +789,6 @@ async def get_builder_tasks(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_empire_resources"))
 async def get_empire_resources(ctx: Context) -> str:
-    """Get a summary of all resources in and near your empire.
-
-    Shows owned resources and nearby sightings with separately observed
-    ownership, facility/pillage and work-unit type hints. Fogged foreign
-    dynamic facts stay unknown; no purchase/development guarantee.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -1040,12 +800,6 @@ async def get_empire_resources(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_strategic_map"))
 async def get_strategic_map(ctx: Context) -> str:
-    """Get fog-of-war boundaries and unclaimed resources across the map.
-
-    Shows how far explored territory extends from each city (in 6 directions),
-    highlighting directions that need exploration. Also lists unclaimed luxury
-    and strategic resources on revealed but unowned land.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1057,13 +811,6 @@ async def get_strategic_map(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_diplomacy"))
 async def get_diplomacy(ctx: Context) -> str:
-    """Get diplomatic status with all known civilizations.
-
-    Shows diplomatic state (Friendly/Neutral/Unfriendly), relationship modifiers
-    with scores and reasons, grievances, delegations/embassies, and available
-    diplomatic actions you can take. Also shows visible enemy city details
-    (name, population, loyalty, walls).
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1075,11 +822,6 @@ async def get_diplomacy(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_tech_civics"))
 async def get_tech_civics(ctx: Context) -> str:
-    """Get technology and civic research status.
-
-    Shows current research, current civic, turns remaining,
-    and lists of available technologies and civics to choose from.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1091,12 +833,6 @@ async def get_tech_civics(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_pending_trades"))
 async def get_pending_trades(ctx: Context) -> str:
-    """Read a verified current incoming deal or demand.
-
-    Returns NONE, DIALOGUE, INCOMING, or UNKNOWN. Cached working items alone
-    are not a current proposal. Read again on UNKNOWN; use respond_to_trade
-    only for a verified INCOMING proposal and an explicit accept/reject choice.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1108,12 +844,6 @@ async def get_pending_trades(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_policies"))
 async def get_policies(ctx: Context, policy_type: Annotated[str, Field(pattern=r"^POLICY_[A-Z0-9_]+$")] | None = None) -> str:
-    """Read policy slots, native change restrictions and current candidates.
-
-    Shows current government type, each policy slot with its type and current
-    policy (if any), and all unlocked policies grouped by compatible slot type.
-    Wildcard slots accept any policy type.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx, "get_policies", {}, lambda: _narrate(gs.get_policies if policy_type is None else lambda: gs.get_policies(policy_type), nr.narrate_policies)
@@ -1122,13 +852,6 @@ async def get_policies(ctx: Context, policy_type: Annotated[str, Field(pattern=r
 
 @result_tool(mcp, annotations=tool_annotations("get_notifications"))
 async def get_notifications(ctx: Context) -> str:
-    """Get all active game notifications.
-
-    Shows action-required items (need your decision) and informational
-    notifications. Action-required items include which MCP tool to use
-    to resolve them. Call this to check what needs attention without
-    ending the turn.
-    """
     gs = _get_game(ctx)
 
     async def read():
@@ -1149,12 +872,6 @@ async def get_notifications(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_pending_diplomacy"))
 async def get_pending_diplomacy(ctx: Context) -> str:
-    """Check for pending diplomacy encounters (e.g. first meeting with a civ).
-
-    Diplomacy encounters block turn progression. Call this if end_turn
-    reports the turn didn't advance. Returns any open sessions with their
-    dialogue text, visible buttons, and response guidance.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1164,18 +881,8 @@ async def get_pending_diplomacy(ctx: Context) -> str:
     )
 
 
-# ---------------------------------------------------------------------------
-# Action tools (mutating)
-# ---------------------------------------------------------------------------
-
-
 @result_tool(mcp, annotations=tool_annotations("get_governors"))
 async def get_governors(ctx: Context, include_ineligible: bool = False) -> str:
-    """Read native governor appointment/promotion eligibility and assignments.
-
-    Shows governor points, currently appointed governors with assignments,
-    and governors available to appoint. Use appoint_governor to appoint one.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1187,13 +894,6 @@ async def get_governors(ctx: Context, include_ineligible: bool = False) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("appoint_governor"))
 async def appoint_governor(ctx: Context, governor_type: str) -> str:
-    """Appoint a new governor.
-
-    Args:
-        governor_type: e.g. GOVERNOR_THE_EDUCATOR (Pingala), GOVERNOR_THE_DEFENDER (Victor)
-
-    Requires available governor points. Use get_governors to see options.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1208,17 +908,6 @@ async def assign_governor(
     ctx: Context, governor_type: str, city_id: EntityId,
     target_owner: Annotated[int, Field(ge=0, le=63, strict=True)] | None = None,
 ) -> str:
-    """Assign an appointed governor to a city.
-
-    Args:
-        governor_type: The governor type (from get_governors output)
-        city_id: Full city ID belonging to target_owner. get_cities lists your cities;
-            inspect foreign city GetID/GetOwner/coordinates with read-only run_lua.
-        target_owner: Destination player ID (get_city_states lists city-state player IDs).
-            Omit to use your local player. Native rules decide assignment eligibility.
-
-    Governor must already be appointed. Takes several turns to establish.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1232,14 +921,6 @@ async def assign_governor(
 async def promote_governor(
     ctx: Context, governor_type: str, promotion_type: str
 ) -> str:
-    """Promote a governor with a new ability.
-
-    Args:
-        governor_type: The governor type (from get_governors output)
-        promotion_type: The promotion type (from get_governors output, shown under each governor)
-
-    Requires available governor points. Use get_governors to see available promotions.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1251,15 +932,6 @@ async def promote_governor(
 
 @result_tool(mcp, annotations=tool_annotations("get_unit_promotions"))
 async def get_unit_promotions(ctx: Context, unit_id: EntityId) -> str:
-    """Read native UI promotion candidates and current execution eligibility.
-
-    Args:
-        unit_id: The unit's composite ID (from get_units output)
-
-    Native UI/current candidate sets are separate; unknown is not an empty set.
-    XP and movement are references, not inferred refusal reasons or filters.
-    No command is submitted and pending operations remain unresolved.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -1271,17 +943,6 @@ async def get_unit_promotions(ctx: Context, unit_id: EntityId) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("promote_unit"))
 async def promote_unit(ctx: Context, unit_id: EntityId, promotion_type: str) -> str:
-    """Apply a promotion to a unit.
-
-    Args:
-        unit_id: The unit's composite ID (from get_units output)
-        promotion_type: e.g. PROMOTION_BATTLECRY, PROMOTION_TORTOISE
-
-    Use get_unit_promotions first; choose a current native candidate only when
-    its current eligibility is true. Eligibility can change before submission.
-    Unknown outcomes retain the original promotion; repeating only confirms.
-    Use dismiss_popup for a stale promotion notification after confirmation.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1293,14 +954,6 @@ async def promote_unit(ctx: Context, unit_id: EntityId, promotion_type: str) -> 
 
 @result_tool(mcp, annotations=tool_annotations("get_city_states"))
 async def get_city_states(ctx: Context) -> str:
-    """List known city-states with envoy counts and types.
-
-    Shows envoy tokens available, each city-state's type (Scientific,
-    Industrial, etc.), how many envoys you've sent, and who is suzerain.
-    Includes the full capital city ID when its tile is revealed; pair it with
-    the player ID as target_owner for assign_governor. Unknown is not zero.
-    Use send_envoy to send an envoy.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1312,15 +965,6 @@ async def get_city_states(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("send_envoy"))
 async def send_envoy(ctx: Context, player_id: EntityId) -> str:
-    """Send an envoy to a city-state.
-
-    Args:
-        player_id: The city-state's player ID (from get_city_states)
-
-    Requires available envoy tokens. Use get_city_states to see options.
-    If OUTCOME_UNKNOWN, repeat with the same player_id to confirm the original
-    request only. A new envoy requires a separate call after confirmation.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx, "send_envoy", {"player_id": player_id}, lambda: gs.send_envoy(player_id)
@@ -1329,11 +973,6 @@ async def send_envoy(ctx: Context, player_id: EntityId) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_pantheon_beliefs"))
 async def get_pantheon_beliefs(ctx: Context) -> str:
-    """Get pantheon status and available beliefs for selection.
-
-    Shows current pantheon (if any), faith balance, and all available
-    pantheon beliefs with their bonuses. Use choose_pantheon to found one.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -1345,15 +984,6 @@ async def get_pantheon_beliefs(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("choose_pantheon"))
 async def choose_pantheon(ctx: Context, belief_type: str) -> str:
-    """Found a pantheon with the specified belief.
-
-    Args:
-        belief_type: e.g. BELIEF_GOD_OF_THE_FORGE, BELIEF_DIVINE_SPARK
-
-    Use get_pantheon_beliefs first to see options. Requires enough faith
-    and native eligibility. An existing matching pantheon is unchanged.
-    If the outcome is unknown, repeat the original belief to confirm without resubmitting.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1365,12 +995,6 @@ async def choose_pantheon(ctx: Context, belief_type: str) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_religion_beliefs"))
 async def get_religion_beliefs(ctx: Context) -> str:
-    """Get religion founding status, available religions, and available beliefs.
-
-    Shows whether you've founded a religion, available religion types to choose,
-    and beliefs grouped by class (Follower, Founder, Enhancer, Worship).
-    Use found_religion to found a religion after your Great Prophet activates.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -1384,19 +1008,6 @@ async def get_religion_beliefs(ctx: Context) -> str:
 async def found_religion(
     ctx: Context, religion_type: str, follower_belief: str, founder_belief: str
 ) -> str:
-    """Found a religion with a chosen name, follower belief, and founder belief.
-
-    Args:
-        religion_type: e.g. RELIGION_HINDUISM, RELIGION_BUDDHISM, RELIGION_ISLAM
-        follower_belief: e.g. BELIEF_WORK_ETHIC, BELIEF_CHORAL_MUSIC
-        founder_belief: e.g. BELIEF_STEWARDSHIP, BELIEF_CHURCH_PROPERTY
-
-    Requires your Great Prophet to have already activated on a Holy Site
-    (via UNITOPERATION_FOUND_RELIGION). Use get_religion_beliefs
-    first to see available options. Creation and both beliefs are confirmed separately.
-    Unknown results retain completed stages; repeat the same religion and both beliefs
-    to confirm or continue only a stage that has never been submitted.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1412,14 +1023,6 @@ async def found_religion(
 
 @result_tool(mcp, annotations=tool_annotations("upgrade_unit"))
 async def upgrade_unit(ctx: Context, unit_id: EntityId) -> str:
-    """Upgrade a unit to its next type (e.g. Slinger -> Archer).
-
-    Args:
-        unit_id: The unit's composite ID (from get_units output)
-
-    Requires the right technology, enough gold, and the unit must have
-    moves remaining. The unit's movement is consumed by upgrading.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx, "upgrade_unit", {"unit_id": unit_id}, lambda: gs.upgrade_unit(unit_id)
@@ -1428,12 +1031,6 @@ async def upgrade_unit(ctx: Context, unit_id: EntityId) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_dedications"))
 async def get_dedications(ctx: Context) -> str:
-    """Get current era age, available dedications, and active ones.
-
-    Shows era score thresholds, whether you're in a Golden/Dark/Normal age,
-    and lists available dedication choices with their bonuses.
-    Use choose_dedication to select one when required.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -1445,13 +1042,6 @@ async def get_dedications(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("choose_dedication"))
 async def choose_dedication(ctx: Context, dedication_index: EntityId) -> str:
-    """Choose a dedication/commemoration for the current era.
-
-    Args:
-        dedication_index: The index of the dedication (from get_dedications output)
-
-    Use get_dedications first to see available options and their bonuses.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1463,15 +1053,6 @@ async def choose_dedication(ctx: Context, dedication_index: EntityId) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_trade_options"))
 async def get_trade_options(ctx: Context, other_player_id: EntityId) -> str:
-    """See what both sides can trade — like opening the trade screen.
-
-    Args:
-        other_player_id: The player ID (from get_diplomacy output)
-
-    Shows gold, resources, favor, open borders status, and alliance eligibility
-    for both you and the other civilization. Use before propose_trade to see
-    what's available.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -1485,21 +1066,6 @@ async def get_trade_options(ctx: Context, other_player_id: EntityId) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("respond_to_trade"))
 async def respond_to_trade(ctx: Context, other_player_id: EntityId, accept: bool, expected_fingerprint: str | None = None) -> str:
-    """Accept/reject a verified incoming offer or the owned current outgoing counter.
-
-    Rechecks the visible view, unique session, participants, and incoming data.
-    Final incoming responses retain their original terms and session until native
-    completion is witnessed. OUTCOME_UNKNOWN means repeat the same response only
-    to confirm. Unknown context or a different target submits nothing.
-
-    Args:
-        other_player_id: The player ID of the civilization (from get_pending_trades)
-        accept: True to accept the deal, False to reject it
-        expected_fingerprint: Reviewed fingerprint from trade pending, required for acceptance
-
-    Read get_pending_trades first. Edited/rejected/unknown native terms cannot be
-    finally accepted. Use negotiate_incoming_trade to test a current incoming offer.
-    """
     gs = _get_game(ctx)
     params = {"other_player_id": other_player_id, "accept": accept, "expected_fingerprint": expected_fingerprint}
     issues = validate_arguments("respond_to_trade", params)
@@ -1521,17 +1087,6 @@ async def negotiate_incoming_trade(
     their_gpt: int | None = None,
     mode: str = "inspect",
 ) -> str:
-    """Evaluate a current incoming offer without final acceptance or opening a session.
-
-    Read get_pending_trades for its fingerprint first. Explicit positive amounts
-    edit existing gold/GPT entries only; omitted entries, durations and all other
-    assets are preserved. Missing, ambiguous or locked entries submit nothing.
-    inspect reports native willingness/rejection; equalize asks for a native
-    counteroffer, which may change other terms. Neither mode concludes a deal.
-    Normal end-turn pending is allowed only for its verified incoming session.
-    Unknown outcomes remain pending; repeating only confirms the original attempt.
-    Read again before another offer. Final accept/reject uses respond_to_trade.
-    """
     gs = _get_game(ctx)
     params = {"other_player_id": other_player_id, "expected_fingerprint": expected_fingerprint,
               "our_gold": our_gold, "their_gold": their_gold, "our_gpt": our_gpt,
@@ -1562,30 +1117,6 @@ async def propose_trade(
     mode: str = "send",
     joint_war_type: int | None = None,
 ) -> str:
-    """Propose or test a trade deal with an AI civilization.
-
-    Human seats are unsupported in both modes; no session or deal is submitted.
-
-    Args:
-        other_player_id: The player ID (from get_diplomacy output)
-        offer_gold: Lump sum gold to give them
-        offer_gold_per_turn: Gold per turn to give them (30-turn duration)
-        offer_resources: Comma-separated resource types to offer, e.g. "RESOURCE_SILK,RESOURCE_TEA"
-        offer_favor: Diplomatic favor to offer
-        offer_open_borders: True to offer our open borders
-        request_gold: Lump sum gold to request from them
-        request_gold_per_turn: Gold per turn to request (30-turn duration)
-        request_resources: Comma-separated resource types to request
-        request_favor: Diplomatic favor to request from them
-        request_open_borders: True to request their open borders
-        joint_war_target: Third-party target for native joint war or joining an existing war
-        joint_war_type: Explicit native WarType hash if multiple eligible options exist; omitted requires a unique option
-        mode: "send" to commit the deal, "test" to preview AI's counter-offer without committing
-
-    Examples: Gift 100 gold: offer_gold=100. Trade silk for 3 gpt: offer_resources="RESOURCE_SILK", request_gold_per_turn=3.
-    Mutual open borders: offer_open_borders=True, request_open_borders=True.
-    Test a deal first: mode="test" to see what the AI thinks is fair, then mode="send" to commit.
-    """
     if joint_war_type is not None and joint_war_target <= 0:
         return "Error: joint_war_type requires an explicit joint_war_target"
     gs = _get_game(ctx)
@@ -1621,8 +1152,6 @@ async def propose_trade(
     if request_open_borders:
         request_items.append({"type": "AGREEMENT", "subtype": "OPEN_BORDERS"})
     if joint_war_target > 0:
-        # Keep the chosen target. Native options distinguish a request to join
-        # an existing war from a mutual declaration; neither is guessed here.
         war_item = {"type": "WAR_AGREEMENT", "target": joint_war_target}
         if joint_war_type is not None:
             war_item["war_type"] = joint_war_type
@@ -1657,16 +1186,6 @@ async def propose_trade(
 
 @result_tool(mcp, annotations=tool_annotations("propose_peace"))
 async def propose_peace(ctx: Context, other_player_id: EntityId) -> str:
-    """Propose white peace to a civilization you're at war with.
-
-    Args:
-        other_player_id: The player ID (from get_diplomacy output)
-
-    Requires being at war and past the 10-turn war cooldown.
-    Submits once and confirms bilateral peace in the original game and turn.
-    Already peaceful is a no-op. OUTCOME_UNKNOWN retains the original request;
-    repeat this tool only to confirm, without submitting another proposal.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1678,19 +1197,6 @@ async def propose_peace(ctx: Context, other_player_id: EntityId) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("set_policies"))
 async def set_policies(ctx: Context, assignments: str) -> str:
-    """Set policy cards in government slots.
-
-    Args:
-        assignments: Comma-separated slot assignments, e.g.
-            "0=POLICY_AGOGE,1=POLICY_URBAN_PLANNING"
-            Slots not listed keep their current policy. A changed final plan
-            must fill every slot; incomplete plans are refused before payment
-            or submission. NONE remains valid for unchanged empty slots.
-            Use get_policies to see available policies and slot indices.
-
-    Wildcard slots can accept any policy type. Military slots accept
-    military policies, economic slots accept economic policies, etc.
-    """
     gs = _get_game(ctx)
 
     parsed: dict[int, str] = {}
@@ -1712,16 +1218,6 @@ async def set_policies(ctx: Context, assignments: str) -> str:
 async def respond_to_diplomacy(
     ctx: Context, other_player_id: EntityId, response: str
 ) -> str:
-    """Respond to a pending diplomacy encounter.
-
-    Args:
-        other_player_id: The player ID of the other civilization (from get_pending_diplomacy)
-        response: A currently verified native choice: e.g. "POSITIVE", "NEGATIVE", or "EXIT".
-
-    Read get_pending_diplomacy first. UNKNOWN choices authorize no response.
-    Identical text never closes a conversation. An unconfirmed response is only
-    observed on retry; new native statement choices require an explicit choice.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1733,12 +1229,6 @@ async def respond_to_diplomacy(
 
 @result_tool(mcp, annotations=tool_annotations("close_diplomacy_session"))
 async def close_diplomacy_session(ctx: Context, other_player_id: EntityId) -> str:
-    """明确放弃一个已核验参与者的现有原生外交会话。
-
-    先读取 get_pending_diplomacy。没有当前语句或界面时也可明确取消，
-    不代选对话、不接受交易。既有未知动作必须先确认或显式恢复。
-    重复调用只确认原始关闭事件与会话缺席，不再次提交关闭。
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx, "close_diplomacy_session", {"other_player_id": other_player_id},
@@ -1750,29 +1240,6 @@ async def close_diplomacy_session(ctx: Context, other_player_id: EntityId) -> st
 async def send_diplomatic_action(
     ctx: Context, other_player_id: EntityId, action: str
 ) -> str:
-    """Send a proactive diplomatic action to another civilization.
-
-    Args:
-        other_player_id: The player ID (from get_diplomacy output)
-        action: One of: DIPLOMATIC_DELEGATION, DECLARE_FRIENDSHIP, DENOUNCE,
-                RESIDENT_EMBASSY, OPEN_BORDERS,
-                DECLARE_SURPRISE_WAR, DECLARE_FORMAL_WAR, DECLARE_HOLY_WAR,
-                DECLARE_LIBERATION_WAR, DECLARE_RECONQUEST_WAR,
-                DECLARE_PROTECTORATE_WAR, DECLARE_COLONIAL_WAR,
-                DECLARE_TERRITORIAL_WAR
-
-    Each relationship request submits once and retains its original game, turn,
-    target and stages. OUTCOME_UNKNOWN means repeat the same call to confirm only.
-    Friendship requires bilateral DECLARED_FRIEND; delegation/embassy require our
-    native presence at the target and the exact native gold cost. War and peace
-    require bilateral state. Use dismiss_popup for a remaining diplomacy view;
-    no delayed task will close a later session.
-
-    Delegations cost 25 gold and can be rejected if the civ dislikes you.
-    Embassies require Writing tech. Use get_diplomacy to see available actions.
-    Surprise war is always available if not allied/friends. Other war types
-    (casus belli) require specific civics and conditions.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1786,18 +1253,6 @@ async def send_diplomatic_action(
 async def form_alliance(
     ctx: Context, other_player_id: EntityId, alliance_type: str = "MILITARY"
 ) -> str:
-    """Form an alliance with another civilization.
-
-    Args:
-        other_player_id: The player ID (from get_diplomacy output)
-        alliance_type: One of: MILITARY, RESEARCH, CULTURAL, ECONOMIC, RELIGIOUS
-
-    Requires declared friendship and native eligibility for the selected type. Submits the
-    proposal sequence once, then confirms bilateral ALLIED and the exact native
-    alliance type. OUTCOME_UNKNOWN retains the request; repeat this tool with the
-    same target/type to confirm only. Existing exact alliances are a no-op.
-    Use get_trade_options to check alliance eligibility first.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -1815,24 +1270,6 @@ async def city_action(
     target_x: Optional[int] = None,
     target_y: Optional[int] = None,
 ) -> str:
-    """Issue a command to a city.
-
-    Args:
-        city_id: City ID (from get_cities output)
-        action: attack, keep, reject, raze, liberate_founder, or liberate_previous
-        target_x: Target X coordinate (required for attack)
-        target_y: Target Y coordinate (required for attack)
-
-    For attack: city must have walls and not have fired this turn.
-    Range is 2 tiles from city center.
-
-    For captured/disloyal city decisions, city_id must match the original pending city. Unknown results retain that city; repeating the same decision only confirms it:
-    - 'keep': Keep the city (works for both captured and loyalty-flipped cities)
-    - 'reject': Reject/free a disloyal city (loyalty flip only)
-    - 'raze': Raze a captured city (military conquest only)
-    - 'liberate_founder': Liberate to original founder
-    - 'liberate_previous': Liberate to previous owner
-    """
     issues = validate_arguments("city_action", {"action": action, "target_x": target_x, "target_y": target_y})
     if issues:
         return ResultText("Error: " + issues[0]["message"], kind="action", status="not_submitted", code="INVALID_TOOL_ARGUMENT")
@@ -1866,67 +1303,7 @@ async def unit_action(
     target_y: Optional[int] = None,
     improvement: Optional[str] = None,
 ) -> str:
-    """Issue a command to a unit.
-
-    Args:
-        unit_id: The unit's composite ID (from get_units output)
-        action: One of: move, rebase, cancel_move, pillage, excavate, attack, fortify, skip, found_city, improve, repair, remove_improvement, remove_feature, build_route, automate, heal, alert, sleep, delete, trade_route, activate, sacrifice_charges, teleport, spread_religion, launch_inquisition, condemn_heretic, remove_heresy, religious_attack
-        target_x: Target X coordinate (required for move/rebase/attack/religious_attack/trade_route/teleport)
-        target_y: Target Y coordinate (required for move/rebase/attack/religious_attack/trade_route/teleport)
-        improvement: Improvement type for builders (required for improve), e.g.
-            IMPROVEMENT_FARM, IMPROVEMENT_MINE, IMPROVEMENT_QUARRY,
-            IMPROVEMENT_PLANTATION, IMPROVEMENT_CAMP, IMPROVEMENT_PASTURE,
-            IMPROVEMENT_FISHING_BOATS, IMPROVEMENT_LUMBER_MILL
-
-    For move/attack: provide target_x and target_y.
-    For rebase: aircraft only; provide target base coordinates. Native operation
-    targets and eligibility decide range, access and capacity, including carriers.
-    Confirms the original aircraft's relocation and movement consumption; unknown never replays.
-    attack binds a visible hostile city before its garrison. Native city combat
-    confirms exact combat participants and wall/garrison damage or melee capture.
-    Use attack, not move, to assault an enemy city. Unknown results retain the
-    original request; repeat only confirms and never attacks again.
-    For cancel_move: explicitly cancel only a verified non-trade movement queue,
-    keeping the current position. Then independently choose fortify/heal/skip or
-    another strategic action; remaining movement is not a reason to spend it.
-    For pillage: explicitly pillage the current tile once; native eligibility
-    decides whether this is legal. Each call damages one improvement, building
-    or district layer. Unknown outcomes remain pending; repeat only confirms
-    that attempt. No target coordinates, automatic movement or follow-up.
-    For excavate: an eligible archaeologist excavates its current tile once.
-    Confirms native artifact selection readiness; choose the artifact player separately.
-    Unknown results retain the original request; repeat only confirms.
-    For trade_route: provide target_x and target_y of destination city.
-    For teleport: provide target_x and target_y of destination city. Traders only, must be idle (not on active route).
-    For improve: provide improvement name. Builder must be on the tile.
-    For repair: repairs a pillaged improvement on the builder's current tile. No improvement name needed.
-    For remove_improvement: demolishes an improvement on the builder's current tile; confirms the tile result and actual charge change.
-    For activate: ordinary Great People confirm the original activation and action charge consumption.
-    Great Prophets confirm founding readiness; choose religion and beliefs separately.
-    作家、艺术家、音乐家的普通行动次数为零不代表不能创作，以原生激活资格为准。
-    创作成功须同时确认原单位激活、新巨作创建及匹配作品进入本方原空槽位。
-    Other rewards are not measured. Unknown results retain the original request; repeat only confirms.
-    For sacrifice_charges: Royal Society contribution — submit once with the full native builder ID, then confirm consumed charges and project progress/completion. Builder must be on its own district with an active matching project. Unknown results retain the gate; repeat only confirms.
-    For spread_religion: optional paired target_x/target_y bind an expected visible current/adjacent city.
-    Explicit targets require a complete observable local area and a unique matching city; coordinates do not steer the SDK.
-    Without coordinates, retains the current-city/unique-native-target lookup.
-    Confirms pressure growth for that unit's religion in the exact city; majority conversion is not required.
-    For remove_heresy: an eligible inquisitor removes foreign pressure from its unique native owned-city target.
-    Confirms the original operation, charge consumption and actual accumulated pressure decrease.
-    For launch_inquisition: an eligible owned apostle launches its founded religion's inquisition.
-    Confirms the GameCore false-to-true launch flag and consumption of that exact apostle.
-    Ambiguous or unavailable city targets are refused. Unknown results retain the request; repeat only confirms.
-    For religious_attack: attacks the unique visible foreign religious target at target_x/target_y.
-    Native religious preview, immediate reachability and no war-state change are required.
-    Confirmation requires exact combat witnesses and actual HP loss or verified native removal.
-    For condemn_heretic: native eligibility is required for the unique visible foreign religious unit on the actor's tile.
-    Submits once and confirms the original command and target removal; rewards are not measured. Unknown results retain the request; repeat only confirms.
-    For build_route: builds the native eligible road/railroad on the current tile. Confirms the new route and its native charge/resource costs (ordinary roads use a charge; railroads use Iron and Coal).
-    For fortify/skip/found_city/automate/heal/alert/sleep/delete: no target needed.
-    heal = fortify until healed (auto-wake at full HP).
-    alert = sleep but auto-wake when enemy enters sight range.
-    delete = permanently disband the unit.
-    """
+    """Unit action (remove_heresy, religious_attack)."""
     gs = _get_game(ctx)
     params: dict[str, Any] = {"unit_id": unit_id, "action": action}
     if target_x is not None:
@@ -1937,8 +1314,6 @@ async def unit_action(
         params["improvement"] = improvement
 
     async def _run():
-        # Move/attack/founding reconcile their own pending requests. Other
-        # commands must not change that unit before its outcome is known.
         unit_index = unit_id % 65536
         if (
             getattr(gs, "pending_action_tool", None) != "unit_action"
@@ -1970,6 +1345,8 @@ async def unit_action(
             case "found_city":
                 return await gs.found_city(unit_id)
             case "improve":
+                if target_x is not None:
+                    return await gs.improve_tile(unit_id, improvement, target_x=target_x, target_y=target_y)
                 return await gs.improve_tile(unit_id, improvement)
             case "repair":
                 return await gs.repair_improvement(unit_id)
@@ -2020,29 +1397,18 @@ async def unit_action(
 
 @result_tool(mcp, annotations=tool_annotations("get_artifact_choices"))
 async def get_artifact_choices(ctx: Context) -> str:
-    """Read the next native artifact choice and exact archaeologist/artifact/player IDs; never chooses or confirms pending."""
     return await _logged(ctx, "get_artifact_choices", {}, lambda: _get_game(ctx).get_artifact_choices())
 
 
 @result_tool(mcp, annotations=tool_annotations("choose_artifact"))
 async def choose_artifact(ctx: Context, unit_id: EntityId, artifact_index: EntityId,
                           player_id: Annotated[int, Field(ge=0, le=63, strict=True)]) -> str:
-    """Choose one native artifact civilization explicitly. Bind the exact next extracting archaeologist and artifact index.
-
-    Single submit; confirmation requires the original creator event and a new matching artifact in an owned slot.
-    Unknown retains the original choice; repeat identical arguments only to confirm, never to replay.
-    """
     return await _logged(ctx, "choose_artifact", {"unit_id": unit_id, "artifact_index": artifact_index, "player_id": player_id},
                          lambda: _get_game(ctx).choose_artifact(unit_id, artifact_index, player_id))
 
 
 @result_tool(mcp, annotations=tool_annotations("skip_remaining_units"))
 async def skip_remaining_units(ctx: Context) -> str:
-    """Skip currently ready units through native InGame operations.
-
-    Preserve existing standing orders. Check a finite candidate list once;
-    confirm each request and stop on refusal or unknown outcome.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx, "skip_remaining_units", {}, lambda: gs.skip_remaining_units()
@@ -2058,17 +1424,6 @@ async def set_city_production(
     target_x: int | None = None,
     target_y: int | None = None,
 ) -> str:
-    """Set what a city should produce.
-
-    Args:
-        city_id: City ID (from get_cities output)
-        item_type: UNIT, BUILDING, DISTRICT, or PROJECT
-        item_name: e.g. UNIT_WARRIOR, BUILDING_MONUMENT, DISTRICT_CAMPUS, PROJECT_LAUNCH_EARTH_SATELLITE
-        target_x: X coordinate for district/wonder placement (required for districts — use get_district_advisor to find best tile)
-        target_y: Y coordinate for district/wonder placement
-
-    Tip: call get_cities first to see your cities and their IDs.
-    """
     gs = _get_game(ctx)
     params: dict = {"city_id": city_id, "item_type": item_type, "item_name": item_name}
     if target_x is not None:
@@ -2092,16 +1447,6 @@ async def purchase_item(
     item_name: str,
     yield_type: str = "YIELD_GOLD",
 ) -> str:
-    """Purchase a unit or building instantly with gold or faith.
-
-    Args:
-        city_id: City ID (from get_cities output)
-        item_type: UNIT or BUILDING
-        item_name: e.g. UNIT_WARRIOR, BUILDING_MONUMENT
-        yield_type: YIELD_GOLD (default) or YIELD_FAITH
-
-    Costs gold/faith immediately. Use get_city_production to see what's available.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -2118,14 +1463,6 @@ async def purchase_item(
 
 @result_tool(mcp, annotations=tool_annotations("set_research"))
 async def set_research(ctx: Context, tech_or_civic: str, category: str = "tech") -> str:
-    """Choose a technology or civic to research.
-
-    Args:
-        tech_or_civic: The type name, e.g. TECH_POTTERY or CIVIC_CRAFTSMANSHIP
-        category: "tech" or "civic" (default: tech)
-
-    Tip: call get_tech_civics first to see available options.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -2143,51 +1480,16 @@ async def set_research(ctx: Context, tech_or_civic: str, category: str = "tech")
 
 @result_tool(mcp, annotations=tool_annotations("get_turn_status"))
 async def get_turn_status(ctx: Context) -> str:
-    """Read native turn/UI phases and cumulative wait without clearing pending.
-
-    LOCAL_ACTION_REQUIRED reports native unit/city facts and queued movement
-    that needs an explicit decision. Remaining moves do not require movement;
-    choose whether the old order still serves the current plan.
-    WAITING_FOR_PLAYERS is local inactivity, not proof of a particular AI's
-    computation. Time alone never proves deadlock. Resolve reported interaction
-    through its explicit tools; end_turn only confirms an existing request.
-    """
     return await _logged(ctx, "get_turn_status", {}, _get_game(ctx).get_turn_status)
 
 
 @result_tool(mcp, annotations=tool_annotations("end_turn"))
 async def end_turn(ctx: Context) -> str:
-    """Advance once and confirm the next turn. Resolve reported blockers first.
-
-    If a response is lost or the AI takes too long, the request stays pending:
-    a later call confirms it instead of sending another ACTION_ENDTURN.
-    REOPENED_LOCAL confirms the original attempt returned to the same local
-    turn with a ready-unit blocker. Handle that unit, then request a new turn
-    separately; the confirmation call never submits another action.
-    Use restart_and_load explicitly when recovery is required.
-    """
     return await _logged(ctx, "end_turn", {}, _get_game(ctx).end_turn)
-
-
-# ---------------------------------------------------------------------------
-# Diary
-# ---------------------------------------------------------------------------
-
-
-
-
-# ---------------------------------------------------------------------------
-# Trade routes
-# ---------------------------------------------------------------------------
 
 
 @result_tool(mcp, annotations=tool_annotations("get_trade_routes"))
 async def get_trade_routes(ctx: Context) -> str:
-    """Get trade route capacity, active routes, and trader status.
-
-    Shows how many routes are active vs capacity, and lists all trader
-    units with their positions and whether they're idle or on a route.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -2199,14 +1501,6 @@ async def get_trade_routes(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_trade_destinations"))
 async def get_trade_destinations(ctx: Context, unit_id: EntityId) -> str:
-    """List valid trade route destinations for a trader unit.
-
-    Args:
-        unit_id: The trader's composite ID (from get_units output)
-
-    Shows domestic and international destinations. Use unit_action
-    with action='trade_route' and target_x/target_y to start a route.
-    """
     gs = _get_game(ctx)
     unit_index = unit_id % 65536
 
@@ -2217,28 +1511,14 @@ async def get_trade_destinations(ctx: Context, unit_id: EntityId) -> str:
     return await _logged(ctx, "get_trade_destinations", {"unit_id": unit_id}, _run)
 
 
-# ---------------------------------------------------------------------------
-# District advisor
-# ---------------------------------------------------------------------------
-
-
 @result_tool(mcp, annotations=tool_annotations("get_district_advisor"))
 async def get_district_advisor(ctx: Context, city_id: EntityId, district_type: str) -> str:
-    """Read all native available district plots and native adjacency, unranked.
-
-    Args:
-        city_id: City ID (from get_cities)
-        district_type: e.g. DISTRICT_CAMPUS, DISTRICT_HOLY_SITE, DISTRICT_INDUSTRIAL_ZONE
-
-    Returns valid placement tiles ranked by adjacency bonus.
-    Use set_city_production with target_x/target_y to build the district.
-    """
     gs = _get_game(ctx)
 
     async def _run():
         result = await gs.get_district_advisor(city_id, district_type)
         if isinstance(result, str):
-            return f"Error: {result}"  # propagate specific error reason
+            return f"Error: {result}"
         narrated = nr.narrate_district_advisor(result, district_type)
         return narrated
 
@@ -2252,23 +1532,12 @@ async def get_district_advisor(ctx: Context, city_id: EntityId, district_type: s
 
 @result_tool(mcp, annotations=tool_annotations("get_wonder_advisor"))
 async def get_wonder_advisor(ctx: Context, city_id: EntityId, wonder_name: str) -> str:
-    """Show all native available wonder tiles and displaced features.
-
-    Args:
-        city_id: City ID (from get_cities output)
-        wonder_name: Wonder building type, e.g. BUILDING_CHICHEN_ITZA, BUILDING_ORSZAGHAZ
-
-    Returns every native available placement tile without a strategy ranking.
-    Also shows terrain, feature, river/coastal status, and any resources/improvements
-    that would be removed by placing the wonder there.
-    Use set_city_production with target_x/target_y to build the wonder.
-    """
     gs = _get_game(ctx)
 
     async def _run():
         placements = await gs.get_wonder_advisor(city_id, wonder_name)
         if isinstance(placements, str):
-            return f"Error: {placements}"  # propagate placement error
+            return f"Error: {placements}"
         narrated = nr.narrate_wonder_advisor(placements, wonder_name)
         return narrated
 
@@ -2280,21 +1549,8 @@ async def get_wonder_advisor(ctx: Context, city_id: EntityId, wonder_name: str) 
     )
 
 
-# ---------------------------------------------------------------------------
-# Tile purchase tools
-# ---------------------------------------------------------------------------
-
-
 @result_tool(mcp, annotations=tool_annotations("get_purchasable_tiles"))
 async def get_purchasable_tiles(ctx: Context, city_id: EntityId) -> str:
-    """List tiles a city can purchase with gold.
-
-    Args:
-        city_id: City ID (from get_cities)
-
-    Shows cost, terrain, and resources for each purchasable tile.
-    All native candidates are returned without a strategy ranking; price and eligibility are separate.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -2308,15 +1564,6 @@ async def get_purchasable_tiles(ctx: Context, city_id: EntityId) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("purchase_tile"))
 async def purchase_tile(ctx: Context, city_id: EntityId, x: int, y: int) -> str:
-    """Buy a tile for a city with gold.
-
-    Args:
-        city_id: City ID
-        x: Tile X coordinate
-        y: Tile Y coordinate
-
-    Use get_purchasable_tiles first to see costs and options.
-    """
     gs = _get_game(ctx)
     result = await _logged(
         ctx,
@@ -2328,21 +1575,8 @@ async def purchase_tile(ctx: Context, city_id: EntityId, x: int, y: int) -> str:
     return result
 
 
-# ---------------------------------------------------------------------------
-# Government change
-# ---------------------------------------------------------------------------
-
-
 @result_tool(mcp, annotations=tool_annotations("change_government"))
 async def change_government(ctx: Context, government_type: str) -> str:
-    """Switch to a different government type.
-
-    Args:
-        government_type: e.g. GOVERNMENT_CLASSICAL_REPUBLIC, GOVERNMENT_OLIGARCHY
-
-    Use get_policies to see current government. First switch after
-    unlocking a new tier is free (no anarchy).
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -2352,21 +1586,11 @@ async def change_government(ctx: Context, government_type: str) -> str:
     )
 
 
-# ---------------------------------------------------------------------------
-# Great People
-# ---------------------------------------------------------------------------
-
-
 @result_tool(mcp, annotations=tool_annotations("get_great_people"))
 async def get_great_people(ctx: Context,
     individual_id: EntityId | None = None,
     class_type: Annotated[str, Field(pattern=r'^GREAT_PERSON_CLASS_[A-Z0-9_]+$')] | None = None,
 ) -> str:
-    """See available Great People and recruitment progress.
-
-    Shows which Great People are available, their recruitment cost,
-    and which civilization (if any) is recruiting them.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -2378,15 +1602,6 @@ async def get_great_people(ctx: Context,
 
 @result_tool(mcp, annotations=tool_annotations("get_gp_advisor"))
 async def get_gp_advisor(ctx: Context, unit_index: EntityId) -> str:
-    """Read native Great Person activation highlights and current city facts, unranked.
-
-    Args:
-        unit_index: The Great Person unit's index (from get_units output).
-
-    Lists all cities with the matching district (e.g., campuses for Great Scientists),
-    showing which ones the GP can activate on, distance, city yield, and great work
-    slot availability for cultural GPs.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -2402,16 +1617,6 @@ async def get_gp_advisor(ctx: Context, unit_index: EntityId) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("recruit_great_person"))
 async def recruit_great_person(ctx: Context, individual_id: EntityId) -> str:
-    """Recruit a Great Person using accumulated GP points.
-
-    Args:
-        individual_id: The individual's ID (from get_great_people output, shown after ability)
-
-    Requires enough Great Person points for that class.
-    Confirms points spent and a new unit of the requested individual.
-    Use get_great_people to check [CAN RECRUIT] status.
-    If the outcome is unknown, repeat the same request to confirm without resubmitting.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -2425,16 +1630,6 @@ async def recruit_great_person(ctx: Context, individual_id: EntityId) -> str:
 async def patronize_great_person(
     ctx: Context, individual_id: EntityId, yield_type: str = "YIELD_GOLD"
 ) -> str:
-    """Buy a Great Person instantly with gold or faith.
-
-    Args:
-        individual_id: The individual's ID (from get_great_people output)
-        yield_type: YIELD_GOLD (default) or YIELD_FAITH
-
-    Costs shown in get_great_people output under "Patronize:".
-    Requires enough gold/faith to cover the cost. Confirms the original cost and new individual.
-    If the outcome is unknown, repeat the same request to confirm without paying again.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -2446,15 +1641,6 @@ async def patronize_great_person(
 
 @result_tool(mcp, annotations=tool_annotations("reject_great_person"))
 async def reject_great_person(ctx: Context, individual_id: EntityId) -> str:
-    """Pass on the specified Great Person using points from that class.
-
-    Args:
-        individual_id: The individual's ID (from get_great_people output)
-
-    Costs Great Person points, as determined by the native rejection cost.
-    The original candidate can remain available to other players.
-    If the outcome is unknown, repeat the same individual to confirm without another rejection.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -2464,21 +1650,8 @@ async def reject_great_person(ctx: Context, individual_id: EntityId) -> str:
     )
 
 
-# ---------------------------------------------------------------------------
-# World Congress
-# ---------------------------------------------------------------------------
-
-
 @result_tool(mcp, annotations=tool_annotations("get_world_congress"))
 async def get_world_congress(ctx: Context) -> str:
-    """Get World Congress status, active resolutions, and voting options.
-
-    Shows whether congress is in session, resolutions to vote on (with options A/B
-    and possible targets), turns until next session, and your diplomatic favor.
-    Use open_world_congress to explicitly enter voting; this query never opens UI.
-    Native stage and local request status distinguish voting from processing;
-    an active session alone does not mean the local player must vote.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -2490,49 +1663,12 @@ async def get_world_congress(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("open_world_congress"))
 async def open_world_congress(ctx: Context) -> str:
-    """Explicitly open native Congress voting, then read get_world_congress.
-
-    Opens only a verified STAGE1/2 with native eligible choices. Already open
-    only reports visibility. Empty/unknown stages and submitted requests never
-    trigger the Intro event; no votes, submission, or continuation are chosen.
-    A lost response only permits inspection of the existing start, not replay.
-    The original start remains a gameplay gate until its exact UI receipt is
-    confirmed. A repeated call only confirms that start.
-    """
     gs = _get_game(ctx)
     return await _logged(ctx, "open_world_congress", {}, gs.open_world_congress)
 
 
 @result_tool(mcp, annotations=tool_annotations("queue_wc_votes"))
 async def queue_wc_votes(ctx: Context, votes: str) -> str:
-    """Submit a complete explicit World Congress resolution/proposal plan.
-
-    Args:
-        votes: JSON array. Resolutions retain {"hash": ..., "option": 1 or 2,
-            "target": ..., "votes": N}. Proposals use {"proposal_key": "exact key
-            from get_world_congress", "option": 1 (up) or 2 (down), "votes": N}.
-            Resolution target is the shown player ID for PlayerType, otherwise
-            the shown zero-based index or exact raw value. Never mix identifiers.
-
-    Cover every eligible item once: Stage1 resolutions and proposals, Stage2
-    proposals only. Disabled/both-direction-blocked items need no vote. Unknown
-    identities, costs, restrictions, incomplete plans and illegal choices submit
-    nothing. [] is allowed only for a verified native stage with no choices.
-
-    Votes are maxima: reserve every required first-vote cost, then allocate extra
-    votes in input order using one favor budget and each native category's cost
-    table/limit. The result reports actual requested counts and cumulative costs.
-    Native operations send resolutions first, proposals second, then one submit
-    and one stage continuation. This is not an acceptance receipt.
-
-    Before a session the plan registers for its native stage event. In session it
-    executes immediately. Repeats/lost replies inspect the existing request;
-    partial or unknown submissions never replay votes or continuation. Read
-    get_world_congress before voting and choose every option explicitly.
-    The original plan remains pending until its native stage advances. A query
-    never resumes or retires it. REGISTERED permits explicit end_turn to trigger
-    the native stage event; registration does not mean any vote was cast.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -2545,24 +1681,8 @@ async def queue_wc_votes(ctx: Context, votes: str) -> str:
                          validation_error=f"Error: {issues[0]['message']}" if issues else None)
 
 
-# ---------------------------------------------------------------------------
-# Victory progress
-# ---------------------------------------------------------------------------
-
-
 @result_tool(mcp, annotations=tool_annotations("get_victory_progress"))
 async def get_victory_progress(ctx: Context) -> str:
-    """Get victory condition progress for all civilizations.
-
-    Shows progress toward Science, Domination, Culture, Religious,
-    Diplomatic, and Score victories. Includes space race VP, diplomatic VP,
-    tourism vs domestic tourists, religion spread, capital ownership,
-    and military strength. Uses active native project prerequisites and
-    production eligibility; unknown observations remain unknown. After a
-    spaceport or space progress appears, inspect relevant facts each turn.
-    Confirmed end-turn reports include lightweight risk warnings; these are
-    heuristics, not game outcomes or exact remaining-turn predictions.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -2572,18 +1692,8 @@ async def get_victory_progress(ctx: Context) -> str:
     return await _logged(ctx, "get_victory_progress", {}, _run)
 
 
-# ---------------------------------------------------------------------------
-# Religion status
-# ---------------------------------------------------------------------------
-
-
 @result_tool(mcp, annotations=tool_annotations("get_religion_defense"))
 async def get_religion_defense(ctx: Context) -> str:
-    """Read owned-city religion pressure stocks/flow, visible religious units,
-    exact current native condemn qualifications, faith and scoped inquisition facts.
-    Hidden units/cities are excluded; partial/conflicting facts remain explicit.
-    This query does not execute defense or change pending actions.
-    """
     from civ_mcp.lua.religion_defense import narrate
     gs = _get_game(ctx)
 
@@ -2595,12 +1705,6 @@ async def get_religion_defense(ctx: Context) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("get_religion_spread"))
 async def get_religion_spread(ctx: Context) -> str:
-    """Read owned/revealed city religion facts for met major civilizations.
-
-    Shows majority religion, followers and religious victory proximity.
-    Excludes city-states and city pressure. Revealed does not imply current
-    visibility or verified freshness. Missing cities are not proven absent.
-    """
     gs = _get_game(ctx)
 
     async def _run():
@@ -2610,23 +1714,8 @@ async def get_religion_spread(ctx: Context) -> str:
     return await _logged(ctx, "get_religion_spread", {}, _run)
 
 
-# ---------------------------------------------------------------------------
-# City yield focus
-# ---------------------------------------------------------------------------
-
-
 @result_tool(mcp, annotations=tool_annotations("set_city_focus"))
 async def set_city_focus(ctx: Context, city_id: EntityId, focus: str) -> str:
-    """Set a city's citizen yield priority.
-
-    Args:
-        city_id: City ID
-        focus: One of: food, production, gold, science, culture, faith, default
-               'default' clears all focus settings.
-
-    Cities automatically assign citizens to tiles. This biases the AI
-    toward the chosen yield type when assigning new citizens.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx,
@@ -2636,61 +1725,22 @@ async def set_city_focus(ctx: Context, city_id: EntityId, focus: str) -> str:
     )
 
 
-# ---------------------------------------------------------------------------
-# Utility tools
-# ---------------------------------------------------------------------------
-
-
 @result_tool(mcp, annotations=tool_annotations("dismiss_popup"))
 async def dismiss_popup(ctx: Context) -> str:
-    """Dismiss any blocking popup in the game UI.
-
-    Call this if you suspect a popup (e.g. historic moment, boost notification)
-    is blocking interaction.
-    """
     gs = _get_game(ctx)
     return await _logged(ctx, "dismiss_popup", {}, gs.dismiss_popup)
 
 
 @result_tool(mcp, annotations=tool_annotations("run_lua"))
 async def run_lua(ctx: Context, code: str, context: str = "gamecore") -> str:
-    """Run arbitrary Lua code in the game. Advanced escape hatch — prefer built-in tools.
-
-    Args:
-        code: Lua code to execute. Use print() for output; transport completion is automatic.
-        context: "gamecore" (default) for read-only state queries.
-                 "ingame" for commands and UI-dependent queries.
-
-    Context differences:
-      gamecore: Players[], GameInfo.*, Map.*, Game.* — safe read-only access.
-                CANNOT use: UI.*, UnitManager.*, CityManager.*, notifications.
-      ingame:   All APIs including UI.*, UnitManager.*, CityManager.*.
-                Use for: moving units, setting research, diplomacy actions.
-
-    Always use print() for output (not return).
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx, "run_lua", {"context": context}, lambda: gs.execute_lua(code, context)
     )
 
 
-# ---------------------------------------------------------------------------
-# Save / Load
-# ---------------------------------------------------------------------------
-
-
 @result_tool(mcp, annotations=tool_annotations("save_game"))
 async def save_game(ctx: Context, save_name: str) -> str:
-    """Save a confirmed active single-player turn under a local filename.
-
-    Known terminal outcomes are refused before saving; retain the last
-    confirmed checkpoint and terminal evidence. Active saves require a fresh
-    nonempty file, native completion, civilization, seed and unchanged turn.
-    An existing filename is overwritten; use unique names for checkpoints.
-    An unknown result is never resent automatically. Confirm pending end-turn
-    results before saving, and explicitly name a confirmed save for recovery.
-    """
     gs = _get_game(ctx)
     return await _logged(
         ctx, "save_game", {"save_name": save_name}, lambda: gs.save_game(save_name)
@@ -2699,22 +1749,12 @@ async def save_game(ctx: Context, save_name: str) -> str:
 
 @result_tool(mcp, annotations=tool_annotations("list_saves"))
 async def list_saves(ctx: Context) -> str:
-    """List available save files (normal, autosave).
-
-    Returns indexed list of saves. Use load_save(save_index=N) to load one.
-    Call this before load_save to see what's available.
-    """
     gs = _get_game(ctx)
     return await _logged(ctx, "list_saves", {}, gs.list_saves)
 
 
 @result_tool(mcp, annotations=tool_annotations("load_save"))
 async def load_save(ctx: Context, save_index: EntityId) -> str:
-    """Load a confirmed checkpoint from the latest displayed listing, once.
-
-    The same MainMenu, expected identity and readiness checks apply to named
-    and index-based loads. Unknown legacy files cannot bypass those checks.
-    """
     gs = _get_game(ctx)
     return await _logged(ctx, "load_save", {"save_index": save_index}, lambda: gs.load_save(save_index))
 
@@ -2723,16 +1763,6 @@ async def load_save(ctx: Context, save_index: EntityId) -> str:
 async def load_game_save(ctx: Context, save_name: str,
                          source_run_id: Annotated[str, Field(pattern=r'^[0-9a-f]{32}$')] | None = None,
                          expected_sha256: Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')] | None = None) -> str:
-    """Load a named save once through native FrontEnd APIs, from the main menu.
-
-    Confirms identity, turn and a fresh complete snapshot. Use reload_game_save
-    for a normal in-game swap. No OCR, restart or automatic resend.
-    Explicitly authorized historical testing requires BOTH the archived source
-    run ID and exact SHA-256; validates its original record and file, then starts
-    an independent run only after native load confirmation. Preserve the source
-    and create a new named checkpoint before actions; ordinary loading still
-    rejects other runs. This does not resume or rewrite historical results.
-    """
     options = {key: value for key, value in {'source_run_id': source_run_id, 'expected_sha256': expected_sha256}.items() if value is not None}
     return await _logged(ctx, "load_game_save", {"save_name": save_name, **options},
                          lambda: _get_game(ctx).load_game_save(save_name, **options))
@@ -2740,44 +1770,27 @@ async def load_game_save(ctx: Context, save_name: str,
 
 @result_tool(mcp, annotations=tool_annotations("reload_game_save"))
 async def reload_game_save(ctx: Context, save_name: str) -> str:
-    """Normally swap to a verified named checkpoint through the main menu.
-
-    Keeps Civ6 running. Rejects unresolved actions/save/load/end-turn, exits
-    once, clears old session state, then fully verifies the loaded world.
-    Unknown results are never resent; restart_and_load is explicit fault recovery.
-    """
     return await _logged(ctx, "reload_game_save", {"save_name": save_name},
                          lambda: _get_game(ctx).reload_game_save(save_name))
 
 
-# ---------------------------------------------------------------------------
-# Game Lifecycle (kill / launch / load from menu)
-# ---------------------------------------------------------------------------
-# These tools do NOT require a FireTuner connection — they manage the game
-# process itself. Hardcoded to Civ 6 only (no arbitrary system commands).
-
-
 @result_tool(mcp, annotations=tool_annotations("kill_game"))
 async def kill_game(ctx: Context) -> str:
-    """Explicitly stop Civ6 and release its FireTuner session."""
     return await _logged(ctx, "kill_game", {}, _get_game(ctx).kill_game)
 
 
 @result_tool(mcp, annotations=tool_annotations("return_to_main_menu"))
 async def return_to_main_menu(ctx: Context) -> str:
-    """Return to the native main menu without loading or saving a game."""
     return await _logged(ctx, "return_to_main_menu", {}, _get_game(ctx).return_to_main_menu)
 
 
 @result_tool(mcp, annotations=tool_annotations("launch_game"))
 async def launch_game(ctx: Context) -> str:
-    """Launch Civ6 through Steam; load a save explicitly from the main menu."""
     return await _logged(ctx, "launch_game", {}, _get_game(ctx).launch_game)
 
 
 @result_tool(mcp, annotations=tool_annotations("load_save_from_menu"))
 async def load_save_from_menu(ctx: Context, save_name: str | None = None) -> str:
-    """Load an explicitly named confirmed checkpoint through native FrontEnd APIs."""
     name = save_name
     if not name:
         return "Error: Provide an explicit confirmed checkpoint save_name; autosave guessing is disabled."
@@ -2786,11 +1799,6 @@ async def load_save_from_menu(ctx: Context, save_name: str | None = None) -> str
 
 @result_tool(mcp, annotations=tool_annotations("restart_run"))
 async def restart_run(ctx: Context, baseline: str, abandon_current_run: Annotated[bool, Field(strict=True)]) -> str:
-    """Explicitly abandon the old run and restart Civ6 on a verified original baseline.
-
-    Requires the user's authorization for this task. A confirmed new run retires old
-    intents as abandoned and does not confirm their effects. Inspect pending first.
-    """
     params = {"baseline": baseline, "abandon_current_run": abandon_current_run}
     issues = validate_arguments("restart_run", params)
     return await _logged(ctx, "restart_run", params,
@@ -2800,11 +1808,6 @@ async def restart_run(ctx: Context, baseline: str, abandon_current_run: Annotate
 
 @result_tool(mcp, annotations=tool_annotations("restart_and_load"))
 async def restart_and_load(ctx: Context, save_name: str | None = None) -> str:
-    """Explicit full-process fault recovery: stop Civ6, launch, then load once.
-
-    Prefer reload_game_save for normal swaps while Civ6 responds.
-    Unknown load results are confirmed by reading state, never by reloading.
-    """
     return await _logged(ctx, "restart_and_load", {"save_name": save_name},
                          lambda: _get_game(ctx).restart_and_load(save_name))
 
@@ -2812,23 +1815,15 @@ async def restart_and_load(ctx: Context, save_name: str | None = None) -> str:
 async def _narrate(
     query_fn: Callable[[], Awaitable[Any]], narrate_fn: Callable[..., str]
 ) -> str:
-    """Helper: call a query function then narrate the result."""
     data = await query_fn()
     return narrate_fn(data)
 
 
 def main():
-    """Entry point for the MCP server."""
     import signal
 
     logging.basicConfig(level=logging.INFO)
 
-    # Remap SIGTERM → SIGINT so asyncio's existing SIGINT handler triggers a
-    # graceful shutdown (cancels all tasks → lifespan finally block runs →
-    # conn.disconnect() closes the FireTuner TCP connection cleanly).
-    # Without this, SIGTERM kills the process immediately, leaving the game
-    # with an abrupt TCP RST which can cause it to crash.
-    # SIGTERM is not available on Windows, so skip the remap there.
     if hasattr(signal, "SIGTERM"):
         signal.signal(
             signal.SIGTERM, lambda sig, frame: os.kill(os.getpid(), signal.SIGINT)

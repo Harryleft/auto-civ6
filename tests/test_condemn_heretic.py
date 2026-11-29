@@ -1,10 +1,11 @@
 """Condemn heretic through public MCP/GameState and the native Lua boundary."""
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx
 from test_unit_effect_confirmation import EffectConn
 
@@ -56,8 +57,8 @@ end
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 def test_t127_native_condemn_heretic_confirms_original_target_removal_without_claiming_rewards():

@@ -1,13 +1,8 @@
-"""Own the original Congress intent; native q remains the only phase protocol.
-
-Congress may register a native event handler and explicitly advance turn segments.
-That lifecycle cannot use ActionLifecycle's strict same-turn completion check.
-This bridge stores only the intent/binding; it never casts or resumes a phase.
-"""
 from __future__ import annotations
 
 import json
 import uuid
+from collections import deque
 from dataclasses import dataclass
 
 from civ_mcp.actions import _action_result
@@ -39,6 +34,7 @@ class CongressProgress:
     def __init__(self):
         self.request: CongressRequest | None = None
         self.completed: tuple[CongressRequest, str] | None = None
+        self.vote_tokens: deque[str] = deque(maxlen=8)
 
     @property
     def pending(self) -> bool:
@@ -74,7 +70,6 @@ class CongressProgress:
         observe_submission(q.journal_id)
         if q.invalidated:
             return self.unknown()
-        # A failed fresh read must not authorize end_turn using old REGISTERED data.
         q.state = 'UNKNOWN'
         try:
             rows = await conn.execute_write(build_congress_receipt(q.kind, q.token))
@@ -125,13 +120,6 @@ class CongressProgress:
             return self.unknown()
 
     async def confirm_hotseat_handoff(self, conn) -> str:
-        """Explicit hotseat owner confirmation, separate from global stage finish.
-
-        Native Congress END TURN hands control to another human in the same
-        stage. Keep normal single-player scope checks strict; only this exact
-        plan's continued latch plus paused human handoff can retire its owner.
-        The last human may also close the session and hand off at the next turn.
-        """
         q = self.request
         if q is None:
             return "NO_CHANGE|No pending Congress request."
@@ -162,13 +150,11 @@ class CongressProgress:
 
     async def submit(self, conn, kind: str, votes=None, *, allows_world=None) -> str:
         token = uuid.uuid4().hex
-        # Validate the full public input even if an earlier plan is pending.
         code = build_open_world_congress(token=token) if kind == 'open' else build_register_wc_voter(votes, token=token)
         intent = 'open' if kind == 'open' else json.dumps(votes, sort_keys=True, separators=(',', ':'))
         if self.request:
             same = self.request.kind == kind and self.request.intent == intent
             result = await self.confirm(conn)
-            # A repeat never confirms an old operation and submits again in one call.
             if same or self.pending:
                 return result
         try:
@@ -177,7 +163,6 @@ class CongressProgress:
             return ResultText("ERR:OUTCOME_UNKNOWN|Congress scope unavailable; no request submitted.",
                               kind="action", status="not_submitted", code="OUTCOME_UNKNOWN",
                               data={"submitted": False, "next_command": "congress show"})
-        # 结束回合也可能消费完成回执；紧接着的同计划重查不能登记未来投票。
         if self.completed:
             previous, result = self.completed
             if (previous.kind == kind and previous.intent == intent
@@ -189,6 +174,8 @@ class CongressProgress:
                               kind="action", status="not_submitted", code="OUTCOME_UNKNOWN",
                               data={"submitted": False, "next_command": "congress show"})
         guard = build_congress_scope_guard(world, turn, stage)
+        if kind == 'votes':
+            self.vote_tokens.append(token)
         self.request = CongressRequest(kind, token, intent, world, turn, stage, journal_id=enter_submission())
         try:
             rows = await conn.execute_write(guard + code)
@@ -202,7 +189,6 @@ class CongressProgress:
             return _action_result(rows)
         result = await self.confirm(conn)
         if self.pending:
-            # Acknowledgements remain visible as requested/registered, not completion.
             return result + '\n' + _action_result(rows)
         if kind == 'open' and any(row.startswith('OK:WC_VOTING_OPEN|') for row in rows):
             return _action_result(rows)

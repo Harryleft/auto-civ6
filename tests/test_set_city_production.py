@@ -7,7 +7,7 @@ in a degenerate state. The OK-path verification catches this.
 
 import asyncio
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 from action_scope_support import scope_rows, with_action_identity
 
 

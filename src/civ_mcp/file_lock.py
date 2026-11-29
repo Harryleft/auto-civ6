@@ -1,15 +1,8 @@
-"""Nonblocking local file lock; closing the binary stream releases ownership."""
-
 import errno
 import os
 
 
 def acquire(stream) -> None:
-    """Acquire the same first-byte lock on Windows, or flock on POSIX.
-
-    Callers keep their existing bounded wait and pending ownership rules.
-    No polling, file replacement or stale-owner takeover is performed here.
-    """
     if os.name == "nt":
         import msvcrt
 

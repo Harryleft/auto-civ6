@@ -5,10 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from civ_mcp import end_turn as et
-from civ_mcp import lua as lq
-from civ_mcp.connection import LuaError
-from civ_mcp.game_state import GameState
+from civ_api import end_turn as et
+from civ_api import lua as lq
+from civ_api import LuaError
+from civ_api import GameState
 
 
 class FakeConn:
@@ -474,7 +474,7 @@ def test_turn_owner_preserves_cli_error_semantics_with_explicit_outcomes(clock, 
     """Known pending interactions and legacy non-error unknowns stay distinct."""
     from mcp.server.fastmcp import FastMCP
     from mcp.types import CallToolResult
-    from civ_mcp.results import result_tool, result_error
+    from civ_api import result_tool, result_error
 
     gs = FakeGameState()
     if case == "action_blocked":
@@ -952,7 +952,7 @@ def test_real_game_state_resumes_paused_request_without_resubmitting(clock, paus
 
 
 def test_real_game_state_identity_refresh_cannot_retire_or_confirm_an_old_turn_request(clock, monkeypatch):
-    from civ_mcp import game_launcher
+    from civ_api import game_launcher
 
     class ChangedWorldConn(GameStateConn):
         seed = 1
@@ -1130,7 +1130,7 @@ def test_unconfirmed_paused_and_terminal_turns_do_not_read_victory_warnings(cloc
 
 
 def test_stalled_victory_read_is_bounded_and_does_not_reopen_confirmed_turn(monkeypatch):
-    from civ_mcp import game_state
+    from civ_api import game_state
 
     class StalledVictoryConn(GameStateConn):
         async def execute_write(self, code):

@@ -1,5 +1,3 @@
-"""Explicit, bounded live read-only verification through the foreground client."""
-
 from __future__ import annotations
 
 from civ_mcp.devtools.evidence import CommandError, Evidence

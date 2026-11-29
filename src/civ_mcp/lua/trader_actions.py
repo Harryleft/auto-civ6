@@ -1,4 +1,3 @@
-"""Economic trader operations, bound to full unit and both native city identities."""
 import json
 import math
 
@@ -57,8 +56,6 @@ local function selectedTrader(unit)
  return s
 end
 local function anotherTraderOwnsChooser(r)
- -- TradeRouteChooser.CheckNeedsToOpen follows the current head selection.
- -- This is current UI context, never a new route intent stored on the receipt.
  local s=selectedTrader(UI.GetHeadSelectedUnit())
  assert(s.owner==r.owner and s.id~=r.unit,"CHOOSER_NOT_ANOTHER_OWNED_TRADER")
  local native=selectedTrader(UnitManager.GetUnit(s.owner,s.id%65536))
@@ -144,7 +141,6 @@ local ok,r=pcall(function()
   params[UnitOperationTypes.PARAM_X],params[UnitOperationTypes.PARAM_Y]={x},{y}
  end
  assert(operation~=nil and type(UnitManager.RequestOperation)=="function","OPERATION_UNAVAILABLE")
- -- TradeRouteChooser and TradeOriginChooser both use these four arguments.
  assert(UnitManager.CanStartOperation(unit,operation,nil,params)==true,"CANNOT_START_OPERATION")
  local chooserName=kind=="trade_route" and "MAKE_TRADE_ROUTE" or "TELEPORT_TO_CITY"
  local chooser=InterfaceModeTypes and InterfaceModeTypes[chooserName]
@@ -163,8 +159,6 @@ if not (__civmcpTraderAction and __civmcpTraderAction.token==token) then
  r.entered=true
  UnitManager.RequestOperation(traderFor(r.owner,r.unit),r.operation,r.params)
  r.returned=true
- -- Both shipped trader choosers return to SELECTION after RequestOperation.
- -- A native event may have opened a different mode; preserve it.
  r.cleanupOK,r.cleanupError=pcall(function()
   assert(sameScope(r),"SCOPE_CHANGED")
   local mode=UI.GetInterfaceMode()
@@ -172,7 +166,6 @@ if not (__civmcpTraderAction and __civmcpTraderAction.token==token) then
   if mode==r.chooser then
    if r.kind=="trade_route" then
     local known,owner=pcall(currentChooserOwner,r)
-    -- Selection reads can open another mode. Never act on the earlier mode.
     local currentMode=UI.GetInterfaceMode()
     assert(sameScope(r),"SCOPE_CHANGED")
     assert(scopeInteger(currentMode),"INTERFACE_MODE_UNKNOWN")
@@ -225,8 +218,6 @@ local ok,active,capacity,unit=pcall(function()
   reason="TRANSFER_UNCONFIRMED"
   assert(matches==0 and #routes==r.active and unit:GetX()==r.destination.x and unit:GetY()==r.destination.y)
  end
- -- Route/relocation evidence is established before checking UI readiness.
- -- Confirmation only reads: it never repeats the economic operation or cleanup.
  reason=(r.kind=="trade_route" and "ROUTE_ESTABLISHED" or "TRANSFER_ESTABLISHED").."_INTERFACE_CLEANUP_UNCONFIRMED"
  local mode=UI.GetInterfaceMode()
  assert(scopeInteger(mode))
@@ -234,10 +225,6 @@ local ok,active,capacity,unit=pcall(function()
  if r.kind=="trade_route" then originalRouteEntities(r) end
  return #routes,capacity,unit
 end)
--- This optional observation is separate from the established economic receipt.
--- It reads the original unit, never the current chooser/head selection. Getter
--- failure or changed unit identity only withholds movement; it cannot replay the
--- operation or undo the primary evidence. Scope is still checked afterwards.
 local moves="?"
 if ok then
  local known,value=pcall(function()
@@ -248,8 +235,6 @@ if ok then
  end)
  if known then moves=string.format("%.17g",value) end
 end
--- Failed/unknown entity or selection reads must not hide a known scope change
--- caused by a later native getter. Always observe scope after all those reads.
 if type(r)=="table" and r.token=={json.dumps(token)} and not sameScope(r) then
  ok=false;reason="SCOPE_CHANGED"
 end
@@ -267,9 +252,6 @@ def parse_trader_confirmation(lines: list[str], token: str, kind: str, unit_id: 
     if len(rows)==1 and len(rows[0])==7:
         row=rows[0]
         if row[1:4]==[token,kind,str(unit_id)]:
-            # Keep the original seven-field confirmation compatible. Optional
-            # observations have their own token/kind/full-ID binding; missing,
-            # duplicate or malformed rows only make this extra fact unknown.
             moves="unknown"
             post=[line.split("|") for line in lines if line.startswith("TRADER_POST_MOVES")]
             if (len(post)==1 and len(post[0])==5 and post[0][0]=="TRADER_POST_MOVES"

@@ -7,12 +7,12 @@ from unittest.mock import AsyncMock, patch
 from hypothesis import given, settings, strategies as st
 import pytest
 
-from civ_mcp import server, tuner_client
-from civ_mcp.game_state import GameState
-from civ_mcp.connection import GameConnection
-from civ_mcp.runtime_journal import RuntimeJournal
-from civ_mcp.results import ResultText
-from civ_mcp.submission import begin_preparation, enter_submission
+from civ_api import server, tuner_client
+from civ_api import GameState
+from civ_api import GameConnection
+from civ_api import RuntimeJournal
+from civ_api import ResultText
+from civ_api import begin_preparation, enter_submission
 from test_server import app_of, make_ctx
 
 
@@ -149,9 +149,9 @@ def test_retirement_rejects_mismatched_recovery_evidence(tmp_path, tool, data, s
 
 
 def test_existing_item_witness_binds_its_dispatch_even_with_a_newer_identical_intent(tmp_path):
-    from civ_mcp.actions import _ActionScope
-    from civ_mcp.native_action_recovery import NativePurchaseWitness
-    from civ_mcp.submission import SubmissionTracker, track_submission
+    from civ_api import _ActionScope
+    from civ_api import NativePurchaseWitness
+    from civ_api import SubmissionTracker, track_submission
 
     journal = RuntimeJournal(tmp_path)
     args = {"city_id": 3, "item_type": "unit", "item_name": "UNIT_SCOUT", "yield_type": "gold"}

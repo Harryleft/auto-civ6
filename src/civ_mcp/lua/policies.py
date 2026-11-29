@@ -1,8 +1,8 @@
-"""Retained policy plan: payment and native slot submission have separate evidence."""
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
 from civ_mcp.lua.governance import _LUA_POLICY_PAYMENT
+from civ_mcp.results import ResultText
 
 
 def _fail(message: str) -> str:
@@ -23,7 +23,6 @@ local function boolean(value)
 end
 local function government(value)
  integer(value)
- -- -1 is the native no-government sentinel; other values must name a row.
  assert(value==-1 or GameInfo.Governments[value]~=nil,"GOVERNMENT_UNKNOWN")
  return value
 end
@@ -37,7 +36,6 @@ end
 
 
 def build_policy_plan(assignments: dict[int, str], token: str) -> str:
-    """Resolve and retain every final slot before any payment or submission."""
     entries = ", ".join(f"[{slot}]={json.dumps(policy)}" for slot, policy in assignments.items())
     return _FACTS + f'''
 local ok,r=pcall(function()
@@ -110,9 +108,6 @@ local changed = false
 for slot = 0, numSlots - 1 do
     if current[slot] ~= final[slot] then changed = true end
 end
--- GovernmentScreen disables confirmation while any final slot is empty.
--- Sending such a partial plan can consume the only free change and leave a
--- FILL_CIVIC_SLOT blocker that cannot be repaired in the same turn.
 if changed then
  local empty={{}}
  for slot=0,numSlots-1 do if final[slot]<0 then table.insert(empty,tostring(slot)) end end
@@ -126,8 +121,6 @@ local r={{token={json.dumps(token)},owner=me,civ=PlayerConfigurations[me]:GetCiv
  current=current,final=final,origins=origins,requested=requested,clear=clearList,add=addList,noop=not changed}}
 assert(r.government>=0,"NO_GOVERNMENT")
 if r.noop then return r end
--- Match GovernmentScreen's native price and configured currency. Never guess
--- affordability or directly mutate resources; the engine performs the payment.
 {_LUA_POLICY_PAYMENT}
 if policyCost == nil then
     {_fail('ERR:POLICY_UNLOCK_UNKNOWN|Policy unlock cost unavailable; no submission.')}
@@ -175,7 +168,6 @@ local function observe(r,token)
  assert(UI.IsGameCoreBusy()==false,"CORE_BUSY_OR_UNKNOWN")
  local me=r.owner
  local pCulture=Players[me]:GetCulture()
- -- Missing layout facts block this read; only valid changes retire the plan.
  if government(pCulture:GetCurrentGovernment())~=r.government then r.invalid="POLICY_LAYOUT_CHANGED" end
  if slotCount(pCulture:GetNumPolicySlots())~=r.count then r.invalid="POLICY_LAYOUT_CHANGED" end
  for slot=0,r.count-1 do if slotType(pCulture:GetSlotType(slot))~=r.types[slot] then r.invalid="POLICY_LAYOUT_CHANGED" end end
@@ -191,7 +183,6 @@ local function observe(r,token)
   assert(policyCost==0 and policyCurrency==r.currency and policyBalance~=nil
    and math.abs(policyBalance-(r.balance-r.cost))<0.000001,"UNLOCK_PAYMENT_UNCONFIRMED")
   assert(boolean(pCulture:PolicyChangeMade())==false,"POLICY_UNLOCK_NOT_AVAILABLE")
-  -- This is an observation of an already completed payment, never a request.
   r.paid=true
  end
  assert(pCulture:GetCostToUnlockPolicies()==0 and boolean(pCulture:PolicyChangeMade())==false,"POLICY_SUBMISSION_NOT_AVAILABLE")
@@ -213,7 +204,6 @@ end
 
 
 def build_policy_confirmation(token: str) -> str:
-    """Read payment/plan evidence; never perform either mutation."""
     return _OBSERVE + f'''
 local r=__civmcpPolicyPlan
 local ok,status=pcall(observe,r,{json.dumps(token)})
@@ -229,7 +219,6 @@ print("{SENTINEL}")
 
 
 def build_policy_continuation(token: str) -> str:
-    """An explicit same-plan call may enter only its proven-unstarted phase."""
     return _OBSERVE + f'''
 local r=__civmcpPolicyPlan
 local ok,status=pcall(observe,r,{json.dumps(token)})
@@ -254,5 +243,6 @@ def parse_policy_confirmation(lines: list[str], token: str) -> str | None:
     if rows[0][2] == 'SET':
         return 'POLICIES_SET|Complete original policy plan confirmed.'
     if rows[0][2] == 'UNCHANGED':
-        return 'POLICIES_UNCHANGED|Requested policies already active; no payment or submission.'
+        return ResultText('POLICIES_UNCHANGED|Requested policies already active; no payment or submission.',
+                          kind="action", status="confirmed", data={"submitted": False, "noop": True})
     return None

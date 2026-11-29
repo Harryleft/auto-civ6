@@ -2,7 +2,7 @@
 import importlib
 import json
 
-from civ_mcp import checkpoints, game_launcher
+from civ_api import checkpoints, game_launcher
 
 
 def test_old_record_for_other_world_cannot_be_used_as_current_checkpoint(monkeypatch, tmp_path):

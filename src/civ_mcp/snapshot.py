@@ -1,5 +1,3 @@
-"""Read a bounded current-player snapshot; never confirm pending operations."""
-
 from dataclasses import asdict
 
 
@@ -32,7 +30,6 @@ _PENDING_GUIDANCE = {
 
 
 def pending_requests(game, facts: dict[str, bool]) -> list[dict]:
-    """Read owner diagnostics from memory, in the order used to resolve gates."""
     details = getattr(game, "pending_recovery_facts", None)
     if not isinstance(details, dict):
         details = {}
@@ -50,8 +47,6 @@ def overview_data(value) -> dict:
 
 
 async def read_snapshot(game) -> dict:
-    # get_units/get_cities may reconcile a pending action. Refuse before any
-    # engine I/O so this verification surface cannot consume that confirmation.
     pending = pending_facts(game)
     result = {"schema_version": 1, "scope": "current_player", "status": "blocked",
               "pending": pending, "data": {}, "checks": {}}
@@ -78,7 +73,6 @@ async def read_snapshot(game) -> dict:
         "player_turn_stable": (before.player_id, before.turn, before.civilization_type, before.leader_type)
             == (after.player_id, after.turn, after.civilization_type, after.leader_type),
         "city_count": len(cities) == before.num_cities == after.num_cities,
-        # Off-map spies can be counted by overview but omitted by get_units.
         "unit_count_range": len(units) <= before.num_units == after.num_units,
         "unit_ids_unique": len({unit.unit_id for unit in units}) == len(units),
         "city_ids_unique": len({city.city_id for city in cities}) == len(cities),

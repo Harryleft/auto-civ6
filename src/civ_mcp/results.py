@@ -1,9 +1,3 @@
-"""Domain outcomes travel beside presentation; legacy text has one adapter.
-
-ResultText preserves the in-process string interface during migration. The MCP
-adapter carries its explicit outcome separately, so consumers never need to
-recover a migrated owner's decision from its prose. It owns no pending state.
-"""
 from __future__ import annotations
 
 from functools import wraps
@@ -25,13 +19,11 @@ class ResultText(str):
 
 
 class JournaledText(str):
-    """A legacy response with a durable delivery receipt and unchanged outcome."""
+    pass
 
 
 def query_result(payload: dict) -> ResultText:
     status = payload.get("status", "observed")
-    # Outcome certainty and CLI error signalling are separate. Existing brief
-    # reports can be incomplete without declaring a tool error.
     code = ("QUERY_UNCONFIRMED" if status == "unknown" else "TOOL_REPORTED_ERROR") if (
         status in {"unknown", "error"} and payload.get("error")) else None
     return ResultText(json.dumps(payload, ensure_ascii=False, allow_nan=False),
@@ -39,7 +31,6 @@ def query_result(payload: dict) -> ResultText:
 
 
 def result_tool(mcp, **options):
-    """Register the wire adapter while retaining direct-call compatibility."""
     def decorate(fn):
         @wraps(fn)
         async def wire(*args, **kwargs):
@@ -55,6 +46,8 @@ def result_tool(mcp, **options):
                 data["runtime_receipt"] = receipt_id
             return CallToolResult(content=[TextContent(type="text", text=str(result))],
                                   structuredContent=data)
+        if "description" not in options and not (fn.__doc__ or "").strip():
+            options["description"] = fn.__name__.replace("_", " ")
         mcp.tool(**options)(wire)
         return fn
     return decorate
@@ -76,7 +69,6 @@ def _has_outcome(result: dict) -> bool:
 
 
 def result_error(tool: str, result) -> dict | None:
-    """One compatibility adapter for old MCP text and explicit domain outcomes."""
     payload = result.model_dump(mode="json")
     texts = [item.text for item in result.content if item.type == "text"]
     outcome = explicit_outcome(payload)
@@ -135,7 +127,6 @@ _KNOWN_REFUSALS = _MOVE_ERRORS | _PRODUCTION_ERRORS | _RESEARCH_ERRORS | {
 
 def command_disposition(tool: str, arguments: dict, payload: dict, error: dict | None,
                         *, readonly: bool, help_command: str = "help") -> dict:
-    """Tell the next model what the reported operation did and how to proceed."""
     outcome = explicit_outcome(payload)
     data = outcome["data"] if outcome is not None else {}
     code = error["code"] if error else None

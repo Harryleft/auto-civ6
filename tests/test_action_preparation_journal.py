@@ -5,11 +5,11 @@ import asyncio
 from mcp.types import RequestParams
 import pytest
 
-from civ_mcp import server
-from civ_mcp.devtools.commands import parse_command
-from civ_mcp.devtools.evidence import CommandError
-from civ_mcp.game_state import GameState
-from civ_mcp.runtime_journal import RuntimeJournal
+from civ_api import server
+from civ_api import parse_command
+from civ_api import CommandError
+from civ_api import GameState
+from civ_api import RuntimeJournal
 from test_royal_contribution import ContributionConn
 from test_server import app_of, make_ctx
 

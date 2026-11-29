@@ -7,9 +7,9 @@ from pathlib import Path
 from lupa.lua51 import LuaRuntime
 import pytest
 
-from civ_mcp import server
-from civ_mcp.devtools.commands import parse_command
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import parse_command
+from civ_api import GameState
 from test_server import make_ctx
 
 

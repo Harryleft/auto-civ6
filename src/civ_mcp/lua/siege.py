@@ -1,9 +1,3 @@
-"""Unit-versus-city combat, using native preview and scoped CombatVisEnd.
-
-Cities are district defenders, not their garrisons. Keep their receipt separate
-from unit HP followups, including when a melee capture replaces the city ID.
-"""
-
 import json
 import re
 
@@ -135,7 +129,6 @@ local function siegeEligible(r,actor)
  local def=preview[CombatResultParameters.DEFENDER]
  assert(type(atk)=="table" and siegeSame(atk[CombatResultParameters.ID],a.component)
   and type(def)=="table" and siegeSame(def[CombatResultParameters.ID],s.center),"PREVIEW_TARGET_CHANGED")
- -- Eligibility/preview are native calls too. Recheck facts at the entry boundary.
  local after=siegeCity(r.x,r.y)
  for _,k in ipairs({"owner","id","wall","garrison"}) do assert(after[k]==s[k],"CITY_CHANGED") end
  assert(siegeSame(after.center,s.center) and sameScope(r),"FINAL_IDENTITY_CHANGED")
@@ -146,7 +139,6 @@ end
 
 
 def build_city_attack_branch(unit_id: int, x: int, y: int, token: str) -> str:
-    """Embedded after attack-mode classification, before looking for units."""
     template = '''
 local siegeKnown,siegeTarget=pcall(function()
  return CityManager and CityManager.GetCityAt and CityManager.GetCityAt(__X__,__Y__)
@@ -163,8 +155,6 @@ __CONTEXT__
   r.actor=siegeActor(unit)
   assert(r.actor.id%65536==__UNIT__%65536 and (__UNIT__<65536 or r.actor.id==__UNIT__),"ACTOR_CHANGED")
   r.city=siegeCity(r.x,r.y)
-  -- GDRs have both native melee and ranged combat. A defeated adjacent city
-  -- needs MOVE_TO+ATTACK to capture; another ranged shot only spends the turn.
   if unitInfo.UnitType=="UNIT_GIANT_DEATH_ROBOT" and r.city.wall==0 and r.city.garrison==0
    and Map.GetPlotDistance(r.actor.x,r.actor.y,r.x,r.y)==1 then r.melee=true end
   assert(r.melee or r.city.wall>0 or r.city.garrison>0,"CITY_ALREADY_DEFEATED")
@@ -200,8 +190,6 @@ __CONTEXT__
  local final,reason=pcall(function()
   assert(armed,"OBSERVER_UNKNOWN")
   local known,winner=pcall(function() return Game.GetWinningTeam() end)
-  -- Missing terminal APIs must not break ordinary combat, but cannot prove
-  -- that a later victory arose after this request entered the engine.
   r.activeBefore=known and scopeInteger(winner) and winner==-1
   siegeEligible(r,unit)
  end)
@@ -221,7 +209,6 @@ end
 
 
 def build_city_attack_observation(unit_id: int, token: str) -> str:
-    """Use the receipt when present; otherwise continue ordinary unit followup."""
     template = '''
 if __civmcpSiege and __civmcpSiege.token==__TOKEN__ then
 __CONTEXT__
@@ -243,9 +230,6 @@ __CONTEXT__
     and siegeSame(a.component,r.actor.component) and not r.removed,"ACTOR_CHANGED")
   else assert(r.removed,"ACTOR_UNKNOWN") end
   local captured=r.melee and a and s.owner==r.owner and a.x==r.x and a.y==r.y
-  -- Winning a final coastal capture can stop movement on the adjacent sea
-  -- tile. Only the same witnessed capture and official conquest outcome
-  -- replace arrival evidence; an ordinary owner transition still waits.
   local terminalCaptured=false
   if not captured and r.activeBefore and r.melee and a and a.hp>0 and s.owner==r.owner
    and Map.GetPlotDistance(a.x,a.y,r.x,r.y)==1 then
@@ -253,8 +237,6 @@ __CONTEXT__
    siegeActorIdentity(r,actor);siegeCityIdentity(r)
    assert(not r.invalid,"CAPTURE_ID_CHANGED")
    if known and conquest then
-    -- Read the official tuple again, then recheck the captured entities.
-    -- A valid conflict is sticky even when another getter is unavailable.
     known,conquest=pcall(siegeConquest,r)
     siegeActorIdentity(r,actor);siegeCityIdentity(r)
     assert(not r.invalid,"CAPTURE_ID_CHANGED")
@@ -271,8 +253,6 @@ __CONTEXT__
    end
   end
   if not captured and not terminalCaptured then
-   -- Owner transition can precede the final move into the captured city.
-   -- Keep observing that allowed intermediate state; do not latch it invalid.
    assert(not (r.melee and s.owner==r.owner),"CAPTURE_POSITION_UNCONFIRMED")
    if s.owner~=r.city.owner or s.id~=r.city.id or not siegeSame(s.center,r.city.center) then r.invalid=true end
    assert(not r.invalid,"CITY_ID_CHANGED")

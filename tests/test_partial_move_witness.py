@@ -1,19 +1,20 @@
 """Observed T69 interrupted movement through public GameState and Lua 5.1."""
+from civ_api import patch_runtime
 
 import asyncio
 
 import pytest
 from lupa.lua51 import LuaError as NativeLuaError
 
-from civ_mcp.connection import LuaError
-from civ_mcp.game_state import GameState
+from civ_api import LuaError
+from civ_api import GameState
 from test_move_target_lua import TargetMovementConn
 
 
 @pytest.fixture(autouse=True)
 def short_confirmation(monkeypatch):
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT", 0.015)
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_INTERVAL", 0.001)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_TIMEOUT", 0.015)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_INTERVAL", 0.001)
 
 
 class InterruptedMoveConn(TargetMovementConn):

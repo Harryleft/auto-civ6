@@ -1,13 +1,3 @@
-"""Persistent, reconnectable FireTuner connection to Civilization VI.
-
-Wraps tuner_client.py into a stateful connection manager with:
-- Lua state index discovery (GameCore_Tuner, InGame)
-- asyncio lock for serializing commands
-- Request-correlated multi-line response collection
-- Output prefix parsing (O\x00<context>: <value>)
-- Explicit reconnection and no automatic command replay
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -22,15 +12,14 @@ log = logging.getLogger(__name__)
 
 
 class LuaError(Exception):
-    """Raised when Lua code execution returns an error."""
+    pass
 
 
 class LuaStateUnavailable(ConnectionError):
-    """Exact state discovery proved that no command could be submitted."""
+    pass
 
 
 class GameConnection:
-    """Persistent FireTuner TCP connection to Civ 6."""
 
     def __init__(self, host: str = "127.0.0.1", port: int = 4318):
         self.host = host
@@ -38,7 +27,7 @@ class GameConnection:
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._lock = asyncio.Lock()
-        self.lua_states: dict[int, str] = {}  # index -> name
+        self.lua_states: dict[int, str] = {}
         self.gamecore_index: int | None = None
         self.ingame_index: int | None = None
         self.send_attempts = 0
@@ -50,7 +39,6 @@ class GameConnection:
         return self._writer is not None and not self._writer.is_closing()
 
     async def connect(self) -> None:
-        """Connect and discover context indexes; retire unsuccessful handshakes."""
         try:
             self._reader, self._writer = await tuner_client.connect(self.host, self.port)
             app_identity, raw_states = await tuner_client.handshake(self._reader, self._writer)
@@ -102,23 +90,16 @@ class GameConnection:
                 pass
 
     async def ensure_connected(self) -> None:
-        """Connect (or reconnect) if not connected. Raises ConnectionError on failure."""
         if self.is_connected:
             return
         log.info("Connecting to Civ 6...")
         await self.connect()
 
     async def reconnect(self) -> None:
-        """Force a fresh connection and re-discover Lua states."""
         await self.disconnect()
         await self.connect()
 
     async def rediscover_states(self, timeout: float = 5.0) -> None:
-        """Perform one bounded discovery, serialized with normal commands.
-
-        Reuse the established handshake instead of probing numeric contexts.
-        No gameplay chunk is submitted or replayed by this explicit refresh.
-        """
         async with asyncio.timeout(timeout):
             async with self._lock:
                 try:
@@ -128,11 +109,6 @@ class GameConnection:
                     raise
 
     async def _ensure_game_states(self) -> None:
-        """Ensure we have GameCore and InGame state indexes.
-
-        If connected but missing game states (e.g. connected at main menu),
-        reconnect to re-discover states now that a game may be loaded.
-        """
         await self.ensure_connected()
         if self.gamecore_index is None or self.ingame_index is None:
             log.info("Game states not found, reconnecting to re-discover...")
@@ -144,27 +120,18 @@ class GameConnection:
             )
 
     async def execute_read(self, lua_code: str, timeout: float = 5.0) -> list[str]:
-        """Execute in GameCore; context indexes are resolved under the command lock."""
         return await self._execute_and_collect("GameCore_Tuner", lua_code, timeout)
 
     async def execute_write(self, lua_code: str, timeout: float = 5.0) -> list[str]:
-        """Execute in InGame once. A lost response never causes automatic replay."""
         return await self._execute_and_collect("InGame", lua_code, timeout)
 
     async def execute_in_state(self, state_index: int, lua_code: str, timeout: float = 5.0) -> list[str]:
-        """Execute once in a known Lua context, including MainMenu."""
         return await self._execute_and_collect(state_index, lua_code, timeout)
 
     async def execute_in_named_state(self, name: str, lua_code: str, timeout: float = 5.0) -> list[str]:
-        """Resolve one exact native context under the command lock; never guess."""
         return await self._execute_and_collect(name, lua_code, timeout)
 
     async def _execute_and_collect(self, state_index: int | str, lua_code: str, timeout: float) -> list[str]:
-        """Serialize connection discovery and execution; retire uncertain streams.
-
-        GameCore is also used for mutations by some game tools, so context name
-        alone cannot establish idempotence. No Lua chunk is automatically replayed.
-        """
         async with self._lock:
             try:
                 await self.ensure_connected()
@@ -190,13 +157,9 @@ class GameConnection:
     async def _locked_execute(
         self, state_index: int, lua_code: str, timeout: float
     ) -> list[str]:
-        """Inner execute — must be called while holding self._lock."""
         assert self._reader is not None
         assert self._writer is not None
 
-        # Keep print local to this request. Late event callbacks retain their old
-        # prefix, so they cannot become a later command's output or completion.
-        # Legacy builder sentinels remain harmless data inside this boundary.
         if self.controller_epoch is None:
             token = uuid.uuid4().hex
         else:
@@ -222,8 +185,6 @@ end"""
 
         lines: list[str] = []
         try:
-            # Sending and reading share one deadline. A cancelled partial frame
-            # is retired by _execute_and_collect, never drained or replayed.
             async with asyncio.timeout(timeout):
                 enter_untracked_send()
                 self.send_attempts += 1
@@ -241,7 +202,6 @@ end"""
                         value = text[len(output_prefix):]
                         if value.strip() != SENTINEL:
                             lines.append(value)
-                    # Ignore acks, unsolicited prints and other requests' output.
         except TimeoutError as exc:
             raise TimeoutError(
                 f"Incomplete response from Civ 6 within {timeout:.1f}s "
@@ -250,18 +210,11 @@ end"""
 
 
 def _parse_output(payload: str) -> str | None:
-    """Extract value from a print() output message.
-
-    Format: O\\x00<context_name>: <value>
-    Returns the value part, or None if not an output message.
-    """
     if not payload.startswith("O"):
         return None
 
-    # Find the ': ' separator after the context name
     sep = payload.find(": ", 2)
     if sep >= 0:
         return payload[sep + 2 :]
 
-    # Fallback: strip the O and null byte prefix
     return payload.lstrip("O").lstrip("\x00").strip()

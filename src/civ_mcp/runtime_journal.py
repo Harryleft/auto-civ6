@@ -1,5 +1,3 @@
-"""Write-ahead request ownership for the local Runtime controller."""
-
 import json
 import sqlite3
 from contextlib import closing
@@ -30,7 +28,6 @@ class RuntimeJournal:
             acquire(lease)
             db = sqlite3.connect(self.path, timeout=0, autocommit=sqlite3.LEGACY_TRANSACTION_CONTROL)
             try:
-                # A command may reach Civ VI as soon as its record commits.
                 db.execute("PRAGMA synchronous=FULL")
                 db.execute("CREATE TABLE IF NOT EXISTS pending ("
                            "id INTEGER PRIMARY KEY AUTOINCREMENT, epoch INTEGER NOT NULL, session TEXT NOT NULL, "
@@ -45,8 +42,6 @@ class RuntimeJournal:
                                "CHECK(state IN ('recorded','submitting','unknown','settled','retired'))")
                 if "retirement_reason" not in columns:
                     db.execute("ALTER TABLE pending ADD COLUMN retirement_reason TEXT")
-                # The lease excludes all former controllers. Even a recorded-only
-                # legacy row is preserved when the previous process cannot testify.
                 db.execute("UPDATE pending SET state='unknown' WHERE state IN ('recorded','submitting')")
                 db.execute("UPDATE pending SET state='retired' WHERE retired_by IS NOT NULL AND state='unknown'")
                 db.execute("CREATE TABLE IF NOT EXISTS native_action (id INTEGER PRIMARY KEY, witness TEXT NOT NULL)")
@@ -56,7 +51,6 @@ class RuntimeJournal:
                 db.execute("CREATE TABLE IF NOT EXISTS delivery ("
                            "id INTEGER PRIMARY KEY, receipt TEXT NOT NULL)")
                 epoch = db.execute("INSERT INTO epochs DEFAULT VALUES").lastrowid
-                # Keep the high-water mark in sqlite_sequence, without a row per launch.
                 db.execute("DELETE FROM epochs")
                 db.commit()
             except BaseException:
@@ -80,7 +74,6 @@ class RuntimeJournal:
         return self._inspect(self._read, [])
 
     def requests_before_dispatch(self) -> list[dict]:
-        """Under the tool lock, an earlier call can no longer finish its transaction."""
         records = self.requests()
         if any(row["state"] in {"recorded", "submitting"} for row in records):
             with self._db:
@@ -110,7 +103,6 @@ class RuntimeJournal:
 
     @staticmethod
     def _read(db) -> list[dict]:
-        # A read-only status call may inspect an older database before claim() migrates it.
         cursor = db.execute("SELECT * FROM pending WHERE retired_by IS NULL ORDER BY id")
         cursor.row_factory = sqlite3.Row
         requests = []
@@ -165,8 +157,6 @@ class RuntimeJournal:
                 raise ValueError("The journal cannot bind a new action to this request")
 
     def bind_confirmation(self, original: dict, client_id: str) -> None:
-        # The dispatcher holds the controller lease and tool lock. Keep the
-        # original write ID and bind each later readback RPC to the same row.
         ids = original.get("confirmation_client_request_ids", [])
         if client_id in ids:
             return
@@ -204,12 +194,10 @@ class RuntimeJournal:
         self._db.execute("DELETE FROM native_action WHERE id=?", (journal_id,))
 
     def settle_request(self, original: dict, result) -> int:
-        """A detached probe can deliver exactly one observed original."""
         return self.deliver(original["tool"], result, {original["journal_id"]}, probe=True)
 
     def deliver(self, tool: str, result: str, ids: set[int], *, probe: bool = False,
                 retirement_reason: str | None = None, discard_id: int | None = None) -> int:
-        """Persist the evidence and transition only its identified owners atomically."""
         with self._db:
             requests = [row for row in self.requests() if row["journal_id"] in ids]
             if not requests or len(requests) != len(ids):
@@ -233,7 +221,6 @@ class RuntimeJournal:
                         "WHERE id=? AND state='unknown' AND retired_by IS NULL",
                         (receipt_id, retirement_reason, number))
                 elif number == discard_id and row["state"] == "recorded" and row["controller_epoch"] == self.epoch:
-                    # A definite refusal/no-op can still need a client delivery.
                     self._discard(number, False)
                     continue
                 else:

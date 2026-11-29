@@ -8,7 +8,7 @@ import re
 
 import pytest
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 
 class CityAttackEngine:
@@ -51,7 +51,7 @@ class CityAttackEngine:
 
 
 def test_native_city_command_witness_confirms_shot_without_claiming_missing_target_killed(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, "ACTION_CONFIRM_TIMEOUT", 0.01)
     engine = CityAttackEngine()
     state = GameState(engine)
@@ -66,7 +66,7 @@ def test_native_city_command_witness_confirms_shot_without_claiming_missing_targ
 
 
 def test_empty_target_and_idle_without_native_witness_remain_unknown(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, "ACTION_CONFIRM_TIMEOUT", 0.01)
     engine = CityAttackEngine(witness=False)
     state = GameState(engine)
@@ -76,7 +76,7 @@ def test_empty_target_and_idle_without_native_witness_remain_unknown(monkeypatch
 
 
 def test_non_numeric_city_center_identity_cannot_confirm_shot(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, "ACTION_CONFIRM_TIMEOUT", 0.01)
     class MalformedCenter(CityAttackEngine):
         async def execute_write(self, code):
@@ -96,7 +96,7 @@ def test_non_numeric_city_center_identity_cannot_confirm_shot(monkeypatch):
 
 
 def test_conflicting_core_status_does_not_confirm_native_started_command(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, "ACTION_CONFIRM_TIMEOUT", 0.01)
     class ConflictingCore(CityAttackEngine):
         async def execute_write(self, code):
@@ -111,7 +111,7 @@ def test_conflicting_core_status_does_not_confirm_native_started_command(monkeyp
 
 @pytest.fixture
 def fast_confirmation(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, "ACTION_CONFIRM_TIMEOUT", 0.01)
 
 

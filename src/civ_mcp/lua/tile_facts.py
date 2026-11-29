@@ -1,5 +1,3 @@
-"""Pure tile purchase facts shared by quote and action preflight."""
-
 LUA_TILE_PURCHASE_FACTS = '''
 local function tilePurchaseQuote(city,owner,plot)
  local function amount(fn)

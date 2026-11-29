@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from civ_mcp import server
+from civ_api import server
 
 
 class PendingGame:

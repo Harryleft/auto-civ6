@@ -1,5 +1,3 @@
-"""Game lifecycle — popup dismissal, save/load, raw Lua execution."""
-
 from __future__ import annotations
 
 import asyncio
@@ -24,7 +22,6 @@ SAVE_POLL_INTERVAL = 0.2
 
 @dataclass(frozen=True)
 class NativeTransition:
-    """Native facts for sequencing; message is presentation only."""
 
     status: Literal["confirmed", "not_submitted", "submitted", "unknown"]
     message: str
@@ -33,7 +30,6 @@ class NativeTransition:
 
 
 class DiplomacyViewCleanup:
-    """One explicit native Close with a callback receipt; never replay uncertainty."""
 
     def __init__(self) -> None:
         self.token: str | None = None
@@ -55,10 +51,8 @@ class DiplomacyViewCleanup:
         if confirming:
             observe_submission(self.journal_id)
         token = self.token or uuid.uuid4().hex
-        # The receipt belongs to this context and attempt. It proves the native
-        # callback returned; hidden alone cannot prove UninitializeView ran.
         source = f"""
--- DIPLOMACY_NATIVE_CLOSE: no diplomatic responses or direct event release
+-- DIPLOMACY_NATIVE_CLOSE
 local token = {json.dumps(token)}
 local confirming = {str(confirming).lower()}
 local function report(status, detail)
@@ -120,7 +114,6 @@ else
 end
 print("{SENTINEL}")
 """
-        # Store before the invocation. A missing response might follow Close.
         if not confirming:
             if journal_id is None:
                 self.journal_id = enter_submission()
@@ -153,7 +146,6 @@ print("{SENTINEL}")
 
 
 def clear_save_listing() -> None:
-    """Retire displayed indexes when the world is replaced."""
     _filesystem_save_names.clear()
 
 
@@ -172,7 +164,6 @@ INFORMATION_POPUPS = (
 
 @dataclass
 class PopupAttempt:
-    """Identify the most recent native write in one explicit dismissal."""
 
     token: str | None = None
     context: str = "InGame"
@@ -237,10 +228,9 @@ print("{SENTINEL}")
 
 
 async def visible_information_popups(conn: GameConnection) -> list[str] | None:
-    """Read known information overlays; incomplete visibility remains unknown."""
     names = ", ".join(json.dumps(name) for name in INFORMATION_POPUPS)
     lines = await conn.execute_write(f"""
--- INFORMATION_POPUPS: read-only, independent of engine/UI turn readiness
+-- INFORMATION_POPUPS
 local known = true
 for _, name in ipairs({{{names}}}) do
     local ok, visible = pcall(function()
@@ -266,8 +256,6 @@ print("{lq.SENTINEL}")
 
 
 def _native_popup_close(name: str, token: str) -> str:
-    # Tech/civic OnClose is the button callback (TryClose), whereas its Close
-    # clears the whole private queue. Never mutate that queue from MCP.
     callback = "OnClose" if name == "TechCivicCompletedPopup" else "Close"
     fallback = "" if name == "TechCivicCompletedPopup" else 'if type(callback) ~= "function" then callback = OnClose end'
     return f"""
@@ -307,22 +295,11 @@ print("{lq.SENTINEL}")
 
 async def dismiss_popup_result(conn: GameConnection, diplomacy_cleanup: DiplomacyViewCleanup | None = None,
                                attempt: PopupAttempt | None = None) -> NativeTransition:
-    """Explicitly close information overlays through their native callbacks.
-
-    State discovery is by exact name, never guessed indexes. A successful
-    callback is not a closed-popup fact until that context is proven hidden.
-    """
     dismissed = []
     attempt = attempt or PopupAttempt()
     cleanup = diplomacy_cleanup or DiplomacyViewCleanup()
     cleanup_result = None
 
-    # Phase 1: Single batched InGame call — handles most cases in one roundtrip.
-    # Covers: diplomacy screens, generic popups, world congress, boosts, etc.
-    # NOTE: ExclusivePopupManager popups (NaturalDisaster, NaturalWonder,
-    # WonderBuilt, EraComplete, RockBand, ProjectBuilt) are handled ONLY in
-    # Phase 2 via Close() in their own Lua state.  Phase 1's SetHide() breaks
-    # Phase 2's IsHidden check without releasing the PopupManager lock.
     popup_names = [
         "InGamePopup",
         "GenericPopup",
@@ -330,9 +307,6 @@ async def dismiss_popup_result(conn: GameConnection, diplomacy_cleanup: Diplomac
         "BoostUnlockedPopup",
         "GreatWorkShowcase",
     ]
-    # Results acknowledgment replaces the old automatic end-turn unlock.
-    # Match notifications before requesting the operation, and report only
-    # entries confirmed gone/dismissed afterward. Sessions still need votes.
     checks = ["""
 do
     local me = Game.GetLocalPlayer()
@@ -388,9 +362,6 @@ end
             f'  else table.insert(receipt.controls, "{name}"); print("POPUP_BATCH_WAITING") end '
             f"end end"
         )
-    # Detect the view even when hidden: SetHide in older clients could leave
-    # InitializeView's event reference owned. Native Close below is guarded by
-    # fresh session/deal facts; it never supplies a diplomatic response.
     checks.append(
         'do local dv = ContextPtr:LookUpControl("/InGame/DiplomacyActionView") '
         'if dv then print("DIPLOMACY_VIEW_PRESENT") end '
@@ -398,17 +369,12 @@ end
         '  print("PENDING|DiplomacyActionView") '
         "end end"
     )
-    # NOTE: DiplomacyDealView is NOT dismissed here — it represents an
-    # incoming trade deal offer that the agent must accept/reject via
-    # get_pending_trades + respond_to_trade.  Dismissing it silently kills
-    # the offer (e.g. incoming delegations from other civs).
     checks.append(
         'do local ddv = ContextPtr:LookUpControl("/InGame/DiplomacyDealView") '
         "if ddv and not ddv:IsHidden() then "
         '  print("PENDING|DiplomacyDealView") '
         "end end"
     )
-    # Camera reset for cinematic mode
     checks.append(
         "local mode = UI.GetInterfaceMode() "
         "if mode == InterfaceModeTypes.CINEMATIC then "
@@ -457,7 +423,7 @@ print("{lq.SENTINEL}")
                 elif "UnitPromotion" in line:
                     pending_promotion = True
     except ConnectionError:
-        raise  # dead transport is not "no popups" — surface it
+        raise
     except Exception as e:
         log.debug("Phase 1 dismiss failed: %s", e)
         return NativeTransition("unknown", f"Popup dismissal batch incomplete: {e}; outcome unknown.")
@@ -465,14 +431,11 @@ print("{lq.SENTINEL}")
     if diplomacy_view_present or pending_diplomacy or cleanup.pending:
         cleanup_result = await cleanup.close(conn)
         if cleanup_result.status == "unknown":
-            # 外交关闭已有专属回执所有者，未确认时不再进入其他弹窗写入阶段。
             notice = ". Also: diplomacy session active — use respond_to_diplomacy." if pending_diplomacy else ""
             return NativeTransition("unknown", cleanup_result.message + notice)
 
     unknown = None
     try:
-        # One budget covers discovery and every queued native callback. This is
-        # explicit dismissal, never a background probe or a replay of end-turn.
         async with asyncio.timeout(15.0):
             visible = await visible_information_popups(conn)
             if visible is None:
@@ -506,7 +469,6 @@ print("{lq.SENTINEL}")
     except (ConnectionError, TimeoutError, LuaError) as exc:
         unknown = f"Information popup close incomplete: {exc}; outcome unknown."
 
-    # 展示文案还可能包含明确未提交的外交关闭或待选晋升，不据文案判定未知。
     uncertain = unknown is not None
     if cleanup_result is not None and cleanup_result.status == "confirmed":
         dismissed.append("DiplomacyActionView (native Close)")
@@ -518,14 +480,8 @@ print("{lq.SENTINEL}")
     if pending_promotion:
         unknown = (unknown + " " if unknown else "") + "Promotion notification retained: a choice remains or eligibility is unavailable; use get_unit_promotions."
 
-    # Final phase: dismiss Windows-level crash dialogs (Firaxis Crash
-    # Reporter, Unhandled Exception).  These are Win32 dialogs that appear
-    # on top of the game after EXCEPTION_ACCESS_VIOLATION crashes — the
-    # game keeps running but Lua calls return degraded data until dismissed.
     from . import game_launcher
 
-    # OS dialog dismissal has no Lua receipt. A cancelled Windows call must
-    # not be reconciled using evidence from an earlier Lua phase.
     lua_token = attempt.token
     if sys.platform == "win32":
         enter_submission(external=True)
@@ -557,31 +513,17 @@ print("{lq.SENTINEL}")
 
 
 async def dismiss_popup(conn: GameConnection, diplomacy_cleanup: DiplomacyViewCleanup | None = None) -> str:
-    """保留原有底层字符串接口；运行层消费结构化状态。"""
     return (await dismiss_popup_result(conn, diplomacy_cleanup)).message
 
 
-# ------------------------------------------------------------------
-# Save / Load
-# ------------------------------------------------------------------
-
-
 def _lua_escape(value: str) -> str:
-    """Escape a string for interpolation into a double-quoted Lua string."""
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
-# Names from the most recently displayed listing, from either filesystem or
-# native enumeration. An index always refers to that exact displayed snapshot.
 _filesystem_save_names: list[str] = []
 
 
 async def save_game_result(conn: GameConnection, name: str) -> NativeTransition:
-    """Submit once; require native SaveComplete and the exact fresh file.
-
-    Network.SaveGame only acknowledges submission. Never replay a lost
-    request: its file may still finish writing after FireTuner disconnects.
-    """
     from civ_mcp import checkpoints
 
     error = _validate_save_name(name)
@@ -604,17 +546,11 @@ async def save_game_result(conn: GameConnection, name: str) -> NativeTransition:
     except (ValueError, OSError) as exc:
         return NativeTransition("not_submitted", f"Error: Save path unavailable; no save submitted: {exc}",
                                 submitted=False, code="SAVE_PATH_UNAVAILABLE")
-    # The installed native automation tests explicitly wait for SaveComplete.
-    # It has no filename argument, so arm before our single request, bind the
-    # listener to this token, and also require this exact file to become fresh.
-    # No end-turn/save request may overlap this serialized active-turn operation.
     token = uuid.uuid4().hex
     popup_names = ", ".join(json.dumps(name) for name in INFORMATION_POPUPS)
     code = f"""
 local prior = __civmcpSaveCompletion;
 if prior and not prior.done then print("MCP_SAVE_PENDING"); print("{lq.SENTINEL}"); return; end;
--- This tool saves confirmed active turns. Do not release the end-game pause
--- or enter One More Turn to make a terminal save possible.
 local stateOK, terminal = pcall(function()
   local winner = Game.GetWinningTeam();
   assert(winner == nil or type(winner) == "number" and winner == winner
@@ -626,7 +562,6 @@ local stateOK, terminal = pcall(function()
 end);
 if not stateOK then print("MCP_SAVE_STATE_UNAVAILABLE"); print("{lq.SENTINEL}"); return; end;
 if terminal then print("MCP_SAVE_TERMINAL"); print("{lq.SENTINEL}"); return; end;
--- 在同一原生调用中检查动画与弹窗，避免检查后到保存前出现界面竞态。
 local uiKnown, blockingPopup = pcall(function()
   for _, name in ipairs({{{popup_names}}}) do
     local c = ContextPtr:LookUpControl("/InGame/" .. name);
@@ -670,8 +605,6 @@ gf.Type = SaveTypes.SINGLE_PLAYER;
 gf.IsAutosave = false;
 gf.IsQuicksave = false;
 local ok, result = pcall(function() return Network.SaveGame(gf); end);
--- Entering SaveGame may start a write even if it throws or returns false.
--- Only the SaveComplete handler supplies completion evidence.
 print("MCP_SAVE|" .. tostring(ok and result ~= false));
 if not ok then print("MCP_SAVE_ERROR|" .. tostring(result)); end;
 print("{lq.SENTINEL}");
@@ -682,8 +615,6 @@ local q = __civmcpSaveCompletion;
 print("MCP_SAVE_COMPLETE|" .. tostring(q and q.token == "{token}" and q.done == true));
 print("{lq.SENTINEL}");
 """
-    # The record must already be unusable to a separate Runtime before the
-    # game can enter SaveGame. A local permission failure cannot race a write.
     try:
         previous = checkpoints.disarm_checkpoint(name)
     except OSError as exc:
@@ -693,9 +624,6 @@ print("{lq.SENTINEL}");
             submitted=False, code="CHECKPOINT_RECORD_UNWRITABLE",
         )
     deadline = asyncio.get_running_loop().time() + SAVE_CONFIRM_TIMEOUT
-    # Reserve a little of the same total budget for listener cleanup. A dead
-    # transport cannot guarantee cleanup; the unresolved latch still refuses
-    # another save until explicit recovery instead of accepting a late event.
     cleanup_budget = min(0.5, SAVE_CONFIRM_TIMEOUT / 4)
     submitted = None
     try:
@@ -782,24 +710,15 @@ print("{lq.SENTINEL}");
 
 
 async def save_game(conn: GameConnection, name: str) -> str:
-    """Display wrapper; sequencing uses the native transition facts."""
     return (await save_game_result(conn, name)).message
 
 
-
 async def list_saves(conn: GameConnection) -> str:
-    """List available saves (normal + autosave).
-
-    Uses filesystem scan (reliable — finds all save types including
-    autosaves and quicksaves). Falls back to Lua query if filesystem
-    scan finds nothing.
-    """
     _filesystem_save_names.clear()
     result = _list_saves_filesystem()
     if "No saves found" not in result:
         return result
 
-    # Fallback: Lua-based query (may miss autosaves/quicksaves)
     lua_result = await _list_saves_lua(conn)
     if lua_result is not None:
         return lua_result
@@ -807,7 +726,6 @@ async def list_saves(conn: GameConnection) -> str:
 
 
 async def _list_saves_lua(conn: GameConnection) -> str | None:
-    """Try Lua-based save enumeration. Returns None on failure."""
     try:
         await conn.execute_write(
             f"if not ExposedMembers then ExposedMembers = {{}} end; "
@@ -847,7 +765,7 @@ async def _list_saves_lua(conn: GameConnection) -> str | None:
             if any(l.startswith("COUNT|") or l == "EMPTY" for l in check_lines):
                 results = [l for l in check_lines if l.startswith("SAVE|")]
                 if not results:
-                    return None  # empty — fall through to filesystem
+                    return None
                 lines_out = ["Available saves (use load_save with the index number):"]
                 names = []
                 for index, r in enumerate(results, 1):
@@ -865,31 +783,28 @@ async def _list_saves_lua(conn: GameConnection) -> str | None:
                 _filesystem_save_names[:] = names
                 return "\n".join(lines_out)
     except ConnectionError:
-        raise  # dead transport is not "no saves" — surface it
+        raise
     except Exception:
         pass
-    return None  # timed out or error — fall through to filesystem
+    return None
 
 
 def _list_saves_filesystem() -> str:
-    """Scan the save directory on disk (always works)."""
     import glob
     import os
 
     from .game_launcher import SAVE_DIR
 
-    save_base = os.path.dirname(SAVE_DIR)  # .../Saves/Single
+    save_base = os.path.dirname(SAVE_DIR)
     all_saves: list[tuple[float, str]] = []
 
-    # Autosaves
     for f in glob.glob(os.path.join(SAVE_DIR, "*.Civ6Save")):
         all_saves.append((os.path.getmtime(f), os.path.basename(f)))
 
-    # Normal saves (parent directory)
     for f in glob.glob(os.path.join(save_base, "*.Civ6Save")):
         all_saves.append((os.path.getmtime(f), os.path.basename(f)))
 
-    all_saves.sort(reverse=True)  # newest first
+    all_saves.sort(reverse=True)
     _filesystem_save_names.clear()
     if not all_saves:
         return "No saves found on filesystem."
@@ -905,7 +820,6 @@ def _list_saves_filesystem() -> str:
 
 
 def _validate_save_name(save_name: str) -> str | None:
-    """Reject path-like or control-character input before sending it to Lua."""
 
     if not isinstance(save_name, str) or not save_name.strip():
         return "Error: save name must be a non-empty filename."
@@ -922,11 +836,6 @@ def _validate_save_name(save_name: str) -> str | None:
 
 
 async def is_in_frontend(conn: GameConnection, *, timeout: float = 5.0) -> bool | None:
-    """Read the native frontend fact from a freshly discovered named context.
-
-    World indexes can remain in the directory after returning to the menu.
-    Neither their presence nor MainMenu's presence proves the current mode.
-    """
     try:
         async with asyncio.timeout(timeout):
             while True:
@@ -938,7 +847,7 @@ async def is_in_frontend(conn: GameConnection, *, timeout: float = 5.0) -> bool 
                     if index is None:
                         return None
                     lines = await conn.execute_in_state(index, f"""
--- MCP_FRONTEND_STATUS: read-only native frontend fact
+-- MCP_FRONTEND_STATUS
 local ok, value = pcall(function() return UI.IsInFrontEnd(); end);
 if not ok or type(value) ~= "boolean" then print("MCP_FRONTEND|UNKNOWN");
 else print("MCP_FRONTEND|" .. tostring(value)); end;
@@ -946,9 +855,6 @@ print("{lq.SENTINEL}");
 """, timeout=timeout)
                     break
                 except OSError:
-                    # FireTuner can briefly refuse a replacement client while
-                    # retiring the old one. Retry only discovery/native reads,
-                    # within the same deadline; exit/load are never replayed.
                     await asyncio.sleep(0.2)
     except (TimeoutError, LuaError):
         return None
@@ -961,12 +867,6 @@ print("{lq.SENTINEL}");
 
 
 async def return_to_main_menu_result(conn: GameConnection, *, timeout: float = 30.0) -> NativeTransition:
-    """Submit at most one native exit, then confirm only through native facts.
-
-    The caller must serialize session replacement and retain its gate after an
-    unknown outcome. This helper never kills, launches, loads or resets state.
-    Its complete discovery/submit/confirmation budget is capped at 30 seconds.
-    """
     attempted = False
     try:
         async with asyncio.timeout(min(timeout, 30.0)):
@@ -979,7 +879,7 @@ async def return_to_main_menu_result(conn: GameConnection, *, timeout: float = 3
             if index is None:
                 return NativeTransition("not_submitted", "Error: InGame Lua state unavailable; no exit sent.")
             code = f"""
--- MCP_MENU_EXIT: submit once; never replay after a lost response
+-- MCP_MENU_EXIT:
 local ok, frontend = pcall(function() return UI.IsInFrontEnd(); end);
 if not ok or type(frontend) ~= "boolean" then
   print("MCP_MENU_EXIT|UNAVAILABLE"); print("{lq.SENTINEL}"); return;
@@ -1014,19 +914,12 @@ print("{lq.SENTINEL}");
 
 
 async def return_to_main_menu(conn: GameConnection, *, timeout: float = 30.0) -> str:
-    """Compatibility display wrapper for the typed native transition."""
     return (await return_to_main_menu_result(conn, timeout=timeout)).message
 
 
 async def load_save_from_frontend_result(
     conn: GameConnection, save_name: str, *, verify_target: Callable[[], bool] | None = None,
 ) -> NativeTransition:
-    """Load a save from Civ VI's MainMenu state without GUI automation.
-
-    ``Automation.SetAutoStartEnabled`` asks Civ VI to complete the same
-    post-load Continue action used by the normal menu flow.  The load command
-    is sent exactly once because Civ VI may close FireTuner while accepting it.
-    """
 
     validation_error = _validate_save_name(save_name)
     if validation_error:
@@ -1039,9 +932,6 @@ async def load_save_from_frontend_result(
     if main_menu_index is None:
         return NativeTransition("not_submitted", "Error: MainMenu Lua state is unavailable; refusing UI automation fallback.")
 
-    # Match the native menu: load the complete queried entry, preserving its
-    # Path, FileType and mod metadata. A hand-built descriptor failed the live
-    # checkpoint round trip even though the native requirements check passed.
     save_filename = save_name.removesuffix(".Civ6Save") + ".Civ6Save"
     token = uuid.uuid4().hex
     query = f"""
@@ -1137,8 +1027,6 @@ print("{lq.SENTINEL}");
 
     if len(lines) == 1 and lines[0].startswith("MCP_FRONTEND_NOT_READY|") and lines[0].split("|", 1)[1]:
         return NativeTransition("not_submitted", "Error: Native frontend is not confirmed in the load context; no load sent.")
-    # pcall failing says nothing about whether Network.LoadGame performed its
-    # side effect before raising. Only a normal false result proves rejection.
     if any(line.startswith("MCP_FRONTEND_ERROR|") for line in lines):
         return NativeTransition("unknown",
             f"ERR:OUTCOME_UNKNOWN|Native load for {save_name!r} raised after invocation; "
@@ -1161,18 +1049,10 @@ print("{lq.SENTINEL}");
 
 
 async def load_save_from_frontend(conn: GameConnection, save_name: str) -> str:
-    """Compatibility display wrapper; replacement is owned by GameState."""
     return (await load_save_from_frontend_result(conn, save_name)).message
 
 
 async def load_game_save(conn: GameConnection, save_name: str) -> str:
-    """Load a save by name through Civ VI's native FrontEnd API.
-
-    This operation is intentionally limited to the main menu.  An in-game
-    load would invalidate the current FireTuner world and needs a separate,
-    explicitly verified recovery workflow; silently restarting or navigating
-    the GUI makes the result impossible to prove from scripts.
-    """
 
     validation_error = _validate_save_name(save_name)
     if validation_error:
@@ -1191,7 +1071,6 @@ async def load_game_save(conn: GameConnection, save_name: str) -> str:
 async def execute_lua(
     conn: GameConnection, code: str, context: str = "gamecore"
 ) -> str:
-    """Escape hatch: run arbitrary Lua code."""
     enter_submission()
     if context == "ingame":
         lines = await conn.execute_write(code)

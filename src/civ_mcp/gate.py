@@ -1,5 +1,3 @@
-"""Check a command against the current owners without submitting a new intent."""
-
 from collections.abc import Mapping
 from typing import Protocol
 
@@ -9,7 +7,6 @@ from civ_mcp.snapshot import pending_requests
 
 
 class GateState(Protocol):
-    """Live owner views and the only probes the dispatch gate can request."""
 
     @property
     def popup_pending(self) -> bool: ...
@@ -93,8 +90,6 @@ class Gate:
         if game.save_pending and not capability.allows_pending("save"):
             return self._blocked("save", direct)
 
-        # MCP may confirm Congress before consulting turn/diplomacy owners. A
-        # direct method must not touch Congress when an earlier owner blocks it.
         domains = ("diplomacy", "turn", "congress") if direct else ("congress", "diplomacy", "turn")
         for domain in domains:
             if capability.allows_pending(domain):
@@ -127,7 +122,7 @@ class Gate:
             return None
         unit = entity[0] == "unit"
         if name == game.pending_action_tool or name == "set_city_production" or (name == "unit_action" and unit):
-            return None  # Its own entrypoint checks the full original intent.
+            return None
         unit_id = params.get("unit_id")
         kind = game.pending_action_kind
         dependent = (

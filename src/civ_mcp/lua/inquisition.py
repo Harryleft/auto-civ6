@@ -1,4 +1,3 @@
-"""Authoritative GameCore flag observations for the InGame apostle request."""
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE

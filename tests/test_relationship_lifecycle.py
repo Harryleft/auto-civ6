@@ -1,8 +1,9 @@
 """Public relationship calls retain original native requests across uncertainty."""
+from civ_api import patch_runtime
 import asyncio
 import pytest
 from test_friendship_confirmation_lua import FriendshipConn
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 class RelationshipConn(FriendshipConn):
     def __init__(self):
@@ -16,8 +17,8 @@ UI={IsGameCoreBusy=function() return false end}
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT",0.01)
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_INTERVAL",0.001)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_TIMEOUT",0.01)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_INTERVAL",0.001)
 
 def test_lost_relationship_ack_is_retained_and_repeat_only_confirms():
     async def scenario():
@@ -79,7 +80,7 @@ end
 @pytest.mark.parametrize('failure',['throw','false','cancel'])
 def test_partial_native_phase_never_replays(stage,failure):
     async def scenario():
-        from civ_mcp.connection import LuaError
+        from civ_api import LuaError
         conn=RelationshipConn();gs=GameState(conn)
         native={'request':'RequestSession','response':'AddResponse','close':'CloseSession'}[stage]
         conn.lua.globals().failure_hook=lambda: (_ for _ in ()).throw(asyncio.CancelledError())
@@ -259,7 +260,7 @@ end''')
     asyncio.run(scenario())
 
 def test_public_mcp_repeated_relationship_request_only_confirms():
-    from civ_mcp import server
+    from civ_api import server
     from test_server import make_ctx,app_of
     async def scenario():
         conn=RelationshipConn();ctx=make_ctx();app_of(ctx).game=GameState(conn)

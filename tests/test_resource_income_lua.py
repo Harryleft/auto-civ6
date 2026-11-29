@@ -5,8 +5,8 @@ from dataclasses import replace
 import pytest
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp import lua as lq
-from civ_mcp.game_state import GameState
+from civ_api import lua as lq
+from civ_api import GameState
 
 
 @pytest.mark.parametrize('query', [lq.build_stockpile_query, lq.build_empire_resources_query])

@@ -3,8 +3,8 @@ import asyncio
 
 import pytest
 
-from civ_mcp.game_state import GameState
-from civ_mcp.lua import TurnSnapshot
+from civ_api import GameState
+from civ_api import TurnSnapshot
 from action_scope_support import DEFAULT_SCOPE, scope_rows, with_action_identity
 
 
@@ -231,7 +231,7 @@ def test_confirmation_in_another_world_does_not_clear_unknown():
 
 
 def test_confirmation_budget_counts_a_query_that_never_returns(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, "ACTION_CONFIRM_TIMEOUT", 0.01)
 
     class DelayedEngine(Engine):

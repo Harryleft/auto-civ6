@@ -6,8 +6,8 @@ import pytest
 
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp.game_state import GameState
-from civ_mcp import narrate
+from civ_api import GameState
+from civ_api import narrate
 
 
 class DiplomacyConn:

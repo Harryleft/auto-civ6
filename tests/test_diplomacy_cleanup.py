@@ -2,7 +2,7 @@
 import asyncio
 import pytest
 from lupa.lua51 import LuaRuntime
-from civ_mcp.game_lifecycle import DiplomacyViewCleanup
+from civ_api import DiplomacyViewCleanup
 from test_trade_progress import quick_trade
 
 
@@ -103,7 +103,7 @@ def test_context_mismatch_is_known_zero_submission():
 
 
 def test_propose_trade_keeps_accepted_result_when_close_reply_is_lost(quick_trade):
-    from civ_mcp.game_state import GameState
+    from civ_api import GameState
     from test_trade_progress import TradeConn
     class LostClose(TradeConn):
         lost = False
@@ -187,7 +187,7 @@ class CancelledTradeConn(NativeDiplomacy):
 @pytest.mark.parametrize("first", ["propose_trade", "test_trade"])
 @pytest.mark.parametrize("retry", ["propose_trade", "test_trade"])
 def test_cancel_after_native_close_keeps_original_trade_and_never_resubmits(first, retry, quick_trade):
-    from civ_mcp.game_state import GameState
+    from civ_api import GameState
     from test_trade_progress import TradeConn
     class CancelledClose(TradeConn):
         cancelled=False
@@ -217,7 +217,7 @@ def test_cancel_after_native_close_keeps_original_trade_and_never_resubmits(firs
 
 @pytest.mark.parametrize("entry", ["propose_trade", "test_trade"])
 def test_unrelated_dismiss_cancel_only_confirms_cleanup_before_any_new_trade(entry):
-    from civ_mcp.game_state import GameState
+    from civ_api import GameState
     async def scenario():
         conn = CancelledTradeConn()
         state = GameState(conn)
@@ -230,7 +230,7 @@ def test_unrelated_dismiss_cancel_only_confirms_cleanup_before_any_new_trade(ent
 
 
 def test_unconfirmed_unrelated_cleanup_keeps_gameplay_save_and_turn_gates():
-    from civ_mcp.game_state import GameState
+    from civ_api import GameState
     async def scenario():
         conn = CancelledTradeConn()
         state = GameState(conn)

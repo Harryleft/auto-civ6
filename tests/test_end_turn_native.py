@@ -1,7 +1,7 @@
 """Execute native preconditions atomically in an isolated Lua 5.1 context."""
 import pytest
 from lupa.lua51 import LuaRuntime
-from civ_mcp.lua.notifications import build_end_turn
+from civ_api import build_end_turn
 
 
 class NativeTurn:

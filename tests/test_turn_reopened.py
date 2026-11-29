@@ -3,10 +3,10 @@ import asyncio
 import re
 
 import pytest
-from civ_mcp.game_state import GameState
-from civ_mcp.connection import LuaError
+from civ_api import GameState
+from civ_api import LuaError
 from lupa.lua51 import LuaError as NativeLuaError
-from civ_mcp.lua.turn_readiness import build_turn_readiness_query
+from civ_api import build_turn_readiness_query
 from test_end_turn import GameStateConn, clock
 from test_end_turn_native import NativeTurn
 

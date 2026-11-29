@@ -1,5 +1,3 @@
-"""Native purchase facts shared by candidate reads and pre-submit checks."""
-
 LUA_PURCHASE_FACTS = r'''
 local function purchaseNumber(value)
  return type(value)=="number" and value==value and math.abs(value)<math.huge
@@ -16,8 +14,6 @@ local function purchaseFacts(city,kind,item,currency,withVisibility)
   q.params[CityCommandTypes.PARAM_UNIT_TYPE]=item.Hash
   q.params[CityCommandTypes.PARAM_MILITARY_FORMATION_TYPE]=q.formation
  else q.params[CityCommandTypes.PARAM_BUILDING_TYPE]=item.Hash end
- -- ProductionPanel filters currency BEFORE CanStartCommand: that command can
- -- accept a syntactically valid currency even when this purchase is disabled.
  if currency=="YIELD_GOLD" or item.PurchaseYield==currency then
   q.currency_enabled=item.PurchaseYield==currency
  else
@@ -45,9 +41,6 @@ local function purchaseFacts(city,kind,item,currency,withVisibility)
     reason(translated and text~=key and (tostring(key)..": "..tostring(text)) or key)
    end end
   end
-  -- A generic price may exist for an unsupported currency (e.g. Apostle gold).
-  -- Only expose it for a native offered/allowed currency, or during execution
-  -- where the same native eligibility check must succeed before submitting.
   if q.visible==false and q.can_purchase~=true then reason("NOT_OFFERED")
   else
    local costOK,cost=pcall(function()
@@ -88,8 +81,6 @@ local function purchaseFacts(city,kind,item,currency,withVisibility)
    reason("TRADER_CAPACITY_UNAVAILABLE")
   end
  end
- -- Supplement an opaque native refusal only with observed missing prerequisites.
- -- These diagnostics never grant eligibility or evaluate the full rule system.
  if q.can_purchase==false and q.currency_enabled==true and kind=="UNIT" then
   pcall(function()
    local missing,seen,known,anyPresent={},0,true,false

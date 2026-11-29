@@ -1,10 +1,11 @@
 """Real MCP/GameState/generated Lua; only native game and transport are simulated."""
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx, app_of
 from test_unit_readiness import ReadyConn
 
@@ -69,8 +70,8 @@ end
 
 @pytest.fixture(autouse=True)
 def quick_confirmation(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 def test_lost_reply_repeat_only_confirms_original_through_mcp():

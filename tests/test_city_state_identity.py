@@ -1,8 +1,8 @@
 """Native influence eligibility distinguishes city-states from free cities."""
 import pytest
 from lupa.lua51 import LuaRuntime, LuaError
-from civ_mcp.lua.governance import build_city_states_query, parse_city_states_response
-from civ_mcp.narrate import narrate_city_states
+from civ_api import build_city_states_query, parse_city_states_response
+from civ_api import narrate_city_states
 
 
 def native():

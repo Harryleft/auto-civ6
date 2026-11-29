@@ -1,8 +1,8 @@
 """Compact reports preserve decision facts, unknowns and legacy narration."""
 import json
 
-from civ_mcp import narrate as nr
-from civ_mcp.lua.models import CityInfo, UnitInfo, VictoryPlayerProgress, VictoryProgress
+from civ_api import narrate as nr
+from civ_api import CityInfo, UnitInfo, VictoryPlayerProgress, VictoryProgress
 
 
 def rows(text):

@@ -1,9 +1,10 @@
 """Tile operations through public MCP/GameState and actual generated Lua."""
+from civ_api import patch_runtime
 import asyncio
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx, app_of
 from test_unit_readiness import ReadyConn
 
@@ -85,8 +86,8 @@ end
 
 @pytest.fixture(autouse=True)
 def quick_confirmation(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT',.01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL',.001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT',.01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL',.001)
 
 
 def test_last_charge_improvement_lost_reply_only_confirms_original_plot():
@@ -97,6 +98,99 @@ def test_last_charge_improvement_lost_reply_only_confirms_original_plot():
     assert conn.lua.eval('#submissions')==1
     assert conn.lua.eval('plot.improvement')==6
     assert conn.lua.eval('units[196608]==nil')
+    assert state.pending_action_summary is None
+
+
+class AdjacentConstructionConn(TileActionConn):
+    def __init__(self):
+        super().__init__()
+        self.lua.execute("""
+GameInfo.Units[1].UnitType='UNIT_MILITARY_ENGINEER'
+local tunnel={Index=8,Hash=108,ImprovementType='IMPROVEMENT_MOUNTAIN_TUNNEL',Buildable=true}
+GameInfo.Improvements[tunnel.ImprovementType]=tunnel
+GameInfo.Improvements_XP2={[tunnel.ImprovementType]={BuildOnAdjacentPlot=true}}
+buildCost={ImprovementType=tunnel.ImprovementType,UnitType='UNIT_MILITARY_ENGINEER',
+ ConsumesCharge=true,ValidRepairOnly=false}
+GameInfo.Improvement_ValidBuildUnits=rows({buildCost})
+GameInfo.UnitOperations.UNITOPERATION_BUILD_IMPROVEMENT_ADJACENT={Hash=36}
+local function otherPlot(x,y,index)
+ return setmetatable({x=x,y=y,index=index,owner=0,improvement=-1,pillaged=false},{__index=plot})
+end
+mountain=otherPlot(19,18,81)
+otherMountain=otherPlot(20,17,82)
+local farMountain=otherPlot(21,17,83)
+local getActorPlot=Map.GetPlot
+Map.GetPlot=function(x,y)
+ if x==19 and y==18 then return mountain end
+ if x==20 and y==17 then return otherMountain end
+ if x==21 and y==17 then return farMountain end
+ return getActorPlot(x,y)
+end
+Map.GetPlotDistance=function(ax,ay,x,y)
+ assert(ax==19 and ay==17)
+ return math.abs(x-ax)+math.abs(y-ay)
+end
+PlayersVisibility={[0]={IsVisible=function(_,x,y) return not hidden end}}
+UnitManager.CanStartOperation=function(unit,op,unknown,params,check)
+ assert(op==36 and unknown==nil and check==nil)
+ assert(params.x==19 and params.y==18 and params.improvement==108)
+ return unit.allowed
+end
+function applyTile(op,params)
+ assert(op==36 and params.improvement==108)
+ Events.UnitOperationStarted.Fire(0,u.id,op)
+ Map.GetPlot(params.x,params.y).improvement=tunnel.Index
+ local before=u.charges
+ u.charges=before-1
+ Events.UnitChargesChanged.Fire(0,u.id,u.charges,before)
+ Events.UnitOperationDeactivated.Fire(0,u.id,op)
+end
+""")
+
+
+def test_adjacent_improvement_lost_reply_binds_target_and_submits_once():
+    conn = AdjacentConstructionConn()
+    state = GameState(conn)
+    ctx = make_ctx()
+    app_of(ctx).game = state
+    conn.lose_reply = True
+
+    def build(x, y):
+        return asyncio.run(server.unit_action(ctx, 196608, "improve", target_x=x, target_y=y,
+                                              improvement="IMPROVEMENT_MOUNTAIN_TUNNEL"))
+
+    assert "OUTCOME_UNKNOWN" in build(19, 18)
+    assert state.pending_recovery_facts["action"]["next_command"] == (
+        "unit improve 196608 IMPROVEMENT_MOUNTAIN_TUNNEL --x 19 --y 18"
+    )
+    assert "no new action submitted" in build(20, 17)
+    assert state.pending_action_summary is not None
+    assert conn.lua.eval("otherMountain.improvement") == -1
+    assert build(19, 18) == "IMPROVED|unit:196608|at:19,18|charges:3->2"
+    assert conn.lua.eval("mountain.improvement") == 8
+    assert conn.lua.eval("plot.improvement") == -1
+    assert conn.lua.eval("u:GetX()==19 and u:GetY()==17 and u.charges==2")
+    assert conn.lua.eval("#submissions") == 1
+    assert state.pending_action_summary is None
+
+
+@pytest.mark.parametrize("improvement,x,y,setup,refusal", [
+    ("IMPROVEMENT_MOUNTAIN_TUNNEL", None, None, "", "ADJACENT_TARGET_REQUIRED"),
+    ("IMPROVEMENT_MOUNTAIN_TUNNEL", 19, None, "", "INVALID_TILE_ACTION"),
+    ("IMPROVEMENT_MOUNTAIN_TUNNEL", -1, 18, "", "INVALID_TILE_ACTION"),
+    ("IMPROVEMENT_MOUNTAIN_TUNNEL", 19, 17, "", "TARGET_NOT_ADJACENT"),
+    ("IMPROVEMENT_MOUNTAIN_TUNNEL", 21, 17, "", "TARGET_NOT_ADJACENT"),
+    ("IMPROVEMENT_MOUNTAIN_TUNNEL", 19, 18, "hidden=true", "TARGET_NOT_VISIBLE"),
+    ("IMPROVEMENT_MOUNTAIN_TUNNEL", 19, 18, "u.allowed=false", "CANNOT_BUILD_IMPROVEMENT_ADJACENT"),
+    ("IMPROVEMENT_FARM", 19, 18, "", "IMPROVEMENT_NOT_ADJACENT"),
+])
+def test_adjacent_construction_refuses_invalid_targets_without_submitting(improvement, x, y, setup, refusal):
+    conn = AdjacentConstructionConn()
+    state = GameState(conn)
+    if setup:
+        conn.lua.execute(setup)
+    assert refusal in asyncio.run(state.improve_tile(196608, improvement, target_x=x, target_y=y))
+    assert conn.lua.eval("#submissions") == 0
     assert state.pending_action_summary is None
 
 

@@ -1,9 +1,3 @@
-"""Pure, tri-state government predicates shared by reports and write preflight.
-
-Lazy operands preserve the write path's native getter order and short circuits.
-The report supplies already-read values; nil means unknown, never false.
-"""
-
 LUA_GOVERNMENT_CONDITIONS = r'''
 local function governmentBool(value)
  if type(value)=="function" then value=value() end

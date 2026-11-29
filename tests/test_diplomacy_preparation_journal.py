@@ -1,13 +1,14 @@
 """Diplomacy preparation failures may settle only a request with no native submission."""
+from civ_api import patch_runtime
 
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.connection import LuaError
-from civ_mcp.game_state import GameState
-from civ_mcp.runtime_journal import RuntimeJournal
+from civ_api import server
+from civ_api import LuaError
+from civ_api import GameState
+from civ_api import RuntimeJournal
 from test_server import make_ctx
 from test_trade_progress import AsyncDiplomacyConn, TradeConn
 
@@ -74,7 +75,7 @@ def test_lost_native_diplomacy_response_keeps_owner_and_never_resends(tmp_path, 
     asyncio.run(game.get_diplomacy_sessions())
     conn.statement()
     native_call = conn.execute_in_named_state
-    monkeypatch.setattr("civ_mcp.diplomacy.RESPONSE_CONFIRM_SECONDS", 0)
+    patch_runtime(monkeypatch, "diplomacy.RESPONSE_CONFIRM_SECONDS", 0)
 
     async def lose_selection_reply(name, source):
         rows = await native_call(name, source)

@@ -1,10 +1,11 @@
 """Cross-entry acceptance through public MCP/GameState and the actual Lua builders."""
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx, app_of
 from test_unit_readiness import ReadyConn
 from test_move_target_lua import TargetMovementConn
@@ -15,8 +16,8 @@ run = asyncio.run
 
 @pytest.fixture(autouse=True)
 def quick_confirmation(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 def context(state):
@@ -116,7 +117,7 @@ from test_end_turn import GameStateConn
 @pytest.fixture
 def process_adapter(monkeypatch):
     """Only the native process boundary is replaced; no real game can start/stop."""
-    from civ_mcp import game_launcher
+    from civ_api import game_launcher
     calls = []
     async def start():
         calls.append('start')

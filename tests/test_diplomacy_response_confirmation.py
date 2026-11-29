@@ -14,8 +14,8 @@ import asyncio
 
 import pytest
 
-from civ_mcp import diplomacy
-from civ_mcp.diplomacy import DiplomacyProgress
+from civ_api import diplomacy
+from civ_api import DiplomacyProgress
 
 SCOPE_ROWS = ["DIPLO_OBSERVER|READY", "DIPLO_SCOPE|0|CIVILIZATION_SUMERIA|7"]
 CHOICES_ROWS = ["DIPLO_CHOICES|KNOWN|5", "DIPLO_CHOICE|CHOICE_POSITIVE", "DIPLO_CHOICE|CHOICE_EXIT"]

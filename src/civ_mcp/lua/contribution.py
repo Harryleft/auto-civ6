@@ -1,5 +1,3 @@
-"""Royal Society single-submit command and request-bound native evidence."""
-
 import re
 import json
 
@@ -89,19 +87,12 @@ local function sequenceEvent()
  receipt.eventSequence=(receipt.eventSequence or 0)+1
  return receipt.eventSequence
 end
--- Native UnitCommandStarted carries the command hash; another command on this
--- full identity invalidates attribution rather than borrowing its charge delta.
 receipt.commandHandler=function(owner,id,command)
  if __civmcpContribution~=receipt or not receipt.entered or owner~=receipt.owner or id~=receipt.id then return end
  if not sameScope(receipt) then return end
  receipt.commandSeq=sequenceEvent()
  if command==state.command then receipt.started=true else receipt.invalid=true end
 end
--- TutorialUIRoot names these arguments newCharges/oldCharges, but the native
--- Royal callback can increase while GetBuildCharges() is consumed. Preserve
--- raw counters independently of remaining charges and validate their delta
--- against actual readback, or all prepared charges after exact removal.
--- Event delivery order is not guaranteed; confirmation still needs Started.
 receipt.chargesHandler=function(owner,id,newCharges,oldCharges)
  if __civmcpContribution~=receipt or not receipt.entered
   or owner~=receipt.owner or id~=receipt.id then return end
@@ -112,12 +103,10 @@ receipt.chargesHandler=function(owner,id,newCharges,oldCharges)
  receipt.rawChargeAfter=type(newCharges)=="number" and newCharges or nil
  receipt.chargeBefore=nil;receipt.chargeAfter=nil;receipt.chargeDelta=nil
 end
--- Numeric event identities survive removal; never capture consumed userdata.
 receipt.removalHandler=function(owner,id)
  if __civmcpContribution~=receipt or not receipt.entered or owner~=receipt.owner or id~=receipt.id then return end
  if sameScope(receipt) then receipt.removed=true;receipt.removedSeq=sequenceEvent() end
 end
--- Original Expansion2 TutorialLoader: CityProjectCompleted(playerID,cityID,projectID).
 receipt.projectHandler=function(owner,cityID,projectID)
  if __civmcpContribution~=receipt or not receipt.entered or owner~=receipt.owner
   or cityID~=state.city or projectID~=state.project then return end
@@ -137,7 +126,6 @@ if not armed then
  {_bail("ERR:CONTRIBUTION_REFUSED|Required native observers unavailable; no command submitted")}
 end
 receipt.entered=true
--- UnitPanel.OnUnitActionClicked uses this standard no-interface command path.
 UnitManager.RequestCommand(unit,state.command)
 receipt.returned=true
 print("OK:CONTRIBUTION_REQUESTED|unit:{unit_id}")
@@ -181,8 +169,6 @@ local ok,consumed,effect=pcall(function()
  else
   reason="REMOVAL_NOT_OBSERVED";assert(receipt.removed==true)
   reason="REMOVAL_NOT_CONFIRMED";assert(Players[receipt.owner]:GetUnits():FindID({unit_id})==nil)
-  -- Absence cannot supply a remaining-charge readback. Require one exact
-  -- native delta for every prepared charge, never sum unrelated changes.
   reason="REMOVED_CHARGE_DELTA_MISMATCH";assert(delta==before.charges)
   consumed=delta
   receipt.chargeBefore=before.charges;receipt.chargeAfter=0
@@ -199,8 +185,6 @@ local ok,consumed,effect=pcall(function()
  reason="PROJECT_NOT_ADVANCED";assert(progress>before.progress)
  return consumed,"progress:"..before.progress.."->"..progress
 end)
--- Always expose this query's token and only its matched receipt facts, so a
--- pending gate can be diagnosed through existing read-only confirmations.
 local facts=matched and receipt or {{}}
 print("CONTRIBUTION_OBSERVED|{token}|unit:{unit_id}|receipt:"..(matched and "matched" or "unmatched")
  .."|entered:"..tostring(facts.entered).."|returned:"..tostring(facts.returned)

@@ -1,8 +1,8 @@
 """Great Person prices and eligibility through the real query and action seams."""
 import asyncio
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_great_people
+from civ_api import GameState
+from civ_api import narrate_great_people
 from test_great_person_pool_confirmation import GreatPeopleConn
 
 

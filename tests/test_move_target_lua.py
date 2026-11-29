@@ -1,10 +1,11 @@
 """Move target decisions through GameState and real Lua, with an isolated engine."""
+from civ_api import patch_runtime
 
 import asyncio
 
 import pytest
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 from test_action_lua_execution import MovementConn
 
 
@@ -258,8 +259,8 @@ end
 
 @pytest.fixture
 def short_confirmation(monkeypatch):
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT", 0.015)
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_INTERVAL", 0.001)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_TIMEOUT", 0.015)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_INTERVAL", 0.001)
 
 
 @pytest.mark.parametrize("completion", [

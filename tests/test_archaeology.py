@@ -1,10 +1,11 @@
 """Public archaeology operations execute Lua 5.1 against native API fixtures."""
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx
 from test_unit_effect_confirmation import EffectConn
 
@@ -62,8 +63,8 @@ end
 
 @pytest.fixture(autouse=True)
 def fast(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 def test_excavate_then_explicit_artifact_choice_requires_new_native_work_in_owned_slot():
@@ -169,7 +170,7 @@ def test_changed_scope_or_actor_stays_invalid_after_restoration(change, restore)
     ('unit choose-artifact 196608 8 1 --dry-run', 'choose_artifact', {'unit_id': 196608, 'artifact_index': 8, 'player_id': 1}),
 ])
 def test_named_commands_validate_against_real_tool_schema_without_game(line, tool, args):
-    from civ_mcp.devtools.commands import parse_command
+    from civ_api import parse_command
     from jsonschema import validate
     intent = parse_command(line)
     assert intent.tool == tool and intent.arguments == args
@@ -185,11 +186,11 @@ def test_plain_unit_and_city_queries_do_not_consume_a_resolvable_archaeology_rec
     original = state.pending_action_summary
     # Only unrelated entity serialization is stubbed; the real pending owner and
     # native archaeological receipt are live throughout these ordinary reads.
-    monkeypatch.setattr('civ_mcp.game_state.lq.build_units_query', lambda: 'print("entity units")')
-    monkeypatch.setattr('civ_mcp.game_state.lq.build_cities_query', lambda: 'print("entity cities")')
+    patch_runtime(monkeypatch, 'game_state.lq.build_units_query', lambda: 'print("entity units")')
+    patch_runtime(monkeypatch, 'game_state.lq.build_cities_query', lambda: 'print("entity cities")')
     from types import SimpleNamespace
-    monkeypatch.setattr('civ_mcp.game_state.observe_units_response', lambda _: SimpleNamespace(require_complete=lambda: []))
-    monkeypatch.setattr('civ_mcp.game_state.lq.parse_cities_response', lambda _: ([], []))
+    patch_runtime(monkeypatch, 'game_state.observe_units_response', lambda _: SimpleNamespace(require_complete=lambda: []))
+    patch_runtime(monkeypatch, 'game_state.lq.parse_cities_response', lambda _: ([], []))
     asyncio.run(state.get_units());asyncio.run(state.get_cities())
     assert state.pending_action_summary == original
     assert conn.lua.eval('#submissions') == 1

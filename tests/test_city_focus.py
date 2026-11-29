@@ -2,7 +2,7 @@
 import asyncio
 import pytest
 from test_unit_readiness import ReadyConn
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 run = asyncio.run
 
@@ -57,7 +57,7 @@ def test_food_focus_sets_native_favored_with_official_flag_and_explicit_boolean(
 
 @pytest.fixture
 def quick_focus(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, "ACTION_CONFIRM_TIMEOUT", .015)
     monkeypatch.setattr(module, "ACTION_CONFIRM_INTERVAL", .001)
 

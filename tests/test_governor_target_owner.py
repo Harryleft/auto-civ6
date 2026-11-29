@@ -1,4 +1,5 @@
 """Destination-owner binding through public MCP/GameState and native Lua 5.1."""
+from civ_api import patch_runtime
 
 import asyncio
 
@@ -6,8 +7,8 @@ import anyio
 from mcp import ClientSession
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_governor_confirmation import GovernorConn
 from test_server import FakeLogger, make_ctx
 
@@ -17,8 +18,8 @@ AMANI = "GOVERNOR_THE_AMBASSADOR"
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT", .01)
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_INTERVAL", .001)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_TIMEOUT", .01)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_INTERVAL", .001)
 
 
 class ForeignGovernorConn(GovernorConn):

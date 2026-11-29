@@ -5,10 +5,10 @@ import json
 
 import pytest
 
-from civ_mcp import checkpoints, game_launcher
-from civ_mcp.game_state import GameState
-from civ_mcp.lua.overview import parse_overview_response
-from civ_mcp.narrate import narrate_overview, narrate_score_comparison
+from civ_api import checkpoints, game_launcher
+from civ_api import GameState
+from civ_api import parse_overview_response
+from civ_api import narrate_overview, narrate_score_comparison
 
 
 MAIN = "50|0|Sumeria|Gilgamesh|136|4|5.5|5.5|13|Wheel|None|1|7|72"

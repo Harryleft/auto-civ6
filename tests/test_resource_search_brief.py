@@ -2,8 +2,8 @@
 from copy import deepcopy
 import json
 
-from civ_mcp.resource_search import brief
-from civ_mcp.devtools.commands import parse_command
+from civ_api import brief
+from civ_api import parse_command
 
 
 def report():

@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from civ_mcp.devtools.turn_timing import TurnTiming, read_relay
+from civ_api import TurnTiming, read_relay
 
 
 def record(command, start, end, *, actor="codex", tool="get_units", text="units", error=None):
@@ -140,7 +140,7 @@ def test_backfill_exports_without_modifying_source_or_counting_invalid_frames(tm
 
 
 def test_logs_turns_cli_is_offline_and_exports_json_only(tmp_path, capsys):
-    from civ_mcp.cli import main
+    from civ_api import main
     source = tmp_path/'relay/requests'
     source.mkdir(parents=True)
     for i, value in enumerate([anchor(), record("turn end", 10, 12, tool="end_turn", text="Turn 1 -> 2\n")]):

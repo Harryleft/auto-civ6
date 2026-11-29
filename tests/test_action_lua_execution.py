@@ -4,7 +4,7 @@ import asyncio
 import pytest
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 
 pytestmark = pytest.mark.usefixtures('fast_action_confirmation')
@@ -122,7 +122,7 @@ def test_segment_observer_known_scope_change_invalidates_move_after_scope_return
 
 @pytest.mark.parametrize('change', [None, 'wrong_event', 'no_event', 'no_zoc', 'wrong_queue', 'busy'])
 def test_stationary_zoc_segment_requires_exact_native_request_and_queue(change):
-    from civ_mcp import server
+    from civ_api import server
     from test_server import app_of, make_ctx
 
     conn = MovementConn()

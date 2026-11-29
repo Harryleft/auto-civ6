@@ -1,6 +1,3 @@
-"""文化伟人创作的原生作品与城市槽位证据。"""
-
-
 LUA_GREAT_WORK = '''
 local culturalUnits={UNIT_GREAT_WRITER="GREAT_PERSON_CLASS_WRITER",
  UNIT_GREAT_ARTIST="GREAT_PERSON_CLASS_ARTIST",UNIT_GREAT_MUSICIAN="GREAT_PERSON_CLASS_MUSICIAN"}
@@ -20,7 +17,6 @@ local function prepareGreatWork(r)
   r.workTypes[work.Index]=work.GreatWorkType
  end
  assert(next(r.workTypes),"NO_GREAT_WORK_COLLECTION")
- -- 只读取本方城市，保留提交前实际存在的槽位与作品，不能将静态作品总数当成剩余次数。
  r.workCities={};r.beforeWorks={}
  for _,city in Players[r.owner]:GetCities():Members() do
   local id=count(city:GetID())
@@ -52,7 +48,6 @@ local function observeGreatWorkActor(r)
   local gpOK,gp=pcall(function() return actor:GetGreatPerson() end)
   if not gpOK or not gp then known=false
   else
-   -- 独立读取两个字段；未知不失效，已知不匹配也不能被另一字段的异常遮蔽。
    for _,field in ipairs({{"GetIndividual",r.individual},{"GetClass",r.class}}) do
     local ok,value=pcall(function() return gp[field[1]](gp) end)
     if not ok or not scopeIndex(value) then known=false

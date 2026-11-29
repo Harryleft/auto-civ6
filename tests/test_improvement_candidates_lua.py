@@ -82,7 +82,7 @@ def test_missing_native_improvement_eligibility_is_unknown_and_query_remains_rea
 
 
 def test_rejected_improvement_hint_includes_own_native_allowed_trait_content_without_submitting():
-    from civ_mcp.game_state import GameState
+    from civ_api import GameState
     from test_tile_actions import TileActionConn
 
     conn = TileActionConn()

@@ -1,5 +1,3 @@
-"""Typed foreground commands; translate arguments only, never own game state."""
-
 from __future__ import annotations
 
 import argparse
@@ -48,8 +46,6 @@ GROUPS = {
 }
 
 
-# Help describes existing contracts; it never queries native eligibility or
-# owns another copy of Runtime state. Shared notes keep aliases consistent.
 ENTITY_CONFIRMATION = (
     "Ordinary unit/city reads may confirm an existing action. Inspect pending afterwards: "
     "use the exact original action only while it remains pending; after confirmation another action call is a new intent."
@@ -114,7 +110,6 @@ class HelpRequested(Exception):
 
 
 def domain_parser(group: str):
-    # Import lazily: the top-level CLI imports DebugSession only at dispatch.
     from civ_mcp.cli import Parser
 
     class SessionParser(Parser):
@@ -154,7 +149,9 @@ def domain_parser(group: str):
         spec = (UNIT_ACTIONS if tool == "unit_action" else CITY_ACTIONS)[action]
         for field in spec.required:
             child.add_argument(field, **({"type": int} if field.startswith("target_") else {}))
-        if spec.optional_coordinates:
+        if action == "improve":
+            coordinates(child)
+        elif spec.optional_coordinates:
             for field in ("target_x", "target_y"):
                 child.add_argument(field, type=int, nargs="?", default=argparse.SUPPRESS,
                                    help="Expected visible city coordinate; supply both coordinates")
@@ -190,10 +187,14 @@ def domain_parser(group: str):
         entity(action, "unit_id")
         action.add_argument("action", help="Native action name; specific unit subcommands cover the common supported actions")
         coordinates(action)
-        action.add_argument("--improvement", default=argparse.SUPPRESS, help="Improvement ID for builder actions")
-        for name in ("attack", "skip", "fortify", "heal", "improve"):
-            description = ("Attack a visible hostile unit or city; city combat confirms defense damage or capture."
-                           if name == "attack" else f"Explicitly {name} one unit; native eligibility is checked at execution.")
+        action.add_argument("--improvement", default=argparse.SUPPRESS, help="Improvement ID for construction")
+        for name, description in (
+            ("attack", "Attack a visible hostile unit or city; city combat confirms defense damage or capture."),
+            ("skip", "Skip one unit."),
+            ("fortify", "Fortify one unit."),
+            ("heal", "Fortify one unit until healed."),
+            ("improve", "Build on the unit's tile, or supply --x and --y for adjacent construction such as a mountain tunnel."),
+        ):
             child = command(name, "unit_action", description)
             entity(child, "unit_id")
             child.set_defaults(action=name)
@@ -565,7 +566,6 @@ def parse_command(line: str) -> Intent:
     tool, dry_run = values.pop("tool"), values.pop("dry_run", False)
     execute = values.pop("execute", False)
     if tool == "restart_run":
-        # --execute represents current-task authorization; the bare command previews.
         dry_run = not execute
         values["abandon_current_run"] = True
     changes, since = False, None

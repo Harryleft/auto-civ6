@@ -7,8 +7,8 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
-from civ_mcp import game_state, server
-from civ_mcp.game_state import GameState
+from civ_api import game_state, server
+from civ_api import GameState
 from mcp.server.fastmcp import Context
 from test_action_confirmation import Engine, no_dismiss
 
@@ -47,7 +47,7 @@ game.get_trade_routes = auxiliary_query
 
 
 if args.snapshot:
-    from civ_mcp.lua import GameOverview
+    from civ_api import GameOverview
     overview_reads = 0
 
     async def identity():
@@ -116,7 +116,7 @@ if args.snapshot == "purchase-confirm":
 
 
 if args.snapshot in {"attack-receipt", "attack-receipt-delayed", "attack-immediate"}:
-    from civ_mcp import lua as lq
+    from civ_api import lua as lq
 
     engine.writes = [
         [],

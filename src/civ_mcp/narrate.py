@@ -1,8 +1,3 @@
-"""Server-side narration — human-readable text formatting for LLM consumption.
-
-All functions are pure: data in, string out. No side effects, no I/O.
-"""
-
 from __future__ import annotations
 
 import json
@@ -11,18 +6,15 @@ from civ_mcp import lua as lq
 
 
 def _compact_row(*values: object) -> str:
-    """JSON arrays keep names, delimiters and newlines distinct from table structure."""
     return json.dumps(values, ensure_ascii=False, separators=(",", ":"))
 
 
 def _compact_rounded(value: float) -> int | str:
     text = f"{value:.0f}"
-    # Keep the legacy display for non-finite observations and rounded negative zero.
     return text if text in {"nan", "inf", "-inf", "-0"} else int(text)
 
 
 def narrate_score_comparison(saved: dict | None, current: dict) -> str:
-    """Describe paired native readings without inferring whole-world equality."""
     if saved is None:
         return (
             "Score comparison: save-time score evidence unavailable (legacy checkpoint); "
@@ -208,7 +200,6 @@ def narrate_units(
 ) -> str:
     if not units:
         return "No units."
-    # Build trader route lookup: unit_id -> TraderInfo
     trader_routes: dict[int, lq.TraderInfo] = {}
     if trade_status:
         for t in trade_status.traders:
@@ -231,7 +222,6 @@ def narrate_units(
         readiness = "unknown" if u.ready_to_move is None else str(u.ready_to_move).lower()
         if not compact:
             status += f" [ready:{readiness}]"
-        # Annotate traders on active routes
         route_flag = ""
         if u.unit_id in trader_routes:
             tr = trader_routes[u.unit_id]
@@ -277,13 +267,11 @@ def narrate_units(
     if threats:
         lines.append("")
         lines.append(f"Nearby threats ({len(threats)}):")
-        # Group threats by owner
         from collections import defaultdict
 
         by_owner: dict[int, list[lq.ThreatInfo]] = defaultdict(list)
         for t in threats:
             by_owner[t.owner_id].append(t)
-        # Sort: at-war/barbarian owners first, then by unit count
         for owner_id in sorted(
             by_owner.keys(),
             key=lambda oid: (0 if oid == 63 else 1, -len(by_owner[oid])),
@@ -327,7 +315,6 @@ def narrate_builder_tasks(report: lq.BuilderTaskReport) -> str:
             _append_builder_list(lines, builders)
         return "\n".join(lines)
 
-    # Observation order only: repair/resource/terrain are facts, not priorities.
     lines.append('Terrain/resource mapping is advisory; no remote operation checks. Distances are geometric, not path or reachability.')
     for t in tasks:
         if t.resource_class == 'pillaged':
@@ -398,7 +385,6 @@ def narrate_cities(
                 else ""
             )
             loyalty_str = f" | !! Loyalty: {c.loyalty:.0f}/{c.loyalty_max:.0f} ({c.loyalty_per_turn:+.1f}/turn{flip_info})"
-        # Growth display: show surplus and progress, not just turns
         if c.turns_to_grow <= 0 or c.food_surplus <= 0:
             growth_str = f"STAGNANT ({c.food_surplus:+.1f} food/t)"
         elif c.turns_to_grow <= 5:
@@ -426,7 +412,6 @@ def narrate_cities(
                 f"Growth: {growth_str} | {prod_str}{defense}{loyalty_str} | Religion:{religion} "
                 f"[id:{c.city_id}]"
             )
-        # Growth warnings
         if c.food_surplus < 0:
             lines.append(
                 f"    !! STARVING: {c.food_surplus:+.1f} food/t — city will lose population!"
@@ -627,7 +612,6 @@ def narrate_map(tiles: list[lq.TileInfo]) -> str:
              "Within yield blocks, unlisted G/S/C/Fa=0; no yield block=unknown."]
 
     def number(value):
-        # Keep the parsed native precision without adding .0 to ordinary integers.
         return str(int(value)) if value == int(value) else str(value)
 
     for t in tiles:
@@ -648,7 +632,6 @@ def narrate_map(tiles: list[lq.TileInfo]) -> str:
         if t.is_coastal:
             parts.append("Coast")
         if t.is_fresh_water and not t.is_river:
-            # Fresh water from lake/oasis (river already implies fresh water)
             parts.append("FreshWater")
         if t.improvement:
             imp_label = t.improvement.replace("IMPROVEMENT_", "")
@@ -665,7 +648,6 @@ def narrate_map(tiles: list[lq.TileInfo]) -> str:
             yield_str = f"F:{number(f)} P:{number(p)}"
             if g != 0:
                 yield_str += f" G:{number(g)}"
-            # Include science/culture/faith only if non-zero
             for label, val in [
                 ("S", t.yields[3]),
                 ("C", t.yields[4]),
@@ -703,7 +685,6 @@ def narrate_strategic_map(data: lq.StrategicMapData) -> str:
     dir_names = ["N", "NE", "SE", "S", "SW", "NW"]
     lines = ["=== STRATEGIC MAP ===", ""]
 
-    # Fog boundaries
     lines.append("FOG BOUNDARIES (distance to unexplored, -1 = fully explored):")
     for fb in data.fog_boundaries:
         dir_strs = []
@@ -723,7 +704,6 @@ def narrate_strategic_map(data: lq.StrategicMapData) -> str:
             f"  {fb.city_name} ({fb.city_x},{fb.city_y}): {' '.join(dir_strs)}{suffix}"
         )
 
-    # Unclaimed resources
     luxuries = [r for r in data.unclaimed_resources if "LUXURY" in r.resource_class]
     strategics = [
         r for r in data.unclaimed_resources if "STRATEGIC" in r.resource_class
@@ -761,7 +741,6 @@ def narrate_settle_candidates(candidates: list[lq.SettleCandidate]) -> str:
         if c.dynamic_tiles_total is not None:
             lines.append(f"     Current observed subtotal F:{number(c.observed_food_subtotal)} ({c.food_observed_tiles}/{c.dynamic_tiles_total} tiles), P:{number(c.observed_prod_subtotal)} ({c.production_observed_tiles}/{c.dynamic_tiles_total}); resource observations {c.resource_observed_tiles}/{c.dynamic_tiles_total}; visible tiles {c.current_visible_tiles}/{c.dynamic_tiles_total}.")
         if c.resources:
-            # Format: [S] IRON, [L] DIAMONDS, [B] WHEAT
             res_parts = []
             for r in c.resources:
                 if ":" in r:
@@ -795,7 +774,6 @@ def narrate_empire_resources(
     lines = ["Empire Resources:"]
     if visibility_known is not True:
         lines.append('Resource visibility/scan completeness unknown; partial observations follow.')
-    # Strategic stockpiles
     visible_strats = [s for s in stockpiles]
     if visible_strats:
         lines.append("\nStrategic Stockpiles:")
@@ -813,13 +791,11 @@ def narrate_empire_resources(
             if details:
                 parts.append(f" [{', '.join(details)}]")
             lines.append("".join(parts))
-    # Luxury summary
     if luxuries:
         lines.append("\nLuxury Resources:")
         for name, count in sorted(luxuries.items()):
             extra = f" ({count - 1} tradeable)" if count > 1 else ""
             lines.append(f"  {name}: {count}{extra}")
-    # Owned tile resources grouped by class
     for cls, label in [
         ("strategic", "Strategic Tiles"),
         ("luxury", "Luxury Tiles"),
@@ -833,7 +809,6 @@ def narrate_empire_resources(
         lines.append(f"\n{label}:")
         for r in items:
             lines.append(f"  {r.name} at ({r.x},{r.y}) — " + resource_plot_description(r))
-    # Nearby unclaimed
     if nearby:
         lines.append("\nNearby Resource Observations (ownership shown separately):")
         for r in nearby:
@@ -853,7 +828,6 @@ def narrate_diplomacy(civs: list[lq.CivInfo]) -> str:
         if not c.has_met:
             lines.append(f"  {c.civ_name} ({c.leader_name}) — not met")
             continue
-        # Header with state and score
         war_str = " **AT WAR**" if c.is_at_war else ""
         if c.alliance_type:
             level_str = f" Lv{c.alliance_level}" if c.alliance_level > 0 else ""
@@ -864,7 +838,6 @@ def narrate_diplomacy(civs: list[lq.CivInfo]) -> str:
             f"  {c.civ_name} ({c.leader_name}) — {c.diplomatic_state} ({c.relationship_score:+d}){war_str}{alliance_str} [player {c.player_id}]"
         )
         lines.append(f"    Identity: civilization_type={c.civilization_type or 'unknown'} | leader_type={c.leader_type or 'unknown'}")
-        # City details
         if c.num_cities > 0:
             if c.visible_cities:
                 city_parts = []
@@ -885,9 +858,7 @@ def narrate_diplomacy(civs: list[lq.CivInfo]) -> str:
                 )
             else:
                 lines.append(f"    Cities: {c.num_cities} (all in fog)")
-        # Military strength comparison
         if c.military_strength > 0:
-            # Find our military strength from the MILITARY line (stored per-civ parse)
             our_mil = getattr(c, "_our_military", 0)
             if our_mil > 0:
                 ratio = c.military_strength / our_mil
@@ -906,7 +877,6 @@ def narrate_diplomacy(civs: list[lq.CivInfo]) -> str:
                 )
             else:
                 lines.append(f"    Military: {c.military_strength}")
-        # Access: delegations/embassies
         access = []
         if c.has_delegation:
             access.append("we have delegation")
@@ -920,22 +890,18 @@ def narrate_diplomacy(civs: list[lq.CivInfo]) -> str:
             access.append(f"grievances: {c.grievances}")
         if access:
             lines.append(f"    Access: {', '.join(access)}")
-        # Relationship modifiers
         if c.modifiers:
             for m in c.modifiers:
                 lines.append(f"    {m.score:+d} {m.text}")
-        # Defensive pacts
         if c.defensive_pacts:
             pact_names = []
             for pid in c.defensive_pacts:
-                # Find the civ name for this player ID
                 pact_civ = next((ci for ci in civs if ci.player_id == pid), None)
                 if pact_civ:
                     pact_names.append(f"{pact_civ.civ_name} (player {pid})")
                 else:
                     pact_names.append(f"player {pid}")
             lines.append(f"    !! DEFENSIVE PACTS with: {', '.join(pact_names)}")
-        # Agendas
         if c.agendas:
             for a in c.agendas:
                 if a.name == "???":
@@ -943,7 +909,6 @@ def narrate_diplomacy(civs: list[lq.CivInfo]) -> str:
                 else:
                     prefix = "[Hidden] " if a.category == "HIDDEN" else ""
                     lines.append(f"    Agenda: {prefix}{a.name} — {a.description}")
-        # Available actions
         if c.available_actions:
             actions_str = ", ".join(
                 a.replace("_", " ").title() for a in c.available_actions
@@ -975,7 +940,6 @@ def narrate_diplomacy_sessions(context: lq.DiplomacyContext) -> str:
             lines.append(f"  Reason: {s.reason_text}")
         if s.buttons:
             lines.append(f"  Buttons: {s.buttons}")
-        # Phase-appropriate guidance
         if s.deal_summary:
             summary = s.deal_summary
             if context.negotiation_summary and context.negotiation_phase != "ACCEPTABLE":
@@ -1125,7 +1089,6 @@ def narrate_pending_deals(context: lq.DiplomacyContext) -> str:
             f"\n  From: {d.other_player_name} ({d.other_leader_name}) [player {d.other_player_id}]"
         )
 
-        # Detect mutual items (same name on both sides — alliances, open borders, joint wars)
         their_names = {i.name for i in d.items_from_them}
         our_names = {i.name for i in d.items_from_us}
         mutual_names = their_names & our_names
@@ -1215,7 +1178,6 @@ def narrate_deal_options(opts: lq.DealOptions) -> str:
 
 
 def _describe_trade_item(item: lq.TestTradeItem) -> str:
-    """Human-readable description of a trade deal item."""
     if item.item_type == "GOLD":
         if item.duration > 0:
             return f"{item.amount} gold/turn ({item.duration} turns)"
@@ -1264,7 +1226,6 @@ def narrate_test_trade(result: lq.TestTradeResult, *, preview: bool = True, incl
     else:
         our_counter = [i for i in result.counter if i.side == "US"]
         their_counter = [i for i in result.counter if i.side == "THEM"]
-        # Check if counter matches proposal
         proposed_key = sorted(
             (i.side, i.item_type, i.amount, i.duration) for i in result.proposed
         )
@@ -1545,7 +1506,6 @@ def narrate_wonder_advisor(
     short_name = wonder_name.replace("BUILDING_", "").replace("_", " ").title()
     lines = [f"{wonder_name} placement options ({len(placements)} native available tiles; unranked):"]
     for i, p in enumerate(placements, 1):
-        # Build terrain description
         terrain = p.terrain.replace("TERRAIN_", "").replace("_", " ").lower()
         feat = ""
         if p.feature != "none":
@@ -1612,8 +1572,6 @@ def narrate_great_people(gp: list[lq.GreatPersonInfo], *, report=None) -> str:
              ('Current timeline is empty.' if report.scan_complete else 'Candidate absence is unknown; no complete timeline result established.')))
         return '\n'.join(lines)
     lines.append(f"{len(gp)} Great People:")
-    # Share balances only when every selected row contains the same known
-    # observation. A changing/unknown currency keeps its per-person facts.
     shared={}
     if len(gp)>1:
         for label,attribute in (('gold','gold_balance'),('faith','faith_balance')):
@@ -1687,7 +1645,6 @@ def narrate_religion_status(rs: lq.ReligionStatus) -> str:
     if not rs.cities and not rs.summary:
         return "No religion data available."
     lines: list[str] = []
-    # Summary — religious victory proximity
     if rs.summary:
         lines.append("Religious Victory Tracker:")
         for s in rs.summary:
@@ -1699,7 +1656,6 @@ def narrate_religion_status(rs: lq.ReligionStatus) -> str:
             lines.append(
                 f"  {s.religion_name}: majority in {s.civs_with_majority}/{s.total_majors} civilizations{warning}"
             )
-    # Per-civ city breakdown
     if rs.cities:
         by_civ: dict[str, list[lq.CityReligionInfo]] = {}
         for c in rs.cities:
@@ -1727,7 +1683,6 @@ def narrate_trade_routes(status: lq.TradeRouteStatus) -> str:
         for t in on_route:
             origin = t.route_origin or "?"
             dest = t.route_dest or "?"
-            # Owner label
             if t.is_domestic:
                 label = "Domestic"
             elif t.is_city_state:
@@ -1735,7 +1690,6 @@ def narrate_trade_routes(status: lq.TradeRouteStatus) -> str:
             else:
                 label = t.route_owner or "?"
             parts = [f"  Trader (id:{t.unit_id}) {origin} -> {dest} ({label})"]
-            # Yields
             yields = []
             if t.origin_yields:
                 yields.append(t.origin_yields)
@@ -1743,7 +1697,6 @@ def narrate_trade_routes(status: lq.TradeRouteStatus) -> str:
                 yields.append(f"-> dest: {t.dest_yields}")
             if yields:
                 parts.append(" | " + " ".join(yields))
-            # Flags
             flags = []
             if t.has_quest:
                 flags.append("[QUEST]")
@@ -1784,7 +1737,6 @@ def narrate_trade_destinations(dests: list[lq.TradeDestination]) -> str:
     def _fmt_dest(d: lq.TradeDestination, show_owner: bool = False) -> str:
         owner = f" ({d.owner_name})" if show_owner and d.owner_name else ""
         parts = [f"  {d.city_name}{owner} at ({d.x},{d.y})"]
-        # Yields
         yields = []
         if d.origin_yields:
             yields.append(d.origin_yields)
@@ -1792,7 +1744,6 @@ def narrate_trade_destinations(dests: list[lq.TradeDestination]) -> str:
             yields.append(f"-> dest: {d.dest_yields}")
         if yields:
             parts.append(" | " + " ".join(yields))
-        # Flags
         flags = []
         if d.has_quest:
             flags.append("[QUEST]")
@@ -1814,7 +1765,6 @@ def narrate_trade_destinations(dests: list[lq.TradeDestination]) -> str:
         lines.append("\nInternational (gold to origin):")
         for d in foreign:
             lines.append(_fmt_dest(d, show_owner=True))
-    # Summarize city-state quests
     quest_cs = [d.city_name for d in dests if d.has_quest]
     if quest_cs:
         lines.append(
@@ -1825,6 +1775,22 @@ def narrate_trade_destinations(dests: list[lq.TradeDestination]) -> str:
 
 
 def narrate_world_congress(status: lq.WorldCongressStatus) -> str:
+    vote_review = []
+    for vote in status.vote_review:
+        observed = "UNKNOWN" if vote.observed is None else f"option={vote.observed[0]}, votes={vote.observed[1]}"
+        target = ("; individual resolution target unverified"
+                  if vote.kind == "resolution" and not any(fact.kind == "target" and fact.stage == vote.stage
+                      and fact.key == vote.key and fact.status != "UNKNOWN" for fact in status.review_facts) else "")
+        vote_review.append(
+            f"Native vote review {vote.stage} {vote.kind} {vote.key}: {vote.status}; "
+            f"planned option={vote.expected[0]}, votes={vote.expected[1]}; observed {observed}{target}"
+        )
+    for fact in status.review_facts:
+        fields = ", ".join(f"{key}={value if value is not None else 'UNKNOWN'}" for key, value in fact.data.items())
+        subject = {"target": "individual target", "debit": "favor balance debit",
+                   "rule": "final active rule", "effect": "active native modifier", "numeric": "measured numeric change"}[fact.kind]
+        vote_review.append(f"Native Congress {subject} {fact.stage} {fact.key}: {fact.status}"
+                           + (f" ({fields})" if fields else ""))
     if status.local_request in ("CONTINUE_REQUESTED", "FINISHED"):
         lines = [f"World Congress: local request {status.local_request} | native stage: {status.native_stage}"]
         lines.append("Local request recorded, not a receipt of vote acceptance. Do not repeat votes, submission or continuation.")
@@ -1832,8 +1798,8 @@ def narrate_world_congress(status: lq.WorldCongressStatus) -> str:
         if status.vote_allocation:
             lines.append(f"Local plan allocation (not acceptance): {status.vote_allocation}")
         lines.append(f"Favor: {status.favor}")
-        return "\n".join(lines)
-    lines = []
+        return "\n".join(lines + vote_review)
+    lines = vote_review.copy()
     imminent = not status.is_in_session and status.turns_until_next <= 0
 
     if status.is_in_session or imminent:
@@ -1872,7 +1838,6 @@ def narrate_world_congress(status: lq.WorldCongressStatus) -> str:
         lines.append("")
         for i, r in enumerate(status.resolutions, 1):
             if status.is_in_session:
-                # Active session — show full voting details
                 lines.append(f"Resolution #{i}: {r.name} (hash: {r.resolution_hash})")
                 lines.append(f"  Target type: {r.target_kind}")
                 if r.effect_a:
@@ -1892,7 +1857,6 @@ def narrate_world_congress(status: lq.WorldCongressStatus) -> str:
                     f'  -> queue_wc_votes(votes=\'[{{"hash": {r.resolution_hash}, "option": 1or2, "target": 0, "votes": 1}}]\')'
                 )
             else:
-                # Prior-session effects use the native label; Winner is not an option index.
                 outcome = r.chosen_label if r.chosen_label in ("A", "B") else "UNKNOWN"
                 effect = (
                     r.effect_a if outcome == "A" else r.effect_b if outcome == "B" else ""
@@ -1939,7 +1903,6 @@ def _victory_number(value: float | int | None) -> str:
 
 
 def narrate_victory_warnings(vp: lq.VictoryProgress) -> str:
-    """Risk heuristics over shared observations; never a game outcome or action."""
     if not vp.complete or not vp.enabled_known:
         return "Victory warnings unavailable: victory facts or enabled types unknown; use get_victory_progress."
     warnings: list[str] = []
@@ -1990,7 +1953,6 @@ def narrate_victory_warnings(vp: lq.VictoryProgress) -> str:
 
 
 def narrate_victory_progress(vp: lq.VictoryProgress, *, compact: bool = False) -> str:
-    """Render observed victory progress, leaving strategy to the caller."""
     if not vp.players:
         return "No victory data available."
     names = {
@@ -2150,7 +2112,6 @@ def narrate_victory_progress(vp: lq.VictoryProgress, *, compact: bool = False) -
 
 
 def narrate_notification_message(notification: lq.GameNotification) -> str:
-    """Compose native notification text for lists and confirmed-turn reports."""
     message = notification.message.strip()
     summary = notification.summary.strip()
     if not summary or summary in message:
@@ -2191,19 +2152,9 @@ def narrate_move_discoveries(
     newly_revealed: list[tuple[int, int, dict]],
     total_new: int,
 ) -> str:
-    """Narrate newly revealed tiles after a unit move.
-
-    *newly_revealed* is a list of ``(x, y, metadata)`` for each tile that
-    the engine had never revealed to this player before this move.
-    *total_new* is the full count (may exceed len(newly_revealed) if some
-    tiles lacked metadata).
-
-    Returns empty string when nothing new was revealed.
-    """
     if total_new == 0:
         return ""
 
-    # Classify tiles as "notable" (resource, enemy unit, camp, city, river+hills)
     notable: list[str] = []
     for x, y, m in newly_revealed:
         parts: list[str] = []

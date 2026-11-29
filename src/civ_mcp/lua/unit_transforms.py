@@ -1,4 +1,3 @@
-"""Unit transformations retain full native identity and their original effects."""
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
@@ -72,8 +71,6 @@ local armed=pcall(function()
   local handler=function(owner,id,a,b,c)
    if __civmcpUpgrade~=r or r.entered~=true or owner~=r.owner then return end
    local known=pcall(function()
-    -- invalid belongs to scope history and constrains both completion paths.
-    -- chainInvalid/uncertain only reject the replacement event chain.
     if not sameScope(r) then r.uncertain=true;return end
     if not r.chainInvalid and not r.uncertain then observe(id,a,b,c) end
    end)
@@ -85,7 +82,6 @@ local armed=pcall(function()
  bind("UnitCommandStarted",function(id,command,a,b)
   if id~=r.id then return end
   if command==r.command and a==0 and b==0 then
-   -- The engine repeats this exact Started after Upgraded; it is not a retry.
    if r.stage==nil then r.stage="STARTED" end
   else r.chainInvalid=true end
  end)
@@ -109,7 +105,6 @@ local armed=pcall(function()
 end)
 r.replacementCapable=armed
 if not armed then
- -- A context without these events can still prove an existing same-ID upgrade.
  for name,handler in pairs(r.handlers) do pcall(function() Events[name].Remove(handler) end) end
 end
 r.entered=true
@@ -146,19 +141,11 @@ local ok,id,details=pcall(function()
  if r.resource>=0 then
   local stock=number(Players[r.owner]:GetResources():GetResourceAmount(r.resource))
   if replaced then
-   -- The exact Started/Removed/Added/Upgraded chain proves this original
-   -- replacement. Inventory is aggregate state, not a resource debit receipt:
-   -- accrual/cache refresh can coexist with the upgrade in the same turn.
-   -- Report quote and net change separately; never claim the quote was paid.
    details=details..",resource_quote:"..r.resourceCost..",resource_net_change:"..(stock-r.stock)
   else
-   -- Without a replacement event chain, retain the existing corroboration
-   -- for a same-ID type change. A net difference cannot substitute for proof.
    assert(stock==r.stock-r.resourceCost)
   end
  end
- -- Resource getters can dispatch events. Recheck shared scope and the chain
- -- immediately before emitting either proof; never detach on a pure read.
  assert(sameScope(r))
  if replaced then assert(r.stage=="UPGRADED" and not r.chainInvalid and not r.uncertain) end
  return id,details
@@ -228,8 +215,6 @@ print("{SENTINEL}")
 
 
 def build_promote(unit_id: int, promotion: str, token: str) -> str:
-    # Mirror UnitPromotionPopup: PROMOTIONS contains row indices, not hashes.
-    # The native command alone controls XP, recovery and movement expenditure.
     return _CONTEXT + f'''
 local function eligible(unit,index)
  local allowed,results=UnitManager.CanStartCommand(unit,UnitCommandTypes.PROMOTE,false,true)
@@ -262,7 +247,6 @@ local ok,r,unit,parameters=pcall(function()
   seed=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),turn=Game.GetCurrentGameTurn()}}
  eligible(unit,receipt.index)
  local parameters={{[UnitCommandTypes.PARAM_PROMOTION_TYPE]=receipt.index}}
- -- Refuse a changed identity/choice while still before native entry.
  unit=unitFor(receipt.owner,receipt.id)
  assert(sameScope(receipt),"PROMOTION_SCOPE_CHANGED")
  eligible(unit,receipt.index)
@@ -295,7 +279,6 @@ local ok,details=pcall(function()
  local damage=number(unit:GetDamage())
  local moves=number(unit:GetMovesRemaining())
  assert(damage>=0 and moves>=0)
- -- This counter is absent from the shipped InGame experience object.
  local storedOK,stored=pcall(function() return exp:GetStoredPromotions() end)
  if not storedOK or not scopeIndex(stored) then stored="unknown" end
  return r.promotion..",damage:"..damage..",moves:"..moves..",stored_promotions:"..stored
@@ -307,7 +290,6 @@ print("{SENTINEL}")
 
 
 def build_stale_promotion_cleanup() -> str:
-    """Explicit popup recovery only: never alter XP/stored counts on other units."""
     return '''
 do
  local owner=Game.GetLocalPlayer()

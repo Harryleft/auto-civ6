@@ -1,4 +1,3 @@
-"""Owned observations and one explicit native diplomacy response at a time."""
 from __future__ import annotations
 
 import asyncio
@@ -17,8 +16,6 @@ from civ_mcp.lua import trade as native
 from civ_mcp.results import ResultText
 from civ_mcp.submission import complete_submission, continue_submission, enter_submission, observe_submission
 
-# A native selection click can emit its follow-up statement a moment later,
-# so confirmation polls briefly instead of judging on the first frame.
 RESPONSE_CONFIRM_SECONDS = 2.0
 RESPONSE_POLL_SECONDS = 0.15
 
@@ -91,8 +88,6 @@ class DiplomacyProgress:
                 if len(fields) not in (1, 4) or not re.fullmatch(r"CHOICE_[A-Z0-9_]+", key) or key in seen:
                     return None, None
                 seen.add(key)
-                # Legacy key-only observations remain legal but have UNKNOWN
-                # meaning; never invent a label from a response's generic key.
                 values = [bytes.fromhex(value).decode("utf-8") for value in fields[1:]] if len(fields) == 4 else ["", "", ""]
                 choices.append(lq.DiplomacyChoice(key, values[0], values[1] or None, values[2] or None))
             return choices, seq
@@ -101,7 +96,6 @@ class DiplomacyProgress:
 
     def _incoming_world_allowed(self, gs, rows: list[str]) -> bool:
         worlds = [row.split("|", 1)[1] for row in rows if row.startswith("INCOMING_WORLD|")]
-        # Hand each witnessed world to the turn owner before another await.
         allowed = [gs.allows_incoming_trade_world(world) for world in worlds] if gs is not None else []
 
         def identity(scope):
@@ -112,8 +106,6 @@ class DiplomacyProgress:
 
         expected = identity(self.incoming.scope if self.incoming is not None else self.observer_scope)
         observed = [identity(world) for world in worlds]
-        # A complete foreign identity is permanent evidence against this attempt.
-        # Missing/unknown identity only prevents this read from confirming it.
         if self.incoming is not None and expected is not None and any(world is not None and world != expected for world in observed):
             self.scope_invalid = True
         return (not self.scope_invalid and expected is not None and observed == [expected]
@@ -237,8 +229,6 @@ class DiplomacyProgress:
                         return self.trade_summary()
                     status = _single_status(receipt, "INCOMING_RECEIPT|")
                     if status == "INCOMING_RECEIPT|ZERO":
-                        # The DealView retained proof that editing was rolled
-                        # back before SendWorkingDeal, even if its reply was lost.
                         continue_submission(attempt.journal_id)
                         finished = await _named(gs.conn, "DiplomacyActionView", native.build_incoming_finish(self.nonce, attempt.token, zero=True))
                         if not self._incoming_world_allowed(gs, finished) or _single_status(finished, "INCOMING_FINISH|") != "INCOMING_FINISH|CONFIRMED":
@@ -268,10 +258,6 @@ class DiplomacyProgress:
                         outcome = "COUNTER_OFFER"
                     elif (action in ("ACCEPTED", "PROPOSED", "ADJUSTED") and quote["phase"] == "ACCEPTABLE"
                           and (subtype == "AI_ACCEPT_DEAL" or attempt.action == "EQUALIZE")):
-                        # Official MakeDeal_ApplyStatement updates an evaluation
-                        # from DealAction even with subtype NONE. Equalize may
-                        # return the exact proposed terms, so no changed counter
-                        # or conversational AI_ACCEPT_DEAL subtype is required.
                         outcome = "WILLING"
                     else:
                         return self.trade_summary()
@@ -284,8 +270,6 @@ class DiplomacyProgress:
                     parsed = lq.parse_test_trade_response(rows)
                     parsed.rejected = outcome == "REJECTED"
                     if outcome == "WILLING":
-                        # Equal native fingerprints certify these are our exact
-                        # evaluated terms, rather than a distinct fair counter.
                         parsed.proposed = list(parsed.counter)
                     report = narrate_test_trade(parsed, include_guidance=False, preview=True)
                     return f"{outcome}|Native {attempt.action} evaluation; deal not concluded.\n" + report + f"\nfingerprint={quote['fingerprint']}\nUse a fresh query for another explicit offer or final response."
@@ -300,8 +284,6 @@ class DiplomacyProgress:
         if self.response is not None:
             result = await self.confirm_response(conn)
             if result.startswith("OK:RESPONDED"):
-                # This call never resubmitted anything: it only confirmed the
-                # pending response, so the requested choice was not sent.
                 detail = result.split("|", 1)[1] if "|" in result else "RESPONDED"
                 return (f"OK:CONFIRMED|{detail}; the requested {response.upper()} was NOT submitted "
                         "— this call only confirmed the pending response. "
@@ -377,7 +359,6 @@ class DiplomacyProgress:
         return "ERR:OUTCOME_UNKNOWN|Native diplomacy response is pending; repeat response only to confirm."
 
     async def diagnostics(self, conn) -> str:
-        """Read the existing observer only; never install, advance, or retire it."""
         attempt = self.incoming or self.trade
         if attempt is None:
             return ""
@@ -400,8 +381,6 @@ class DiplomacyProgress:
         return "diplomacy_observation: UNKNOWN reason=NO_DIAGNOSTIC_RECEIPT"
 
     async def run_trade(self, gs, target: int, offer: list[dict], request: list[dict], *, preview: bool) -> str:
-        # A retained receipt belongs only to the prepared request. Check before
-        # any confirmation/cleanup can turn its result into a new call's reply.
         if self.trade is not None and (
             target != self.trade.target or preview != self.trade.preview
             or offer != self.trade.offer or request != self.trade.request
@@ -428,8 +407,6 @@ class DiplomacyProgress:
             attempt.journal_id = enter_submission()
             self.trade = attempt
             try:
-                # EQUALIZE previews also require an AI response. Human seats
-                # cannot answer that evaluation; reject before opening a session.
                 rows = await _named(gs.conn, "DiplomacyActionView", native.build_trade_open(self.nonce, attempt.token, target, ai_only=True))
                 if len(rows) == 1 and rows[0].startswith("TRADE|NOT_SUBMITTED|"):
                     complete_submission(attempt.journal_id)
@@ -470,7 +447,7 @@ class DiplomacyProgress:
                         continue_submission(attempt.journal_id)
                         rows = await _named(gs.conn, "DiplomacyDealView", native.build_trade_send(self.observer_scope, attempt.target, attempt.sid, attempt.token, attempt.offer, attempt.request, action))
                         if len(rows) == 1 and (rows[0].startswith("TRADE|NOT_SUBMITTED|") or rows[0] == "TRADE_DEAL|NOT_READY"):
-                            attempt.phase = "OPEN_ENTERED"  # Native final guard proved zero term submission.
+                            attempt.phase = "OPEN_ENTERED"
                             return self.trade_summary()
                     if attempt.phase == "TERMS_ENTERED":
                         rows = await _named(gs.conn, "DiplomacyDealView", native.build_trade_deal_receipt(self.observer_scope, attempt.token))
@@ -510,8 +487,6 @@ class DiplomacyProgress:
                         if attempt.preview:
                             attempt.result = report
                             attempt.phase = "PREVIEW_EXIT_READY"
-                        # INSPECT only evaluates terms, even for AI_ACCEPT_DEAL.
-                        # Only the response to our later ACCEPTED can be final.
                         elif attempt.phase == "ACCEPT_WAIT":
                             if subtype not in ("AI_ACCEPT_DEAL", "HUMAN_ACCEPT_DEAL") or action != "ACCEPTED":
                                 return self.trade_summary()
@@ -540,7 +515,7 @@ class DiplomacyProgress:
                             if len(rows) == 1 and (rows[0].startswith("TRADE_ACCEPT|NOT_SUBMITTED|") or rows[0] == "TRADE_DEAL|NOT_READY"):
                                 attempt.phase = "ACCEPT_NOT_SUBMITTED"
                         if attempt.phase != "ACCEPT_NOT_SUBMITTED":
-                            attempt.phase = "ACCEPT_WAIT"  # Even a lost callback reply only observes its statement.
+                            attempt.phase = "ACCEPT_WAIT"
                             continue
                     if attempt.phase == "ACCEPT_NOT_SUBMITTED":
                         continue_submission(attempt.journal_id)
@@ -727,7 +702,6 @@ def _terms_fingerprint(terms) -> str:
 def _trade_response_refusal(code: str, reason: str) -> ResultText:
     return diplomacy_refusal(f"{reason} No response was submitted. Run trade pending to review the current terms.",
                              code=code)
-
 
 
 @dataclass

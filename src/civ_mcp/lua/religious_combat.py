@@ -1,9 +1,3 @@
-"""Native theological MOVE_TO+ATTACK with exact combat and effect witnesses.
-
-Contracts: shipped Civ6Common/WorldInput/UnitPanel and UnitFlagManager. Combat
-preview is not an event: CombatVisEnd supplies participant identity only; HP or
-exact removal supplies the independently observed effect.
-"""
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
@@ -55,7 +49,6 @@ local function visibleTarget(owner,x,y)
 end
 local function matching(r,unit,s,actor)
  local known=true
- -- Each readable mismatch latches even if a sibling getter is unavailable.
  for _,pair in ipairs({{"GetID","id"},{"GetOwner","owner"},{"GetType","unitType"},{"GetReligionType","religion"}}) do
   local ok,value=pcall(function() return unit[pair[1]](unit) end)
   local valid=ok and (pair[2]=="owner" and scopePlayer(value) or pair[2]~="owner" and scopeIndex(value))
@@ -66,8 +59,6 @@ local function matching(r,unit,s,actor)
  local knownX,knownY=ox and scopeIndex(x),oy and scopeIndex(y)
  if not knownX or not knownY then known=false end
  if actor and r.entered then
-  -- A partial coordinate can still disprove every approved path point.
-  -- Do not let an unreadable sibling hide that observed mismatch.
   local onX,onY,onPoint=false,false,false
   for _,point in ipairs(r.path) do
    if knownX and point.x==x then onX=true end
@@ -101,8 +92,6 @@ local function facts(r,s,actor)
 end
 local function observe(r)
  local scoped=sameScope(r)
- -- Call both independently: unavailable data on one side cannot hide a known
- -- mismatch on the other. Resolve fresh handles; never retain dead userdata.
  pcall(facts,r,r.actor,true);pcall(facts,r,r.target,false)
  return scoped and not r.invalid
 end
@@ -117,8 +106,6 @@ local function eligible(r,unit)
  assert(matching(r,unit,r.actor,true) and hp(unit)==r.actor.hp,"ACTOR_CHANGED")
  assert(type(CombatManager.IsAttackChangeWarState)=="function","WAR_STATE_UNKNOWN")
  local warOK,wars=pcall(CombatManager.IsAttackChangeWarState,r.actor.component,r.target.x,r.target.y)
- -- Civ6Common: a successful nil or empty list has no war declaration target.
- -- Missing/throwing API and malformed values remain unavailable, not peace.
  assert(warOK and (wars==nil or type(wars)=="table" and next(wars)==nil),"WAR_STATE_CHANGE_OR_UNKNOWN")
  local preview=CombatManager.SimulateAttackInto(r.actor.component,nil,r.target.x,r.target.y)
  assert(scopeInteger(CombatTypes.RELIGIOUS) and type(preview)=="table"
@@ -148,8 +135,6 @@ local function eligible(r,unit)
   if index==count then assert(x==r.target.x and y==r.target.y,"PATH_TARGET_CHANGED") end
   table.insert(r.path,{x=x,y=y})
  end
- -- Eligibility helpers can synchronously change native state. Inspect again
- -- after the final engine calls and before RequestOperation entry.
  local actorKnown=matching(r,unit,r.actor,false)
  local current=visibleTarget(r.owner,r.target.x,r.target.y)
  for _,key in ipairs({"owner","id","unitType","religion","x","y","hp"}) do assert(current[key]==r.target[key],"TARGET_CHANGED") end
@@ -234,9 +219,6 @@ local ok,detail=pcall(function()
  local finalScope=sameScope(r)
  assert(not r.invalid,"IDENTITY_CHANGED")
  assert(scoped and finalScope and actorKnown and targetKnown,"IDENTITY_OR_HP_UNKNOWN")
- -- The native transcript has no matching generic Started witness. Exact combat
- -- participants plus independent effects prove completion; a received wrong
- -- operation still latches invalid above through the supplementary observer.
  assert(r.entered and r.returned and r.combat,"COMBAT_WITNESS_INCOMPLETE")
  assert(actorHP<r.actor.hp or targetHP<r.target.hp,"COMBAT_EFFECT_UNCONFIRMED")
  return "target:"..r.target.owner..":"..r.target.id.."|attacker_hp:"..r.actor.hp.."->"..actorHP

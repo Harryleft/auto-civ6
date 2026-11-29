@@ -7,11 +7,11 @@ from types import SimpleNamespace
 import pytest
 from mcp.types import CallToolResult, TextContent
 
-from civ_mcp import checkpoints, game_launcher, server
-from civ_mcp.devtools.commands import parse_command
-from civ_mcp.devtools.debug import DebugSession
-from civ_mcp.devtools.evidence import CommandError, Evidence
-from civ_mcp.runtime_journal import RuntimeJournal
+from civ_api import checkpoints, game_launcher, server
+from civ_api import parse_command
+from civ_api import DebugSession
+from civ_api import CommandError, Evidence
+from civ_api import RuntimeJournal
 from test_server import TestSaveTools as SaveTools, app_of, isolated_server
 
 

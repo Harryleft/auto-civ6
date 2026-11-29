@@ -1,4 +1,3 @@
-"""Resource-search display only; preserve native facts and structured expansion."""
 import json
 
 _CLASSES={'RESOURCECLASS_BONUS':'B','RESOURCECLASS_LUXURY':'L','RESOURCECLASS_STRATEGIC':'S','RESOURCECLASS_ARTIFACT':'A'}

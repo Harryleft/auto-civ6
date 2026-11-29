@@ -7,8 +7,8 @@ import asyncio
 
 import pytest
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_world_congress
+from civ_api import GameState
+from civ_api import narrate_world_congress
 from test_congress_eligibility import CongressConn
 
 
@@ -307,6 +307,44 @@ end
     status = run(state.get_world_congress())
     assert status.local_request in {"VOTES_REQUESTED", "SUBMIT_REQUESTED", "CONTINUE_REQUESTED"}
     assert "favor=25/25" in status.vote_allocation
+
+
+@pytest.mark.parametrize(("changed_after", "expected"), [
+    ("vote", ["vote"]),
+    ("discussion", ["vote", "discussion"]),
+    ("submit", ["vote", "discussion", "submit"]),
+])
+def test_remaining_votes_and_continuation_stop_when_native_scope_changes(changed_after, expected):
+    conn = ProposalConn()
+    conn.lua.globals().changed_after = changed_after
+    conn.lua.execute("""
+UI.RequestPlayerOperation=function(owner, operation, parameters)
+ record_operation(owner, operation, parameters)
+ if operation==changed_after then GameConfiguration.GetValue=function() return 999 end end
+end
+""")
+    state = GameState(conn)
+    result = run(state.queue_wc_votes([RES_VOTE, PROP_VOTE]))
+    assert "OUTCOME_UNKNOWN" in result and state.congress_pending
+    assert [op[1] for op in conn.operations] == expected
+    assert conn.actions == []
+    run(state.queue_wc_votes([RES_VOTE, PROP_VOTE]))
+    assert [op[1] for op in conn.operations] == expected
+    assert conn.actions == []
+
+
+def test_congress_event_during_plan_validation_cannot_reenter_its_handler():
+    conn = ProposalConn()
+    conn.lua.execute("""
+local triggered=false
+Players[0].GetFavor=function()
+ if not triggered then triggered=true; Events.WorldCongressStage1.Fire() end
+ return favor
+end
+""")
+    run(GameState(conn).queue_wc_votes([RES_VOTE, PROP_VOTE]))
+    assert [op[1] for op in conn.operations] == ["vote", "discussion", "submit"]
+    assert conn.actions == ["continue"]
 
 
 def test_lost_complete_reply_only_reads_the_original_receipt_and_allocation_on_repeat():

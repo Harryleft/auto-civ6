@@ -1,22 +1,3 @@
-"""Lua code builders and response parsers for Civ 6 game state.
-
-Each domain has:
-- build_*_query() -> str: returns Lua code to execute via FireTuner
-- parse_*_response() -> dataclass: parses pipe-delimited output lines
-
-All queries use print() for output (not return) and terminate with ---END---.
-Output format: pipe-delimited fields, one entity per line.
-
-This package re-exports all public symbols so that::
-
-    from civ_mcp import lua as lq
-    lq.build_units_query()
-    lq.UnitInfo(...)
-
-works identically to the old monolithic ``lua_queries`` module.
-"""
-
-# Re-export helpers & sentinel
 from civ_mcp.lua._helpers import SENTINEL  # noqa: F401
 from civ_mcp.lua.pillage import (  # noqa: F401
     build_pillage_preflight, build_pillage_unit, build_pillage_query,
@@ -135,7 +116,6 @@ from civ_mcp.lua.map import (  # noqa: F401
     parse_wonder_advisor_response,
 )
 
-# Re-export all models
 from civ_mcp.lua.models import (  # noqa: F401
     AgendaInfo,
     AppointedGovernor,
@@ -232,7 +212,6 @@ from civ_mcp.lua.notifications import (  # noqa: F401
     parse_notifications_response,
 )
 
-# --- Domain module re-exports ---
 from civ_mcp.lua.overview import (  # noqa: F401
     build_gameover_check,
     build_gameover_check_gamecore,

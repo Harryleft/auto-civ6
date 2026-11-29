@@ -1,10 +1,11 @@
 """通过公开 MCP 和实际 Lua 验证文化伟人创作，不伪造运行层回执。"""
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import app_of, make_ctx
 from test_unit_effect_confirmation import EffectConn
 
@@ -55,8 +56,8 @@ UnitManager.RequestCommand=request
 
 @pytest.fixture(autouse=True)
 def confirmation_budget(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .1)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .1)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 def public_state(conn):

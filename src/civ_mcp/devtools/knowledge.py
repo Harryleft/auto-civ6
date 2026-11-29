@@ -1,5 +1,3 @@
-"""Exercise the real offline CLI and stdio MCP without game-tool calls."""
-
 from __future__ import annotations
 
 import asyncio
@@ -52,8 +50,6 @@ async def session(evidence: Evidence, root: Path, state: dict, cwd: Path | None 
         from mcp.client.stdio import StdioServerParameters, stdio_client
     except ImportError as exc:
         raise CommandError("DEPENDENCY_MISSING", "Install project dependencies with uv sync --locked") from exc
-    # The lifespan creates an unconnected GameConnection. Initialization and
-    # tool discovery do not access the game; verify() has a fixed offline call set.
     params = StdioServerParameters(command=sys.executable,
         args=["-X", "utf8", "-B", "-m", "civ_mcp"], cwd=str(cwd or evidence.project),
         env=dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", CIV6_KNOWLEDGE_DIR=str(root)))

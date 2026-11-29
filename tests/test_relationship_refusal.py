@@ -1,10 +1,11 @@
 """原生明确拒绝使团时完成请求，缺少证据时保留不确定状态。"""
+from civ_api import patch_runtime
 
 import asyncio
 
 import pytest
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 from test_access_confirmation_lua import AccessConn
 
 
@@ -29,8 +30,8 @@ end
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT", 0.02)
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_INTERVAL", 0.001)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_TIMEOUT", 0.02)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_INTERVAL", 0.001)
 
 
 @pytest.mark.parametrize("action", ["DIPLOMATIC_DELEGATION", "RESIDENT_EMBASSY"])

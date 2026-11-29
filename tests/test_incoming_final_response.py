@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from test_incoming_negotiation import IncomingConn
 from test_trade_progress import quick_trade
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 
 async def reviewed_fingerprint(state, accept=True):
@@ -46,7 +46,7 @@ def test_lost_final_reply_remains_owned_and_is_never_resent(accept,quick_trade):
 @pytest.mark.parametrize('failure',['throw','false','cancel'])
 def test_native_response_interruption_cannot_replay_or_switch_intent(accept,failure,quick_trade):
     async def scenario():
-        from civ_mcp.connection import LuaError
+        from civ_api import LuaError
         from lupa.lua51 import LuaError as NativeLuaError
         conn=IncomingConn();state=GameState(conn)
         fingerprint = await reviewed_fingerprint(state, accept)
@@ -130,7 +130,7 @@ def test_lost_final_confirmation_reply_does_not_repeat_response(accept,quick_tra
 @pytest.mark.parametrize('failure',['throw','false'])
 def test_native_send_must_return_normally_even_when_accept_event_arrives(failure,quick_trade):
     async def scenario():
-        from civ_mcp.connection import LuaError
+        from civ_api import LuaError
         from lupa.lua51 import LuaError as NativeLuaError
         conn=IncomingConn();gs=GameState(conn)
         fingerprint = await reviewed_fingerprint(gs)
@@ -149,7 +149,7 @@ DealManager.SendWorkingDeal=function(...)
     asyncio.run(scenario())
 
 def test_public_mcp_final_response_confirms_without_replay(quick_trade):
-    from civ_mcp import server
+    from civ_api import server
     from test_server import make_ctx,app_of
     async def scenario():
         conn=IncomingConn();ctx=make_ctx();app_of(ctx).game=GameState(conn)

@@ -47,7 +47,7 @@ def test_missing_unix_locks_allows_import_but_refuses_native_snapshot(monkeypatc
 @pytest.mark.skipif(os.name == "nt", reason="Historical coordinator uses Unix flock")
 @pytest.mark.parametrize("callback_fails", [False, True])
 def test_snapshot_holds_exclusive_lock_and_releases_after_callback(endurance, monkeypatch, tmp_path, callback_fails):
-    from civ_mcp.file_lock import acquire
+    from civ_api import acquire
     (tmp_path / "evidence").mkdir()
     path = tmp_path / "evidence/control.lock"
     async def snapshot(run):

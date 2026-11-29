@@ -1,8 +1,9 @@
 """Public mutations with real Lua; only native unit/transport APIs are simulated."""
+from civ_api import patch_runtime
 import asyncio
 import pytest
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx, app_of
 from test_unit_readiness import ReadyConn
 
@@ -46,8 +47,8 @@ end
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT',.01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL',.001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT',.01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL',.001)
 
 
 def test_upgrade_lost_reply_preserves_exact_target_and_does_not_pay_twice():
@@ -352,7 +353,7 @@ PlayerOperations={}
 
 
 def test_explicit_popup_cleanup_resolves_stale_promotion_notification_without_rehealing(monkeypatch):
-    from civ_mcp import game_launcher
+    from civ_api import game_launcher
     async def no_dialogs(): return []
     monkeypatch.setattr(game_launcher,'dismiss_crash_dialogs',no_dialogs)
     conn=PromotionPopupConn();state=GameState(conn)
@@ -372,7 +373,7 @@ def test_explicit_popup_cleanup_resolves_stale_promotion_notification_without_re
     'UnitManager.CanStartCommand=function() error("unavailable") end',
 ])
 def test_popup_cleanup_preserves_real_or_unknown_promotion_choices(monkeypatch,setup):
-    from civ_mcp import game_launcher
+    from civ_api import game_launcher
     async def no_dialogs(): return []
     monkeypatch.setattr(game_launcher,'dismiss_crash_dialogs',no_dialogs)
     conn=PromotionPopupConn();state=GameState(conn)

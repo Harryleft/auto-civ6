@@ -16,8 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from civ_mcp import game_launcher as gl
-from civ_mcp import platform_paths
+from civ_api import game_launcher as gl
+from civ_api import platform_paths
 
 
 @pytest.fixture(autouse=True)

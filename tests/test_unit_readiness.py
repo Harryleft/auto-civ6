@@ -3,8 +3,8 @@ import asyncio
 
 from lupa.lua51 import LuaRuntime, LuaError as NativeLuaError
 
-from civ_mcp.game_state import GameState
-from civ_mcp.connection import LuaError
+from civ_api import GameState
+from civ_api import LuaError
 
 
 class ReadyConn:
@@ -137,7 +137,7 @@ def test_skip_refused_or_unknown_never_falls_back_to_a_different_operation():
 
 
 def test_pending_skip_rechecks_readiness_without_replay_and_blocks_batch(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, 'ACTION_CONFIRM_TIMEOUT', 0.005)
     conn = ReadyConn()
     conn.lua.execute('deferred=true; addUnit(65537,true,0,0)')
@@ -153,7 +153,7 @@ def test_pending_skip_rechecks_readiness_without_replay_and_blocks_batch(monkeyp
 
 
 def test_skip_confirmation_needs_idle_core_and_full_original_unit(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, 'ACTION_CONFIRM_TIMEOUT', 0.005)
     conn = ReadyConn()
     conn.lua.execute('busy=true')
@@ -196,7 +196,7 @@ def test_batch_stops_on_rejection_and_keeps_confirmed_partial_results():
 
 
 def test_batch_stops_on_unconfirmed_first_unit_without_advancing_candidates(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, 'ACTION_CONFIRM_TIMEOUT', 0.005)
     conn = ReadyConn()
     conn.lua.execute('deferred=true; addUnit(65537,true,0,0)')
@@ -228,7 +228,7 @@ def test_lost_skip_ack_can_be_confirmed_without_reentering_operation():
 
 
 def test_native_exception_after_entry_leaves_pending_and_never_falls_back(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, 'ACTION_CONFIRM_TIMEOUT', 0.005)
     conn = ReadyConn()
     conn.lua.execute('fail_request=true; addUnit(65537,true,0,0)')
@@ -244,7 +244,7 @@ def test_native_exception_after_entry_leaves_pending_and_never_falls_back(monkey
 
 
 def test_pending_readiness_cannot_be_confirmed_in_later_turn(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, 'ACTION_CONFIRM_TIMEOUT', 0.005)
     conn = ReadyConn()
     conn.lua.execute('deferred=true')

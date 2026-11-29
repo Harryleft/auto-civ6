@@ -1,4 +1,5 @@
 """Pending contributions can release native popup holds through real MCP dispatch."""
+from civ_api import patch_runtime
 
 import asyncio
 import json
@@ -8,8 +9,8 @@ import anyio
 from mcp import ClientSession
 import pytest
 
-from civ_mcp import game_launcher, server
-from civ_mcp.logger import GameLogger
+from civ_api import game_launcher, server
+from civ_api import GameLogger
 from test_royal_contribution import ContributionConn
 
 
@@ -61,8 +62,8 @@ end
 
 @pytest.fixture
 def memory_client(monkeypatch, tmp_path):
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT", .008)
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_INTERVAL", .001)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_TIMEOUT", .008)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_INTERVAL", .001)
 
     async def no_os_dialogs():
         return []

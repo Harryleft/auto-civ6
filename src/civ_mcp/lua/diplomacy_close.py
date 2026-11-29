@@ -1,5 +1,3 @@
-"""显式结束指定外交会话，并确认原会话原生关闭。"""
-
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
@@ -68,7 +66,6 @@ local ok=pcall(function()
  assert(civ==r.targetCiv and not r.invalid)
  assert(DiplomacyManager.IsSessionIDOpen(r.sid)==false)
  local current=DiplomacyManager.FindOpenSessionID(r.owner,r.target)
- -- 原生关闭后可不返回任何值；必须同时有精确关闭事件和 IsSessionIDOpen=false。
  assert(current==nil or (scopeInteger(current) and current<0))
  assert(sameScope(r))
 end)

@@ -1,11 +1,5 @@
-"""Read current citizen-management facts without changing allocation or UI.
-
-MANAGE arrays establish the engine's management scope. Purchased plots and
-IsPlotWorked are separate native observations: neither a geometric radius nor
-sum(managed citizens) is substituted for population or free citizens.
-"""
-from civ_mcp.lua import public_reports
-from civ_mcp.lua.query_support import json_query_header
+from civ_mcp.lua._helpers import SENTINEL
+from civ_mcp.lua.query_support import json_query_header, parse_json_observation
 from civ_mcp.snapshot import pending_facts
 
 
@@ -53,11 +47,6 @@ local ok,err=pcall(function()
   if not purchasedKnown then missing('purchased_plots.invalid')else table.sort(purchasedIDs)end
  else missing('purchased_plots.type')
  end
- -- PlotInfo.lua:363-375 forwards PARAM_MANAGE_CITIZEN from the UI into this
- -- read-only target query. Explicit true requests citizen-management targets
- -- without selecting a city, reading interface-mode state or changing the UI.
- -- The native behavior of this explicit value requires live-game acceptance;
- -- isolated fixtures only verify the query/return contract and fail-closed path.
  local parameterKey=CityCommandTypes.PARAM_MANAGE_CITIZEN
  manageDiagnostics={parameter={name='PARAM_MANAGE_CITIZEN',key=parameterKey or NULL,
   key_type=type(parameterKey),value=true,value_type='boolean'},result_type='not_queried',
@@ -119,9 +108,6 @@ local ok,err=pcall(function()
   if purchasedKnown and not purchasedSet[index]then row.purchased_by_city=false end
   if integer(x)and integer(y)then row.is_plot_worked=boolean(label..'.worked',function()return citizens:IsPlotWorked(x,y)end)
   else row.is_plot_worked=missing(label..'.worked_coordinates')end
-  -- Preserve the native columns independently. In the T50 live baseline the
-  -- city center reports citizens=1/max_citizens=0/locked_citizens=0; MAX_CITIZENS
-  -- is not a universal upper bound on CITIZENS. No lock/count relation is assumed.
   for _,kind in ipairs(kinds)do
    local yield='YIELD_'..kind
    row.yields[yield]=observable and number(label..'.'..yield,function()return plot:GetYield(GameInfo.Yields[yield].Index)end)or missing(label..'.dynamic_yields_withheld')
@@ -134,7 +120,7 @@ if not scanComplete then missing('manage.targets')end
 local stable=queryWorldStable()
 local valid=ok and stable and scanComplete
 local result={schema_version=1,status=valid and(#unknown==0 and'ready'or'partial')or'unknown',
- identity={civilization=civ,player_id=me,seed=seed,turn=turn},city=stable and cityData or NULL,
+ identity={civilization=civ or NULL,player_id=me or NULL,seed=seed or NULL,turn=turn or NULL},city=stable and cityData or NULL,
  plots=valid and plots or NULL,scan_complete=valid,purchased_plot_scan_complete=stable and purchasedKnown,
  unknown_fields=unknown,scope='native MANAGE targets for one current owned city; not atomic; MAX_CITIZENS is not a universal citizen upper bound: the city center can report 1/0',
  yield_basis='current native plot yields, not marginal city net yields or specialist benefit'}
@@ -145,7 +131,7 @@ if evidence then
 end
 if not ok then result.error=tostring(err)elseif not stable then result.error='World identity incomplete or changed during read'end
 print('PUBLIC_REPORT|'..encode(result))
-'''+f'print({public_reports.SENTINEL!r})'
+'''+f'print({SENTINEL!r})'
 
 
 def brief(data):
@@ -179,6 +165,7 @@ async def read_context(game,city_id,view='brief'):
     pending=pending_facts(game)
     if any(pending.values()):
         return dict(schema_version=1,status='blocked',pending=pending,error='Confirm the original pending operation first.')
-    data=public_reports.parse(await game.conn.execute_write(source,timeout=30.0))
+    rows=await game.conn.execute_write(source,timeout=30.0)
+    data=parse_json_observation(rows,payload_key='plots',payload_type=list)
     if view=='brief':return dict(schema_version=1,status=data['status'],report=brief(data))
     return data

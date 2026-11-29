@@ -4,7 +4,7 @@ import asyncio
 import pytest
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 
 class AttackConn:

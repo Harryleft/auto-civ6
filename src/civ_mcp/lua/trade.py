@@ -1,4 +1,3 @@
-"""Native statement witnesses and the existing trade tools' bounded lifecycle."""
 from __future__ import annotations
 
 import json
@@ -36,8 +35,6 @@ if old then
  if old.incomingHandler and Events.DiplomacyIncomingDeal then Events.DiplomacyIncomingDeal.Remove(old.incomingHandler) end
 end
 local observer={{nonce=nonce,scope=scope,seq=0,diagnosticSeq=0,records={{}}}}
--- Diagnostic witnesses never feed choices or response completion. Keep only the
--- bound attempt's current session, including fields rejected by the strict filter.
 local function boundTrade(sid)
  local valid,now=pcall(currentScope)
  local me=Game.GetLocalPlayer()
@@ -135,7 +132,6 @@ local function readChoices()
  if not info or not ((info.FromPlayer==me and info.ToPlayer==target) or (info.FromPlayer==target and info.ToPlayer==me)) then return nil,"PARTICIPANTS_UNKNOWN" end
  local conversation=ContextPtr:LookUpControl("/InGame/DiplomacyActionView/ConversationContainer")
  if ContextPtr:IsHidden() or not conversation or conversation:IsHidden() then return nil,"NO_CURRENT_CONVERSATION" end
- -- 排队会话的旧语句不能借当前领袖的按钮提交。
  if type(GetSelectedPlayerID)=="function" and GetSelectedPlayerID()~=target then return nil,"CURRENT_TARGET_CHANGED" end
  local k=record.variant
  local kind=DiplomacyManager.GetKeyName(k.StatementType)
@@ -162,8 +158,6 @@ def build_choices_query(nonce: str, sid: int, target: int) -> str:
     return _observer(nonce) + _choices(sid, target) + f'''
 local ok,choices,record,handler,descriptions=pcall(readChoices)
 if not ok or not choices then print("DIPLO_CHOICES|UNKNOWN"); return end
--- Labels belong to the current statement, not to the generic POSITIVE/NEGATIVE
--- key. Hex keeps localized pipes/newlines intact in this line-based protocol.
 local function hex(value)
  if type(value)~="string" then return "" end
  return (value:gsub(".",function(c)return string.format("%02x",string.byte(c))end))
@@ -269,11 +263,17 @@ print("TRADE_SESSION|BOUND|"..sid)
 
 def _fingerprint() -> str:
     return '''
-local function fingerprint(deal)
- if not deal or type(deal:GetItemCount())~="number" then return nil end
+local function fingerprint(deal,goldAmounts)
+ local count=deal and deal:GetItemCount()
+ if type(count)~="number" then return nil end
  local rows={}
  for item in deal:Items() do
   local values={item:GetFromPlayerID(),item:GetType(),item:GetValueType(),item:GetSubType(),item:GetAmount(),item:GetDuration()}
+  if goldAmounts and values[2]==DealItemTypes.GOLD then
+   if type(values[6])~="number" then return nil end
+   local amounts=goldAmounts[values[1]]
+   if amounts and amounts[values[6]>0]~=nil then values[5]=amounts[values[6]>0] end
+  end
   for index=1,6 do if values[index]==nil then values[index]="?" else values[index]=tostring(values[index]) end end
   local entry=table.concat(values,",")
   if DealAgreementTypes and item:GetType()==DealItemTypes.AGREEMENTS and
@@ -284,6 +284,7 @@ local function fingerprint(deal)
   end
   table.insert(rows,entry)
  end
+ if #rows~=count then return nil end
  table.sort(rows); return table.concat(rows,";")
 end
 '''
@@ -317,7 +318,6 @@ def build_trade_arm_action(nonce: str, token: str, action: str) -> str:
     return _trade(nonce, token) + f'''
 if not trade.sid or DiplomacyManager.FindOpenSessionID(me,target)~=trade.sid then print("TRADE|UNKNOWN|SESSION"); return end
 if type(DealProposalAction.{action})~="number" then print("TRADE|UNKNOWN|ACTION"); return end
--- A lost arming reply must not overwrite the pre-accept evaluation on retry.
 if trade.action==DealProposalAction.{action} then
  if DealProposalAction.{action}==DealProposalAction.ACCEPTED and (not trade.evaluation or trade.evaluation.action~=DealProposalAction.INSPECT or not trade.evaluation.response) then print("TRADE|UNKNOWN|EVALUATION"); return end
  print("TRADE|ARMED"); return
@@ -338,14 +338,12 @@ local evaluation=trade.evaluation
 if not evaluation or not evaluation.response or DiplomacyManager.FindOpenSessionID(me,target)~=trade.sid then print("TRADE|UNKNOWN|EVALUATION"); return end
 if trade.action==evaluation.action and trade.response==evaluation.response and trade.afterSeq==evaluation.afterSeq then print("TRADE|EVALUATION_RESTORED"); return end
 if trade.action~=DealProposalAction.ACCEPTED or trade.response~=nil then print("TRADE|UNKNOWN|ACTION_CHANGED"); return end
--- Invoked only after the acceptance callback's final guard proved zero submission.
 trade.action=evaluation.action; trade.afterSeq=evaluation.afterSeq; trade.response=evaluation.response
 print("TRADE|EVALUATION_RESTORED")
 '''
 
 
 def _native_agreements() -> str:
-    """Read native option lists for the bound pair and working deal."""
     return '''
 local function agreementInteger(value)
  return type(value)=="number" and value==value and math.abs(value)<math.huge and value==math.floor(value)
@@ -362,7 +360,6 @@ end
 
 
 def _open_borders() -> str:
-    """Mirror the native ordinary agreement click; no duration/price policy."""
     return '''
 local openBordersTerms={}
 local function checkOpenBorders()
@@ -399,7 +396,6 @@ local function addOpenBorders(from)
  local item=deal:AddItemOfType(DealItemTypes.AGREEMENTS,from)
  assert(item,"OPEN_BORDERS_ITEM_UNAVAILABLE")
  item:SetSubType(subtype);item:SetDuration(duration)
- -- Ordinary native agreements retain AddItem's value; never invent one.
  local actualValue=item:GetValueType()
  assert(agreementInteger(actualValue) and (value==nil or actualValue==value),"OPEN_BORDERS_ITEM_UNCONFIRMED")
  assert(item:GetFromPlayerID()==from and item:GetType()==DealItemTypes.AGREEMENTS
@@ -411,7 +407,6 @@ end
 
 
 def _war_agreements() -> str:
-    """Mirror the shipped agreement option selector, without ranking war types."""
     return '''
 local warInteger=agreementInteger
 local function nativeWarItems(...)
@@ -424,7 +419,6 @@ local function addWarAgreement(from,enemy,selectedType)
   and warInteger(DealAgreementTypes.JOINT_WAR) and warInteger(DealAgreementTypes.THIRD_PARTY_WAR),"WAR_OPTIONS_UNAVAILABLE")
  local function options(owner,subtype)
   local other=owner==me and target or me
-  -- Native ShowAgreementOptionPopup uses this exact working deal and pair.
   local details=nativeWarItems(owner,other,DealItemTypes.AGREEMENTS,subtype,deal)
   local matching={}
   for _,entry in ipairs(details) do
@@ -433,7 +427,6 @@ local function addWarAgreement(from,enemy,selectedType)
    if entry.ForType==enemy then table.insert(matching,entry) end
   end
   if #matching==0 then return {} end
-  -- Duration comes from PopulateAvailableAgreements, not the target popup.
   local summaries=nativeWarItems(owner,other,DealItemTypes.AGREEMENTS,deal)
   local duration,found=nil,0
   for _,entry in ipairs(summaries) do
@@ -498,8 +491,6 @@ def build_trade_send(scope: str, target: int, sid: int, token: str, offer: list[
     has_borders = any(item['type'].upper() == 'AGREEMENT' and item.get('subtype') == 'OPEN_BORDERS' for item in offer + request)
     borders_check = f'''
 if prepared then prepared,prepareError=pcall(checkOpenBorders) end
--- This failed owned no-send draft may have been edited by native validation.
--- Refresh only its cleanup witness; submitted intent keeps its original terms.
 if not prepared then
  local guardOK,stillOwned=pcall(ready)
  if guardOK and stillOwned and receipt==__civmcp_trade_deal and receipt.token=={json.dumps(token)}
@@ -563,8 +554,6 @@ for item in deal:Items() do
  elseif itemType==DealItemTypes.FAVOR then kind="FAVOR"
  elseif itemType==DealItemTypes.CITIES then kind="CITY"
  elseif itemType==DealItemTypes.GREATWORK then kind="GREAT_WORK" end
- -- The installed native deal API exposes numeric value/subtype fields;
- -- unverified *ID getters silently erased real identities in the old preview.
  local value=tostring(item:GetValueType() or "UNKNOWN")
  local subtype=tostring(item:GetSubType() or "UNKNOWN")
  print("ITEM|"..(item:GetFromPlayerID()==me and "US" or "THEM").."|"..kind.."|"..(item:GetAmount() or 0).."|"..(item:GetDuration() or 0).."|"..value.."|"..subtype)
@@ -578,7 +567,7 @@ local receipt=__civmcp_trade_deal
 if not receipt or receipt.token~={json.dumps(token)} or not receipt.sent then print("TRADE_EXIT|NOT_SUBMITTED"); return end
 if type(OnRefuseDeal)~="function" then print("TRADE_EXIT|NOT_SUBMITTED"); return end
 receipt.exitEntered=true
--- Local-initiated branch is the native exit action, not an AI rejection.
+-- No EQUALIZE/PROPOSED
 OnRefuseDeal()
 receipt.exitReturned=true
 print("TRADE_EXIT|REQUESTED")
@@ -597,9 +586,7 @@ local matching=signature==receipt.original and (signature~="" or count==0)
 if not empty and not matching then print("TRADE_EXIT|NOT_SUBMITTED"); return end
 if type(OnRefuseDeal)~="function" then print("TRADE_EXIT|NOT_SUBMITTED"); return end
 receipt.exitEntered=true
--- No EQUALIZE/PROPOSED was entered. The native UI may clear failed terms.
--- Exit only this still-owned session with matching terms or a verified empty
--- draft; never clear a changed nonempty deal or infer that a send failed.
+-- No EQUALIZE/PROPOSED
 OnRefuseDeal()
 receipt.exitReturned=true
 print("TRADE_EXIT|REQUESTED")
@@ -656,8 +643,6 @@ print("TRADE_ACCEPT_RECEIPT|ENTERED")
 
 def build_trade_human_accept(nonce: str, token: str) -> str:
     return _trade(nonce, token) + '''
--- The engine's post-human-accept statement uses 0/0 actions. This is a narrow
--- final witness, read only after the exact DealView callback entry receipt.
 local record=observer.records[trade.sid]
 local info=trade.sid and DiplomacyManager.GetSessionInfo(trade.sid)
 if trade.action~=DealProposalAction.ACCEPTED or not trade.evaluation or trade.evaluation.action~=DealProposalAction.INSPECT or not trade.evaluation.response or not record or record.closed or record.sid~=trade.sid or record.other~=target or record.from~=target or record.to~=me or type(trade.afterSeq)~="number" or record.seq<=trade.afterSeq or DiplomacyManager.FindOpenSessionID(me,target)~=trade.sid or not info or not ((info.FromPlayer==me and info.ToPlayer==target) or (info.FromPlayer==target and info.ToPlayer==me)) or DealManager.HasPendingDeal(me,target)~=false then print("TRADE_FINAL|WAITING"); return end
@@ -721,7 +706,6 @@ print("{SENTINEL}")
 
 
 def _incoming_guard(scope: str, target: int, sid: int, *, final: bool = False) -> str:
-    """Incoming and AI-evaluation phases share this original native session."""
     return _scope() + f'''
 local me,target,sid=Game.GetLocalPlayer(),{int(target)},{int(sid)}
 local worldKnown,observedScope=pcall(currentScope)
@@ -756,8 +740,6 @@ local ok,phase=pcall(function()
  if not a or not b or original:GetItemCount()==0 or current:GetItemCount()==0 then return nil end
  if current:Validate()~=DealValidationResult.VALID or current:IsValid()~=true then return nil end
  if a~=b or DealManager.AreWorkingDealsEqual(me,target)~=true then return "EDITED_UNSENT" end
- -- Official UpdateDealStatus derives this button from its private last native
- -- action, validity and HasPendingDeal. Equality alone also holds after rejection.
  if Controls.AcceptDeal:IsHidden()==false and Controls.AcceptDeal:IsDisabled()==false then return "ACCEPTABLE" end
  return "EVALUATION_UNAVAILABLE"
 end)
@@ -797,7 +779,8 @@ local readable=pcall(function()
 end)
 if not readable or phase~={json.dumps(phase)} or fingerprint(original)~={json.dumps(original)} or fingerprint(current)~={json.dumps(current)} then print("INCOMING|NOT_SUBMITTED|QUOTE_CHANGED"); return end
 local changes={{{changes}}}
-local valid,reason=pcall(function()
+local valid,expected=pcall(function()
+ local amounts={{}}
  for _,change in ipairs(changes) do
   local count=0
   for item in current:Items() do
@@ -806,27 +789,50 @@ local valid,reason=pcall(function()
   if count~=1 then error("GOLD_ENTRY_ABSENT_OR_AMBIGUOUS") end
   if change.item:IsLocked()~=false then error("GOLD_ENTRY_LOCKED") end
   local maximum=change.item:GetMaxAmount()
-  if type(maximum)~="number" or change.amount>maximum then error("GOLD_AMOUNT_UNAVAILABLE") end
+  if type(maximum)~="number" or not (maximum>=change.amount and maximum<math.huge) then error("GOLD_AMOUNT_UNAVAILABLE") end
   change.previous=change.item:GetAmount()
+  if type(change.previous)~="number" or not (change.previous>=0 and change.previous<math.huge)
+     or change.previous~=math.floor(change.previous) then error("ORIGINAL_GOLD_UNAVAILABLE") end
+  amounts[change.owner]=amounts[change.owner] or {{}}
+  amounts[change.owner][change.perTurn]=change.amount
  end
+ local signature=fingerprint(current,amounts)
+ if signature==nil then error("EXPECTED_TERMS_UNAVAILABLE") end
+ return signature
 end)
 if not valid then print("INCOMING|NOT_SUBMITTED|GOLD_ENTRY_UNAVAILABLE"); return end
+local function sameSession()
+ return currentScope()=={json.dumps(scope)} and ready()
+end
 local receipt={{token=token,sid=sid,target=target,sent=false}}
 __civmcp_incoming=receipt
-local prepared=pcall(function()
- for _,change in ipairs(changes) do change.item:SetAmount(change.amount) end
+local prepared,proposal=pcall(function()
+ for _,change in ipairs(changes) do
+  if not sameSession() then error("SESSION_CHANGED") end
+  change.item:SetAmount(change.amount)
+ end
  if current:Validate()~=DealValidationResult.VALID or current:IsValid()~=true then error("INVALID_TERMS") end
+ if not sameSession() then error("SESSION_CHANGED") end
+ local signature=fingerprint(DealManager.GetWorkingDeal(DealDirection.OUTGOING,me,target))
+ if signature~=expected then error("EDITED_TERMS_UNVERIFIED") end
+ return signature
 end)
 if not prepared then
- local restored=pcall(function() for _,change in ipairs(changes) do change.item:SetAmount(change.previous) end end)
- if restored and fingerprint(current)=={json.dumps(current)} then receipt.zero=true; print("INCOMING|NOT_SUBMITTED|INVALID_TERMS") else print("INCOMING|UNKNOWN|DRAFT_CHANGED") end
+ local checked,restored=pcall(function()
+  local allRestored=true
+  for _,change in ipairs(changes) do
+   if not sameSession() then return false end
+   if not pcall(function() change.item:SetAmount(change.previous) end) then allRestored=false end
+  end
+  return allRestored and sameSession()
+   and fingerprint(DealManager.GetWorkingDeal(DealDirection.OUTGOING,me,target))=={json.dumps(current)}
+   and fingerprint(DealManager.GetWorkingDeal(DealDirection.INCOMING,me,target))=={json.dumps(original)}
+ end)
+ if checked and restored then receipt.zero=true; print("INCOMING|NOT_SUBMITTED|INVALID_TERMS") else print("INCOMING|UNKNOWN|DRAFT_CHANGED") end
  return
 end
-receipt.proposal=fingerprint(current)
-if not receipt.proposal then print("INCOMING|UNKNOWN|TERMS"); return end
+receipt.proposal=proposal
 receipt.sent=true
--- Official ProposeWorkingDeal(true)/RequestEqualizeWorkingDeal semantics.
--- Never invoke OnProposeOrAcceptDeal: equality may turn it into final ACCEPTED.
 DealManager.SendWorkingDeal(DealProposalAction.{action},me,target)
 print("INCOMING|SENT")
 print("INCOMING_PROPOSAL|"..receipt.proposal)
@@ -870,7 +876,6 @@ local result=DealManager.SendWorkingDeal(DealProposalAction.{action},me,target)
 r.returned=true
 if result==false then r.refused=true;print("INCOMING_FINAL|UNKNOWN");return end
 if not {str(accept).lower()} then
- -- Close only the captured original incoming session. No late target lookup.
  r.closeEntered=true
  local closed=DiplomacyManager.CloseSession(sid)
  r.closeReturned=true

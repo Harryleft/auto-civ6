@@ -5,10 +5,10 @@ import json
 
 import pytest
 
-from civ_mcp import game_launcher, server
-from civ_mcp.actions import _PendingAction
-from civ_mcp.game_state import GameState
-from civ_mcp.snapshot import pending_facts
+from civ_api import game_launcher, server
+from civ_api import _PendingAction
+from civ_api import GameState
+from civ_api import pending_facts
 from test_pending_dispatch import context
 from test_action_confirmation import Engine
 

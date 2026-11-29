@@ -4,8 +4,8 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-from civ_mcp import game_lifecycle
-from civ_mcp.game_state import GameState
+from civ_api import game_lifecycle
+from civ_api import GameState
 
 
 def run(coro):

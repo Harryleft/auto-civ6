@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from civ_mcp.devtools.evidence import CommandError, Evidence
+from civ_api import CommandError, Evidence
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -207,7 +207,7 @@ def test_log_errors_identify_the_input_to_change(tmp_path):
 
 
 def test_failed_isolated_pytest_preserves_receipt_and_repair_hint(tmp_path, monkeypatch):
-    from civ_mcp.devtools import knowledge, testing
+    from civ_api import devtools_knowledge as knowledge, devtools_testing as testing
     fixture = tmp_path / 'tests'
     fixture.mkdir()
     (fixture / 'test_failure.py').write_text('def test_failure():\n    assert 1 == 2\n')

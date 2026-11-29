@@ -2,7 +2,7 @@
 
 import pytest
 
-from civ_mcp.file_lock import acquire
+from civ_api import acquire
 
 
 def test_competing_controller_is_rejected_until_original_handle_closes(tmp_path):

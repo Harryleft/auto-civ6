@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from civ_mcp.game_state import GameState
-from civ_mcp.lua.congress import build_register_wc_voter
+from civ_api import GameState
+from civ_api import build_register_wc_voter
 
 
 VOTE = {"hash": -513644209, "option": 2, "target": 7, "votes": 3}
@@ -115,7 +115,7 @@ def test_explicit_vote_plan_submits_then_continues_its_native_stage_once():
 
 
 def test_read_congress_distinguishes_requested_local_continuation_from_voting_requirement():
-    from civ_mcp.narrate import narrate_world_congress
+    from civ_api import narrate_world_congress
 
     class StatusConn(FakeConn):
         async def execute_write(self, lua):
@@ -159,7 +159,7 @@ def test_empty_explicit_plan_requires_native_no_choices_and_has_one_common_submi
 
 
 def test_congress_native_query_is_read_only_and_scope_and_no_replay_guards_precede_spending():
-    from civ_mcp.lua.congress import build_congress_phase_query
+    from civ_api import build_congress_phase_query
     query = build_congress_phase_query()
     assert "RequestAction" not in query and "RequestPlayerOperation" not in query
     assert "SetHide(" not in query and ".Add(" not in query

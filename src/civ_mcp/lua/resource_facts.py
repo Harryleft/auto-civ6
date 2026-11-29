@@ -1,5 +1,3 @@
-"""Pure, visibility-bounded resource plot observations; no operation probes."""
-
 LUA_RESOURCE_FACTS = r'''
 local function resourceWorkUnit(row)
  if row.ResourceClassType=='RESOURCECLASS_ARTIFACT' or row.ResourceType=='RESOURCE_ANTIQUITY_SITE' or row.ResourceType=='RESOURCE_SHIPWRECK'then return 'UNIT_ARCHAEOLOGIST' end

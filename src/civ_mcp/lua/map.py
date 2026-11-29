@@ -1,5 +1,3 @@
-"""Map domain — Lua builders and parsers."""
-
 from __future__ import annotations
 
 import math
@@ -34,12 +32,9 @@ from civ_mcp.lua.models import (
 from civ_mcp.lua.tile_facts import LUA_TILE_PURCHASE_FACTS
 from civ_mcp.lua.resource_facts import LUA_RESOURCE_FACTS
 
-# --- Shared terrain observations for local/global settlement queries ---
 
 _SETTLE_PREAMBLE = _LUA_KNOWN_RESOURCE + """
 local allCities = {}
--- Distance exclusion uses only our cities or currently visible foreign city locations. Hidden
--- foreign cities must not alter the candidate board or leak through ranking.
 for i = 0, 62 do
     if Players[i] and Players[i]:IsAlive() then
         for _, c in Players[i]:GetCities():Members() do
@@ -50,8 +45,6 @@ for i = 0, 62 do
         end
     end
 end
--- Same warning getter as SettlerInfluenceIconManager. Missing entry is not
--- evidence of zero pressure, and this is not a full post-founding forecast.
 local loyaltyWarnings=nil
 pcall(function()local v=Map.GetContinentPlotsLoyalty();if type(v)=="table"then loyaltyWarnings=v end end)
 local classPrefix={RESOURCECLASS_STRATEGIC="S",RESOURCECLASS_LUXURY="L",RESOURCECLASS_BONUS="B",RESOURCECLASS_ARTIFACT="A"}
@@ -61,8 +54,6 @@ local function currentVisibility(plot)
  if ok and type(value)=='boolean'then return value end
 end
 local function currentOwner(plot,visible)
- -- Revealed terrain does not establish its current foreign ownership.
- -- Do not even ask the dynamic owner getter on a fogged center.
  if visible~=true then return nil end
  local ok,value=pcall(function()return plot:GetOwner()end)
  if ok and type(value)=='number'and value==value and value>=-1 and value<=63 and value==math.floor(value)then return value end
@@ -73,8 +64,6 @@ local function currentYield(plot,kind)
 end
 """
 
-# Observation body — expects cx/cy/cPlot, centerVisible/centerOwner and the preamble.
-# Appends to `candidates` table.
 _SETTLE_SCORE_BODY = """
                 local tooClose = false
                 for _, city in ipairs(allCities) do
@@ -90,9 +79,6 @@ _SETTLE_SCORE_BODY = """
                             local tPlot = Map.GetPlot(tx, ty)
                             if tPlot and Map.GetPlotDistance(cx, cy, tx, ty) <= 3 and vis:IsRevealed(tPlot:GetIndex()) then
                                 dynamicTiles=dynamicTiles+1
-                                -- Current yields include improvements and consumable
-                                -- resources. A revealed-but-fogged tile is not a
-                                -- current observation; retain coverage, not a fake zero.
                                 if currentVisibility(tPlot)==true then
                                     visibleTiles=visibleTiles+1
                                     local food=currentYield(tPlot,0);local prod=currentYield(tPlot,1)
@@ -234,7 +220,6 @@ for dy = -r, r do
                     end
                     if #uParts > 0 then unitStr = table.concat(uParts, ";") end
                 end
-                -- Own units: always known regardless of visibility
                 local myUnitStr = "none"
                 local myParts = {{}}
                 local myPlayerUnits = Players[me]:GetUnits()
@@ -277,22 +262,15 @@ print("{SENTINEL}")
 
 
 def build_strategic_map_query() -> str:
-    """GameCore context: fog boundary per city + unclaimed luxury/strategic resources."""
     return """
 local me = Game.GetLocalPlayer()
 local vis = PlayersVisibility[me]
 local pTech = Players[me]:GetTechs()
 local w, h = Map.GetGridSize()
--- Hex direction offsets (NE, E, SE, SW, W, NW) for offset coords
 local dirs = {{0,-1},{1,0},{0,1},{-1,1},{-1,0},{0,-1}}
--- Actually use precise ray-cast: step along each cardinal hex direction
--- For offset coordinates, direction deltas depend on row parity
--- Simplified: use angular sectors by scanning radius rings
 for _, c in Players[me]:GetCities():Members() do
     local cx, cy = c:GetX(), c:GetY()
     local nm = Locale.Lookup(c:GetName())
-    -- For 6 directions, scan along a ray and find first unrevealed tile
-    -- Directions: N(0,-1), NE(+1,-1), SE(+1,+1), S(0,+1), SW(-1,+1), NW(-1,-1) approx
     local dirVecs = {{0,-1},{1,-1},{1,1},{0,1},{-1,1},{-1,-1}}
     local fogDists = {}
     for _, dv in ipairs(dirVecs) do
@@ -315,7 +293,6 @@ for _, c in Players[me]:GetCities():Members() do
     end
     print("FOG|" .. nm .. "|" .. cx .. "," .. cy .. "|" .. table.concat(fogDists, ","))
 end
--- Pass 2: unclaimed luxury/strategic resources on revealed land
 for y = 0, h - 1 do
     for x = 0, w - 1 do
         local plot = Map.GetPlot(x, y)
@@ -324,7 +301,6 @@ for y = 0, h - 1 do
             if resIdx >= 0 then
                 local res = GameInfo.Resources[resIdx]
                 if res and res.ResourceClassType ~= "RESOURCECLASS_BONUS" then
-                    -- Check tech visibility
                     local visible = true
                     if res.PrereqTech then
                         local t = GameInfo.Technologies[res.PrereqTech]
@@ -343,7 +319,6 @@ print("{SENTINEL}")
 
 
 def parse_strategic_map_response(lines: list[str]) -> StrategicMapData:
-    """Parse FOG| and UNCLAIMED| lines from strategic map query."""
     fog_boundaries: list[FogBoundary] = []
     unclaimed: list[UnclaimedResource] = []
 
@@ -413,7 +388,6 @@ print("{SENTINEL}")
 
 
 def build_verify_city_at(x: int, y: int) -> str:
-    """Check if a city exists at the given coordinates."""
     return f"""
 local plot = Map.GetPlot({x}, {y})
 if plot and plot:IsCity() and plot:GetOwner() == Game.GetLocalPlayer() then
@@ -426,7 +400,6 @@ print("{SENTINEL}")
 
 
 def parse_verify_city_at(lines: list[str]) -> bool:
-    """Return True if a city was found at the coordinates."""
     for line in lines:
         if "CITY_EXISTS" in line:
             return True
@@ -434,7 +407,6 @@ def parse_verify_city_at(lines: list[str]) -> bool:
 
 
 def build_settle_advisor_query(unit_index: int) -> str:
-    """Read visible radius-5 terrain possibilities, unranked and unverified."""
     return f"""
 local me = Game.GetLocalPlayer()
 local unit = UnitManager.GetUnit(me, {unit_index} % 65536)
@@ -462,7 +434,6 @@ end
 
 
 def build_global_settle_scan(center_x=None, center_y=None, radius=None) -> str:
-    """Read revealed terrain possibilities, retaining unknown current owners."""
     region=(center_x,center_y,radius)
     if any(v is not None for v in region):
         if any(type(v)is not int for v in region) or not 0<=radius<=20:
@@ -496,20 +467,12 @@ end
 
 
 def build_empire_resources_query() -> str:
-    """Scan owned tiles for resources, stockpile counts, and nearby unclaimed.
-
-    Returns STOCKPILE lines for strategic resource amounts/caps,
-    OWNED lines for resources on player-owned tiles, and
-    NEARBY lines for unclaimed resources within 5 tiles of cities.
-    Runs in InGame context for GetResourceStockpileCap/GetResourceAccumulationPerTurn.
-    """
     return _LUA_KNOWN_RESOURCE + LUA_RESOURCE_FACTS + """
 local me = Game.GetLocalPlayer()
 local vis = PlayersVisibility[me]
 local pRes = Players[me]:GetResources()
 local resourceObservationKnown=true
 local classMap = {RESOURCECLASS_STRATEGIC="strategic", RESOURCECLASS_LUXURY="luxury", RESOURCECLASS_BONUS="bonus",RESOURCECLASS_ARTIFACT="artifact"}
--- Stockpile info for strategic and luxury resources
 for row in GameInfo.Resources() do
     local visibilityOK,visible=pcall(function()return pRes:IsResourceVisible(row.Index)end)
     if not visibilityOK or type(visible)~='boolean'then resourceObservationKnown=false end
@@ -521,7 +484,6 @@ for row in GameInfo.Resources() do
             local accum = pRes:GetResourceAccumulationPerTurn(row.Index)
             local demand = pRes:GetUnitResourceDemandPerTurn(row.Index)
             local imported = pRes:GetResourceImportPerTurn(row.Index)
-            -- 与原生顶栏一致：总收入包含进口和奖励，总消耗包含发电。
             accum = accum + imported + pRes:GetBonusResourcePerTurn(row.Index)
             demand = demand + pRes:GetPowerResourceDemandPerTurn(row.Index)
             local rName = row.ResourceType:gsub("RESOURCE_", "")
@@ -540,7 +502,6 @@ local seen = {}
 for _, c in Players[me]:GetCities():Members() do
     table.insert(myCities, {name=Locale.Lookup(c:GetName()), x=c:GetX(), y=c:GetY()})
 end
--- Scan all owned tiles
 local mapW, mapH = Map.GetGridSize()
 for x = 0, mapW - 1 do
     for y = 0, mapH - 1 do
@@ -561,7 +522,6 @@ for x = 0, mapW - 1 do
         end
     end
 end
--- Scan radius 5 around each city for unowned visible resources
 for _, city in ipairs(myCities) do
     for dy = -5, 5 do
         for dx = -5, 5 do
@@ -598,11 +558,6 @@ print("{SENTINEL}")
 
 
 def build_district_advisor_query(city_id: int, district_type: str) -> str:
-    """Read every native available plot and its native adjacency (InGame).
-
-    The engine owns terrain/civilization/mod rules. Do not rank or reimplement
-    them here; failed getters stay unknown, including the aggregate.
-    """
     if not re.fullmatch(r"DISTRICT_[A-Z0-9_]+", district_type):
         raise ValueError("district_type must be a DISTRICT_ identifier")
     return f"""
@@ -617,7 +572,6 @@ end
 local targets = CityManager.GetOperationTargets(pCity, CityOperationTypes.BUILD, {{[CityOperationTypes.PARAM_DISTRICT_TYPE] = dist.Hash}})
 if targets == nil then {_bail("ERR:NO_TARGETS|No valid placement targets found")} end
 if type(targets) ~= "table" then {_bail("ERR:TARGETS_UNKNOWN|Native placement result is unavailable")} end
--- Match the native UI: only PLOTS, never BLOCKED_PLOTS or other arrays.
 local plotIndices = targets[CityOperationResults.PLOTS]
 if plotIndices ~= nil and type(plotIndices) ~= "table" then
     {_bail("ERR:TARGETS_UNKNOWN|Native placement plots are unavailable")}
@@ -658,12 +612,6 @@ print("{SENTINEL}")
 
 
 def build_wonder_advisor_query(city_id: int, wonder_name: str) -> str:
-    """Find valid tiles for placing a wonder, ranked by displacement cost (InGame context).
-
-    Uses CityManager.GetOperationTargets with PARAM_BUILDING_TYPE — the same API
-    used by the game UI — so all terrain/river/coast/feature constraints are enforced
-    automatically. Ranks tiles by how much productive value is lost (lower = better choice).
-    """
     if not re.fullmatch(r"BUILDING_[A-Z0-9_]+", wonder_name):
         raise ValueError("wonder_name must be a BUILDING_ identifier")
     return _LUA_KNOWN_RESOURCE + f"""
@@ -726,7 +674,6 @@ print("{SENTINEL}")
 
 
 def build_purchasable_tiles_query(city_id: int) -> str:
-    """All native purchase candidates with current price and eligibility."""
     return _LUA_KNOWN_RESOURCE + LUA_TILE_PURCHASE_FACTS + f"""
 {_lua_get_city(city_id)}
 local targets = CityManager.GetCommandTargets(pCity, CityCommandTypes.PURCHASE, {{[CityCommandTypes.PARAM_PLOT_PURCHASE] = 1}})
@@ -783,9 +730,7 @@ def parse_map_response(lines: list[str]) -> list[TileInfo]:
                 if not all(math.isfinite(y) for y in yields):
                     raise ValueError("Nonfinite native map yield")
         elif len(parts) > 12 and visibility == "visible":
-            # Visible tile with all-zero yields — still valid
             yields = (0, 0, 0, 0, 0, 0)
-        # Parse resource field — may contain "RESOURCE_X:RESOURCECLASS_Y" or "none"
         resource_name = None
         resource_class = None
         if parts[3] != "none":
@@ -798,13 +743,12 @@ def parse_map_response(lines: list[str]) -> list[TileInfo]:
                     "RESOURCECLASS_BONUS": "bonus",
                 }
                 resource_class = _CLASS_MAP.get(res_parts[1])
-        # Parse improvement — may have :PILLAGED suffix
         imp_raw = parts[7]
         imp_name = None
         imp_pillaged = False
         if imp_raw != "none":
             if imp_raw.endswith(":PILLAGED"):
-                imp_name = imp_raw[:-9]  # strip ":PILLAGED"
+                imp_name = imp_raw[:-9]
                 imp_pillaged = True
             else:
                 imp_name = imp_raw
@@ -903,10 +847,6 @@ def parse_settle_advisor_response(lines: list[str]) -> list[SettleCandidate]:
 
 
 def build_stockpile_query() -> str:
-    """Lightweight strategic resource stockpile query (InGame context).
-
-    Only emits STOCKPILE lines — no tile scanning. Used for turn snapshots.
-    """
     return """
 local me = Game.GetLocalPlayer()
 local pRes = Players[me]:GetResources()
@@ -917,7 +857,6 @@ for row in GameInfo.Resources() do
         local accum = pRes:GetResourceAccumulationPerTurn(row.Index)
         local demand = pRes:GetUnitResourceDemandPerTurn(row.Index)
         local imported = pRes:GetResourceImportPerTurn(row.Index)
-        -- 与帝国资源查询保持相同的完整收支口径。
         accum = accum + imported + pRes:GetBonusResourcePerTurn(row.Index)
         demand = demand + pRes:GetPowerResourceDemandPerTurn(row.Index)
         local rName = row.ResourceType:gsub("RESOURCE_", "")
@@ -929,7 +868,6 @@ print("{SENTINEL}")
 
 
 def parse_stockpile_response(lines: list[str]) -> list[ResourceStockpile]:
-    """Parse STOCKPILE lines into ResourceStockpile objects."""
     stockpiles = []
     for line in lines:
         if line.startswith("STOCKPILE|"):
@@ -954,7 +892,6 @@ def parse_empire_resources_response(
 ) -> tuple[
     list[ResourceStockpile], list[OwnedResource], list[NearbyResource], dict[str, int]
 ]:
-    """Returns (stockpiles, owned_tiles, nearby_unclaimed, luxury_counts)."""
     stockpiles = []
     owned = []
     nearby = []
@@ -1026,7 +963,6 @@ def parse_empire_resources_response(
 
 
 def parse_district_advisor_response(lines: list[str]) -> list[DistrictPlacement]:
-    """Parse DPLOT| lines from build_district_advisor_query."""
     results: list[DistrictPlacement] = []
     for line in lines:
         if line.startswith("DPLOT|"):
@@ -1064,7 +1000,6 @@ def parse_district_advisor_response(lines: list[str]) -> list[DistrictPlacement]
 
 
 def parse_wonder_advisor_response(lines: list[str]) -> list[WonderPlacement]:
-    """Parse WPLOT| lines from build_wonder_advisor_query."""
     results: list[WonderPlacement] = []
     for line in lines:
         if line.startswith("WPLOT|"):
@@ -1088,7 +1023,6 @@ def parse_wonder_advisor_response(lines: list[str]) -> list[WonderPlacement]:
 
 
 def parse_purchasable_tiles_response(lines: list[str]) -> list[PurchasableTile]:
-    """Parse PTILE| lines from build_purchasable_tiles_query."""
     results: list[PurchasableTile] = []
     for line in lines:
         if line.startswith("PTILE|"):
@@ -1111,23 +1045,11 @@ def parse_purchasable_tiles_response(lines: list[str]) -> list[PurchasableTile]:
     return results
 
 
-# ── Strategic map dump (for web replay) ──────────────────────────────────
-
-
 def build_static_map_dump() -> str:
-    """One-time full terrain extraction for strategic map replay.
-
-    Iterates every tile on the map and outputs static terrain data,
-    initial ownership, route types, city positions, and player-civ mapping.
-    Also initializes Lua globals for subsequent delta calls.
-
-    Uses InGame context (execute_write) for broadest API compatibility.
-    """
     return """
 local w, h = Map.GetGridSize()
 local me = Game.GetLocalPlayer()
 print("SIZE|" .. w .. "|" .. h)
--- Initialize delta tracking globals
 __civmcp_prev_owners = {}
 __civmcp_prev_routes = {}
 for y = 0, h - 1 do
@@ -1189,7 +1111,6 @@ print("{SENTINEL}")
 
 
 def parse_static_map_dump(lines: list[str]) -> StaticMapDump:
-    """Parse SIZE|, ROW|, CITY|, PLAYER| lines from build_static_map_dump."""
     grid_w, grid_h = 0, 0
     tiles: list[StaticMapTile] = []
     initial_owners: list[int] = []
@@ -1203,7 +1124,6 @@ def parse_static_map_dump(lines: list[str]) -> StaticMapDump:
             grid_w, grid_h = int(parts[1]), int(parts[2])
         elif line.startswith("ROW|"):
             parts = line.split("|")
-            # parts[0]="ROW", parts[1]=y, parts[2..]=tile data
             for tile_str in parts[2:]:
                 vals = tile_str.split(",")
                 if len(vals) >= 8:
@@ -1245,12 +1165,6 @@ def parse_static_map_dump(lines: list[str]) -> StaticMapDump:
 
 
 def build_ownership_delta() -> str:
-    """Lightweight per-turn ownership/road delta for strategic map replay.
-
-    Uses Lua globals __civmcp_prev_owners and __civmcp_prev_routes
-    (initialized by build_static_map_dump) for change detection.
-    First call after game load (globals unset) produces a full diff.
-    """
     return f"""
 local w, h = Map.GetGridSize()
 if not __civmcp_prev_owners then __civmcp_prev_owners = {{}} end
@@ -1293,7 +1207,6 @@ print("{SENTINEL}")
 
 
 def parse_ownership_delta(lines: list[str]) -> OwnershipDelta:
-    """Parse OWNERS|, ROADS|, CITY| lines from build_ownership_delta."""
     owner_changes: list[tuple[int, int]] = []
     road_changes: list[tuple[int, int]] = []
     cities: list[tuple[int, int, int, int]] = []
@@ -1326,11 +1239,6 @@ def parse_ownership_delta(lines: list[str]) -> OwnershipDelta:
 
 
 def build_revealed_tiles_seed_query() -> str:
-    """Return all currently revealed coordinates before native movement.
-
-    Used to seed the current world's revealed-tile set.
-    Output: ``REVEALED|x1,y1;x2,y2;...`` (semicolon-separated pairs).
-    """
     return """
 local me = Game.GetLocalPlayer()
 local vis = PlayersVisibility[me]
@@ -1349,7 +1257,6 @@ print("{SENTINEL}")
 
 
 def parse_revealed_tiles_seed(lines: list[str]) -> set[tuple[int, int]]:
-    """Parse the bulk revealed-tiles response into a coordinate set."""
     rows = [line.removeprefix("REVEALED|") for line in lines if line.startswith("REVEALED|")]
     if len(rows) != 1 or (rows[0] and not re.fullmatch(r"\d+,\d+(;\d+,\d+)*", rows[0])):
         raise ValueError("Missing, malformed or conflicting visibility baseline")

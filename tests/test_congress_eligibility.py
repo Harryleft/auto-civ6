@@ -9,7 +9,7 @@ import asyncio
 import pytest
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 
 class CongressConn:
@@ -232,7 +232,7 @@ def test_query_reports_all_disabled_proposals_as_no_eligible_choices():
 
 
 def test_query_explains_no_eligible_proposals_without_claiming_the_stage_is_empty():
-    from civ_mcp.narrate import narrate_world_congress
+    from civ_api import narrate_world_congress
 
     conn = CongressConn(proposal_status({"Disabled": True}), stage="STAGE1",
                         resolutions=[{"Type": 13}])
@@ -250,7 +250,7 @@ def test_query_explains_no_eligible_proposals_without_claiming_the_stage_is_empt
     ("TURNSEG_NORMAL", False, "NONE"),
 ])
 def test_native_phase_and_full_query_share_stage_facts_without_writes(segment, in_session, expected):
-    from civ_mcp.lua.congress import build_congress_phase_query, parse_congress_phase
+    from civ_api import build_congress_phase_query, parse_congress_phase
 
     conn = CongressConn(proposal_status())
     conn.lua.globals().segment = segment

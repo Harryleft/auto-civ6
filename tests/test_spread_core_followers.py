@@ -1,11 +1,12 @@
 """复现压力未变化时的信徒增加和末次传播消耗现场。"""
+from civ_api import patch_runtime
 
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx
 from test_spread_pressure import SpreadPressureConn
 from test_unit_readiness import ReadyConn
@@ -53,8 +54,8 @@ end
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT", .01)
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_INTERVAL", .001)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_TIMEOUT", .01)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_INTERVAL", .001)
 
 
 def test_native_t67_final_charge_with_stale_pressure_confirms_core_followers_only():

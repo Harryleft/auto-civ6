@@ -4,9 +4,9 @@ import asyncio
 
 import pytest
 
-from civ_mcp.game_state import GameState
-from civ_mcp.lua.congress import parse_world_congress_response
-from civ_mcp.narrate import narrate_world_congress
+from civ_api import GameState
+from civ_api import parse_world_congress_response
+from civ_api import narrate_world_congress
 from test_congress_eligibility import CongressConn
 
 

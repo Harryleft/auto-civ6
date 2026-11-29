@@ -1,12 +1,13 @@
 """Execute friendship submission and native-state reads through real GameState/Lua."""
+from civ_api import patch_runtime
 
 import asyncio
 import sys
 
 import pytest
 
-from civ_mcp.game_state import GameState
-from civ_mcp.connection import LuaError
+from civ_api import GameState
+from civ_api import LuaError
 from test_diplomacy_context_lua import DiplomacyConn
 
 
@@ -76,8 +77,8 @@ def run(awaitable):
 @pytest.fixture(autouse=True)
 def short_confirmation(monkeypatch):
     # Windows 的调度粒度可能已超过 15 毫秒，给多次只读观察留出预算。
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT", 0.1 if sys.platform == "win32" else 0.015)
-    monkeypatch.setattr("civ_mcp.game_state.ACTION_CONFIRM_INTERVAL", 0.001)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_TIMEOUT", 0.1 if sys.platform == "win32" else 0.015)
+    patch_runtime(monkeypatch, "game_state.ACTION_CONFIRM_INTERVAL", 0.001)
 
 
 def test_valid_but_persistently_unfriendly_is_unconfirmed_and_never_submitted_twice(short_confirmation):

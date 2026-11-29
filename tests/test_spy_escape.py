@@ -2,8 +2,8 @@
 import asyncio
 import pytest
 from test_unit_readiness import ReadyConn
-from civ_mcp.game_state import GameState
-from civ_mcp import narrate
+from civ_api import GameState
+from civ_api import narrate
 
 run = asyncio.run
 
@@ -79,7 +79,7 @@ def test_full_native_identity_submits_requested_route_once_and_confirms_gate_res
 
 @pytest.fixture
 def quick_escape(monkeypatch):
-    import civ_mcp.game_state as module
+    from civ_api import game_state as module
     monkeypatch.setattr(module, "ACTION_CONFIRM_TIMEOUT", .012)
     monkeypatch.setattr(module, "ACTION_CONFIRM_INTERVAL", .001)
 
@@ -103,7 +103,7 @@ def test_no_active_escape_notification_never_calls_dangerous_getter(setup):
     'NotificationManager.Find=function() return {IsDismissed=function() return nil end} end',
 ])
 def test_unknown_notification_gate_does_not_probe_native_escaping_id(setup):
-    from civ_mcp.connection import LuaError
+    from civ_api import LuaError
     conn = EscapeConn();state = GameState(conn);conn.lua.execute(setup)
     with pytest.raises(LuaError, match="unknown"):
         run(state.get_spies())

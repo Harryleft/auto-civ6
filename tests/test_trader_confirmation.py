@@ -1,10 +1,11 @@
 """Real MCP/GameState/Lua with native route records and transport simulated."""
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx, app_of
 from test_unit_readiness import ReadyConn
 
@@ -80,8 +81,8 @@ end
 
 @pytest.fixture(autouse=True)
 def quick_confirmation(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT',.01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL',.001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT',.01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL',.001)
 
 
 @pytest.mark.parametrize('method,x,y,chooser',[
@@ -249,7 +250,7 @@ end''')
 
 
 def test_legacy_primary_receipt_and_optional_post_moves_have_separate_validation():
-    from civ_mcp.lua.trader_actions import parse_trader_confirmation
+    from civ_api import parse_trader_confirmation
     main='TRADER_CONFIRMED|token|teleport|196608|0:65537->0:65538|at:20,20|routes:0/2'
     post='TRADER_POST_MOVES|token|teleport|196608|moves:0'
     assert 'moves_remaining:unknown' in parse_trader_confirmation([main],'token','teleport',196608)

@@ -1,13 +1,12 @@
-"""World Congress domain — Lua builders and parsers."""
-
 from __future__ import annotations
 
 from civ_mcp.lua._helpers import SENTINEL, _bail
+from civ_mcp.lua.congress_review import BALLOT_REVIEW_LUA, parse_ballot_review, parse_review_facts
+from civ_mcp.lua.congress_metrics import CONGRESS_METRICS_LUA, parse_numeric_review
 from civ_mcp.lua.models import CongressProposal, CongressResolution, WorldCongressStatus
 
 
 def _proposal_eligibility_lua() -> str:
-    """Read-only native ballot facts shared by query, opening and submission."""
     return """
 local function integer(value)
     return type(value) == "number" and value == value and math.abs(value) < math.huge and value == math.floor(value)
@@ -68,8 +67,6 @@ local function hasEligibleProposals(proposals)
             local down = not proposal.Disabled and not (blocker and blocker.NoDownvote)
             local eligible = up or down
             if eligible then
-                -- DISCUSSION_VOTE has only Sender/Target, no discussion-type parameter.
-                -- Distinct keys mapping to the same native arguments are not distinguishable.
                 local pair = tostring(proposal.Sender) .. ":" .. proposal.Target
                 if nativePairs[pair] then return nil, "Ambiguous native proposal identity" end
                 nativePairs[pair] = true
@@ -90,7 +87,6 @@ end
 
 
 def _native_stage_lua() -> str:
-    """Share segment interpretation; each operation retains its session policy."""
     return """
 local function congressStage(segment, inSession)
     if segment == DB.MakeHash("TURNSEG_WORLDCONGRESS_1") then return "STAGE1" end
@@ -102,12 +98,10 @@ end
 
 
 def build_congress_phase_query(*, sentinel: bool = True) -> str:
-    """Read native segment and this context's request record; never vote/resume."""
     return _native_stage_lua() + _congress_phase_rows_lua(sentinel=sentinel)
 
 
 def build_congress_receipt(kind: str, token: str) -> str:
-    """Read an exact local request plus current world; never invoke its handler."""
     record = "__civmcp_wc_open" if kind == "open" else "__civmcp_wc_request"
     return _native_stage_lua() + f'''
 local me=Game.GetLocalPlayer()
@@ -142,7 +136,6 @@ print("{SENTINEL}")
 
 
 def build_congress_scope_guard(world: tuple[str, str, str], turn: int, stage: str) -> str:
-    """Recheck the observed world and native stage before any handler/UI entry."""
     import json
 
     owner, civ, seed = world
@@ -159,7 +152,6 @@ if Game.GetLocalPlayer()~={int(owner)}
 
 
 def build_hotseat_congress_handoff(token: str, world: tuple[str, str, str], turn: int) -> str:
-    """Read the exact submitted plan's native seat handoff; never cast/resume."""
     import json
 
     owner, civ, seed = world
@@ -238,7 +230,6 @@ def parse_congress_phase(lines: list[str]) -> tuple[bool, str, int, str]:
 
 
 def build_open_world_congress(*, token: str | None = None) -> str:
-    """Explicit Intro acceptance, only when native voting choices cannot auto-submit."""
     import uuid
 
     token = token or uuid.uuid4().hex
@@ -286,9 +277,6 @@ end
 if not intro:IsVisible() or popup:IsVisible() then
     {_bail("ERR:WC_OPEN_REFUSED|Congress Intro visibility is ambiguous; no start event sent.")}
 end
--- Native HasChoices tests allocated resolution/proposal widgets. Reproduce
--- only its proven source-data prerequisites; never call the start route for
--- empty/unknown choices because SetupWorldCongress would auto-submit/resume.
 local hasChoices = false
 if stage == "STAGE1" then
     local resolutions = wc:GetResolutions(me)
@@ -312,8 +300,6 @@ hasChoices = hasChoices or eligibleProposals
 if not hasChoices then
     {_bail("ERR:WC_NO_CHOICES|No native voting choices; use an explicit empty vote plan instead of starting the Intro.")}
 end
--- Bind before the only start event. A lost response can only inspect this
--- record and current visibility, never replay the native callback.
 local q = {{token="{token}", owner=me, civ=civ, seed=seed, turn=turn, stage=stage, state="REQUESTED"}}
 __civmcp_wc_open = q
 if Game.GetLocalPlayer() ~= me or PlayerConfigurations[me]:GetCivilizationTypeName() ~= civ
@@ -338,7 +324,6 @@ print("{SENTINEL}")
 
 
 def build_world_congress_query() -> str:
-    """Get World Congress status, resolutions, and proposals (InGame context)."""
     return f"""
 {_proposal_eligibility_lua()}
 local me = Game.GetLocalPlayer()
@@ -402,7 +387,6 @@ if ress and (not inSession or congressStage(Game.GetCurrentTurnSegment(), inSess
                 local tName = ""
                 local tId = tostring(ti - 1)  -- 0-based index as fallback ID
                 if isPlayerType then
-                    -- PlayerType: targets are player IDs (numbers)
                     local pid = tonumber(tgt)
                     tId = tostring(pid or (ti - 1))
                     if pid and PlayerConfigurations[pid] and pDiplo:HasMet(pid) then
@@ -411,7 +395,6 @@ if ress and (not inSession or congressStage(Game.GetCurrentTurnSegment(), inSess
                         tName = "Unmet Player"
                     end
                 else
-                    -- Other types (District, Yield, etc.): targets are LOC key strings
                     local ok, resolved = pcall(Locale.Lookup, tostring(tgt))
                     if ok and resolved then tName = resolved
                     else tName = tostring(tgt) end
@@ -431,8 +414,6 @@ if inSession then
     local ok = pcall(function() eligible, proposalError, proposals = hasEligibleProposals(wc:GetProposals(me)) end)
     local status = ok and eligible ~= nil and (eligible and "CHOICES" or "EMPTY") or "UNKNOWN"
     print("WC_PROPOSAL_STATUS|" .. status)
-    -- %c follows process locale and can replace UTF-8 continuation bytes.
-    -- Match only the ASCII protocol delimiter, C0 controls and DEL.
     local function clean(value) return tostring(value or ""):gsub("[|%z\\1-\\31\\127]", " ") end
     print("WC_PROPOSAL_ERROR|" .. clean(proposalError or (not ok and "Native proposal read failed" or "")))
     local function playerName(player)
@@ -460,12 +441,14 @@ if inSession then
     end
 end
 {_congress_phase_rows_lua(sentinel=False)}
+{CONGRESS_METRICS_LUA}
+{BALLOT_REVIEW_LUA}
+if not inSession then pcall(printBallotReview,wc,me) end
 print("{SENTINEL}")
 """
 
 
-def parse_world_congress_response(lines: list[str]) -> WorldCongressStatus:
-    """Parse WC_STATUS / WC_RES / WC_PROP lines into WorldCongressStatus."""
+def parse_world_congress_response(lines: list[str], *, vote_tokens: set[str] | None = None) -> WorldCongressStatus:
     status = WorldCongressStatus(
         is_in_session=False,
         turns_until_next=-1,
@@ -530,11 +513,14 @@ def parse_world_congress_response(lines: list[str]) -> WorldCongressStatus:
                     category_name=parts[20], proposal_blocker_type=parts[21],
                 )
             )
+    if vote_tokens:
+        status.vote_review = parse_ballot_review(lines, vote_tokens)
+        status.review_facts = parse_review_facts(lines, vote_tokens)
+        status.review_facts.extend(parse_numeric_review(lines, vote_tokens))
     return status
 
 
 def encode_vote_preferences(votes: list[dict]) -> str:
-    """Validate the complete ballot and encode its ordered native preferences."""
     import json
 
     if not isinstance(votes, list):
@@ -572,13 +558,6 @@ def encode_vote_preferences(votes: list[dict]) -> str:
 
 
 def build_register_wc_voter(votes: list[dict] | None = None, *, token: str | None = None) -> str:
-    """Register an ordered, complete native-stage resolution/proposal plan.
-
-    Resolution entries retain hash/option/target/votes. Proposal entries use
-    proposal_key/option/votes, with 1=up and 2=down. Votes are maxima; reserve
-    all first-vote costs, then allocate extras in input order under one budget.
-    An empty plan consents only to a verified native stage with no choices.
-    """
     import uuid
 
     prefs_lua = encode_vote_preferences(votes)
@@ -603,8 +582,6 @@ if prior then
         print(tag .. prior.state .. "|stage:" .. prior.stage .. "|token:" .. prior.token .. (prior.summary and "|allocation:" .. prior.summary or ""))
         print("{SENTINEL}"); return
     end
-    -- A known pre-validation failure sent no vote. A continuation can
-    -- retire only at a new phase/turn. A partial vote/submission is never replayed.
     if prior.state ~= "CONTINUE_REQUESTED" and prior.state ~= "FAILED" then
         {_bail("ERR:OUTCOME_UNKNOWN|Stale or partial World Congress request; no votes or continuation resent.")}
     end
@@ -628,6 +605,8 @@ local function stop(message)
     print("ERR:WC_VOTE_PREFERENCES|" .. message)
 end
 {_proposal_eligibility_lua()}
+{CONGRESS_METRICS_LUA}
+{BALLOT_REVIEW_LUA}
 local function handler(eventPlayer)
     if __civmcp_wc_request ~= q or q.state ~= "REGISTERED" then return end
     if eventPlayer ~= nil and eventPlayer ~= me then return end
@@ -643,7 +622,6 @@ local function handler(eventPlayer)
     q.stage = nowStage
     local eligibleProposals, proposalError, proposals = hasEligibleProposals(wc:GetProposals(me))
     if eligibleProposals == nil then stop(proposalError); return end
-    -- Stage2 does not include the old Stage1 resolution list.
     local ress = {{}}
     if nowStage == "STAGE1" then ress = wc:GetResolutions(me) end
     if type(ress) ~= "table" then stop("Resolution status unavailable"); return end
@@ -688,7 +666,9 @@ local function handler(eventPlayer)
             generalCosts = generalCosts or nativeVoteCosts(wc, me)
             if not generalCosts then stop("Resolution vote costs unavailable"); return end
             seenRes[pref.key] = true
-            plan[#plan+1] = {{hash=res.Type, pref=pref, target=targetIdx, costs=generalCosts}}
+            plan[#plan+1] = {{hash=res.Type, pref=pref, target=targetIdx, costs=generalCosts,
+                targetKey=targets and reviewTarget(res.TargetType,targets[targetIdx+1]),
+                ruleType=GameInfo.Resolutions[res.Type].ResolutionType}}
         else
             local proposal = propByKey[pref.key]
             if not proposal or not proposal.eligible then stop("Proposal is absent, disabled or not eligible"); return end
@@ -711,7 +691,6 @@ local function handler(eventPlayer)
     if #plan > 0 then
         startingFavor = Players[me]:GetFavor()
         if not integer(startingFavor) or startingFavor < 0 then stop("Favor unavailable"); return end
-        -- Reserve every mandatory first vote, including nonzero category costs.
         for _, item in ipairs(plan) do item.count=1; item.cost=item.costs[0]; spent=spent+item.cost end
         if spent > startingFavor then stop("Favor cannot fund every required first vote"); return end
         local remaining = startingFavor-spent
@@ -732,24 +711,51 @@ local function handler(eventPlayer)
     end
     summary[#summary+1] = "favor=" .. spent .. "/" .. startingFavor
     q.summary=table.concat(summary, "; ")
-    if Game.GetLocalPlayer() ~= q.owner or PlayerConfigurations[me]:GetCivilizationTypeName() ~= q.civ
-        or GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED") ~= q.seed
-        or Game.GetCurrentGameTurn() ~= q.turn or congressStage(Game.GetCurrentTurnSegment(), wc:IsInSession()) ~= nowStage then
+    local function ownsStage()
+        if __civmcp_wc_request ~= q or Game.GetLocalPlayer() ~= q.owner
+            or PlayerConfigurations[me]:GetCivilizationTypeName() ~= q.civ
+            or GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED") ~= q.seed
+            or Game.GetCurrentGameTurn() ~= q.turn then return false end
+        local active = Game.GetWorldCongress()
+        return active and active:IsInSession() == true
+            and congressStage(Game.GetCurrentTurnSegment(), true) == nowStage
+    end
+    if not ownsStage() then
         stop("Request scope changed during validation"); return
     end
-    -- Latch before every possibly sent stage, even if Lua/transport fails.
-    -- Re-entering this handler or queue tool can only report this record.
+    local function canContinue()
+        if ownsStage() then return true end
+        print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|" .. q.state .. "|Request scope changed during submission")
+        return false
+    end
+    local priorReview = ballotReview(wc,me)
+    q.ballots = {{}}
+    q.priorRules = priorReview.rules
+    for _, item in ipairs(plan) do
+        if item.ruleType=="WC_RES_BORDER_CONTROL" then
+            q.borderBefore=borderRuleInstance(me)
+            break
+        end
+    end
+    if #plan>0 then
+        q.favorCost=spent
+        local baseline=congressFavor(me)
+        if baseline==startingFavor and ownsStage() then q.favorBefore=baseline end
+    end
+    __civmcp_wc_ballots = __civmcp_wc_ballots or {{}}
+    __civmcp_wc_ballots[nowStage] = q
     q.state = "VOTES_REQUESTED"
     cleanup()
-    -- Native order is resolutions first, then proposals. Favor priority above
-    -- remains the caller's input order, independently of operation grouping.
     for _, item in ipairs(plan) do
         if not item.proposal then
+            if not canContinue() then return end
             local params = {{}}
             params[PlayerOperations.PARAM_RESOLUTION_TYPE] = item.hash
             params[PlayerOperations.PARAM_WORLD_CONGRESS_VOTES] = item.count
             params[PlayerOperations.PARAM_RESOLUTION_OPTION] = item.pref.o
             params[PlayerOperations.PARAM_RESOLUTION_SELECTION] = item.target
+            recordBallot(q,priorReview,item)
+            if not canContinue() then return end
             if UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_RESOLUTION_VOTE, params) == false then
                 print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|" .. q.state .. "|Native resolution request returned false")
                 return
@@ -758,20 +764,28 @@ local function handler(eventPlayer)
     end
     for _, item in ipairs(plan) do
         if item.proposal then
+            if not canContinue() then return end
             local params = {{}}
             params[PlayerOperations.PARAM_PLAYER_ONE] = item.proposal.data.Sender
             params[PlayerOperations.PARAM_PLAYER_TWO] = item.proposal.data.Target
             params[PlayerOperations.PARAM_WORLD_CONGRESS_VOTES] = item.count * (item.pref.o == 1 and 1 or -1)
+            recordBallot(q,priorReview,item)
             if UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_DISCUSSION_VOTE, params) == false then
                 print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|" .. q.state .. "|Native proposal request returned false")
                 return
             end
         end
     end
+    if not canContinue() then return end
     q.state = "SUBMIT_REQUESTED"
     if UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_SUBMIT_TURN, {{}}) == false then
         print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|" .. q.state .. "|Native submit returned false")
         return
+    end
+    if not canContinue() then return end
+    if q.favorCost~=nil then
+        local after=congressFavor(me)
+        if ownsStage() then q.favorAfter=after end
     end
     q.state = "CONTINUE_REQUESTED"
     if UI.RequestAction(ActionTypes.ACTION_ENDTURN) == false then
@@ -779,8 +793,6 @@ local function handler(eventPlayer)
         return
     end
     q.continued = true
-    -- Native close routes dequeue/input cleanup; never raw SetHide, OnAccept,
-    -- or ResumeCongress, any of which could duplicate voting/skip owned locks.
     pcall(function()
         local popup = ContextPtr:LookUpControl("/InGame/WorldCongressPopup")
         if popup and popup:IsVisible() then LuaEvents.DiplomacyActionView_HideCongress() end
@@ -793,7 +805,6 @@ local function handler(eventPlayer)
     print("OK:WC_STAGE_CONTINUE_REQUESTED|stage:" .. q.stage .. "|token:" .. q.token .. "|allocation:" .. q.summary)
 end
 q.handler = function(eventPlayer)
-    -- Native callbacks can nest during validation, before the vote latch is set.
     if q.running then return end
     q.running = true
     local ok, err = pcall(handler, eventPlayer)

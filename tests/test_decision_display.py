@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from civ_mcp.devtools.decision_display import DecisionDisplay, restore_display
-from civ_mcp.devtools.commands import parse_command
+from civ_api import DecisionDisplay, restore_display
+from civ_api import parse_command
 
 
 OWNER = ("runtime-test", 42)
@@ -131,7 +131,7 @@ def test_cli_changes_is_only_presentation_metadata_not_a_server_argument():
 
 def test_actual_stdio_changes_reads_every_time_retains_raw_and_timing(tmp_path):
     from test_debug_cli import run_fake
-    from civ_mcp.devtools.turn_timing import decision_identity
+    from civ_api import decision_identity
 
     async def driver(debug):
         await debug.execute_command("game decision --view changes")
@@ -168,8 +168,8 @@ def test_stdio_pending_still_refuses_before_native_query(tmp_path):
 @pytest.mark.parametrize("tool", ["reload_game_save", "load_game_save", "restart_and_load", "return_to_main_menu"])
 def test_session_invalidates_before_world_replacement_even_if_refused(tmp_path, tool):
     from mcp.types import CallToolResult, TextContent, Tool
-    from civ_mcp.devtools.debug import DebugSession
-    from civ_mcp.devtools.evidence import Evidence
+    from civ_api import DebugSession
+    from civ_api import Evidence
     from test_debug_cli import ROOT
 
     class Client:
@@ -268,7 +268,7 @@ def test_only_building_deletion_retains_exact_old_city_owner():
     lambda r: r["structuredContent"]["outcome"].update(code="QUERY_UNCONFIRMED"),
 ])
 def test_conflicting_outer_result_cannot_certify_a_new_baseline(change):
-    from civ_mcp.devtools.decision_display import project_result
+    from civ_api import project_result
     display = DecisionDisplay("test")
     first = present(display, facts())
     payload = facts(21)

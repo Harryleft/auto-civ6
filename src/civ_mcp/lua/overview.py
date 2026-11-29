@@ -1,5 +1,3 @@
-"""Overview domain — Lua builders and parsers."""
-
 from __future__ import annotations
 
 import re
@@ -20,7 +18,6 @@ def build_overview_query() -> str:
 local id = Game.GetLocalPlayer()
 local p = Players[id]
 local cfg = PlayerConfigurations[id]
--- Optional native identity must not make the existing overview unavailable.
 local civilizationType, leaderType = "", ""
 pcall(function()
     local value = cfg:GetCivilizationTypeName()
@@ -55,13 +52,10 @@ for i, u in p:GetUnits():Members() do
 end
 local myScore = p:GetScore()
 local favor = p:GetFavor()
--- 使用原生净收益，包含城墙、奇观加成和外交惩罚。
 local favorPerTurn = p:GetFavorPerTurn()
 local pDiplo = p:GetDiplomacy()
 print(Game.GetCurrentGameTurn() .. "|" .. id .. "|" .. Locale.Lookup(cfg:GetCivilizationShortDescription()):gsub("|", "/") .. "|" .. Locale.Lookup(cfg:GetLeaderName()):gsub("|", "/") .. "|" .. string.format("%.1f", tr:GetGoldBalance()) .. "|" .. string.format("%.1f", tr:GetGoldYield() - tr:GetTotalMaintenance()) .. "|" .. string.format("%.1f", te:GetScienceYield()) .. "|" .. string.format("%.1f", cu:GetCultureYield()) .. "|" .. string.format("%.1f", re:GetFaithBalance()) .. "|" .. techName .. "|" .. civicName .. "|" .. nCities .. "|" .. nUnits .. "|" .. myScore .. "|" .. favor .. "|" .. favorPerTurn .. "|" .. totalPop .. "|" .. string.format("%.1f", tr:GetGoldYield()) .. "|" .. string.format("%.1f", tr:GetTotalMaintenance()))
 print("IDENTITY|" .. id .. "|" .. civilizationType .. "|" .. leaderType)
--- These scores are already weighted by the engine. Keep GetScore above intact;
--- a complete category set explains native aggregate refresh differences.
 local categoryCount = 0
 local categoriesOK = pcall(function()
     for row in GameInfo.ScoringCategories() do
@@ -123,7 +117,6 @@ local eraName = eraEntry and Locale.Lookup(eraEntry.Name) or "Unknown"
 local eraScore = eraManager:GetPlayerCurrentScore(id)
 local darkThresh = eraManager:GetPlayerDarkAgeThreshold(id)
 local goldenThresh = eraManager:GetPlayerGoldenAgeThreshold(id)
--- Score thresholds apply to the next era; read the current age separately.
 local age = "unknown"
 pcall(function()
     local heroic = eraManager:HasHeroicGoldenAge(id)
@@ -185,7 +178,6 @@ print("{SENTINEL}")
 
 
 def _gameover_check_lua() -> str:
-    """Read the official winning-team/type tuple in either native context."""
     return r'''
 local winTeam, victorySelector = nil, nil
 pcall(function() winTeam, victorySelector = Game.GetWinningTeam() end)
@@ -234,7 +226,6 @@ for i = 0, 62 do
         break
     end
 end
--- A displayed teammate is not the local player; result belongs to the team.
 local isDefeat = Players[me]:GetTeam() ~= winTeam
 print("GAME_OVER|" .. (isDefeat and "DEFEAT" or "VICTORY") .. "|" .. winnerName .. "|" .. victoryType
     .. "|" .. (meAlive and "alive" or "dead") .. "|" .. winnerLeader .. "|" .. winnerId)
@@ -243,17 +234,14 @@ print("{SENTINEL}")
 
 
 def build_gameover_check_gamecore() -> str:
-    """Read-only GameCore fallback; uses the same official outcome facts."""
     return _gameover_check_lua()
 
 
 def build_gameover_check() -> str:
-    """InGame outcome query; progress estimates never establish victory type."""
     return _gameover_check_lua()
 
 
 def parse_gameover_response(lines: list[str]) -> GameOverStatus | None:
-    """Parse game-over check response. Returns None if game is still active."""
     game_over_line = None
 
     for line in lines:
@@ -280,7 +268,6 @@ def parse_gameover_response(lines: list[str]) -> GameOverStatus | None:
 
 
 def observe_gameover_response(lines: list[str]) -> Observation[GameOverStatus | None]:
-    """Only one complete native outcome row can certify active/terminal state."""
     if lines == ["GAME_ACTIVE"]:
         return Observation(None)
     valid = len(lines) == 1

@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from civ_mcp import narrate
-from civ_mcp.game_state import GameState
+from civ_api import narrate
+from civ_api import GameState
 from test_trade_progress import AsyncDiplomacyConn
 
 
@@ -78,7 +78,7 @@ def test_missing_native_meaning_is_explicitly_unknown(text):
     "DIPLO_CHOICE|NOT_A_CHOICE|41||",
 ])
 def test_malformed_meaning_does_not_authorize_a_response(row):
-    from civ_mcp.diplomacy import DiplomacyProgress
+    from civ_api import DiplomacyProgress
     from test_diplomacy_response_confirmation import ScriptedConn
 
     conn = ScriptedConn([], ["DIPLO_CHOICES|KNOWN|5", row])

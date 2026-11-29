@@ -1,10 +1,11 @@
 """Religion selection through public MCP/GameState with real Lua and native state."""
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import app_of, make_ctx
 from test_unit_readiness import ReadyConn
 
@@ -81,8 +82,8 @@ end
 
 @pytest.fixture(autouse=True)
 def quick_confirmation(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 def test_lost_pantheon_reply_reentry_confirms_original_choice_without_second_cost():
@@ -131,6 +132,7 @@ def test_already_selected_exact_targets_are_noop_with_original_beliefs_preserved
         result = asyncio.run(state.found_religion(*RELIGION_ARGS))
         assert result.startswith('RELIGION_UNCHANGED|RELIGION_BUDDHISM')
         assert conn.lua.eval('#religions[1].Beliefs') == 3
+    assert result.outcome["data"]["submitted"] is False
     assert conn.lua.eval('#submissions') == 0
     assert state.pending_action_summary is None
 

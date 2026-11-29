@@ -2,8 +2,8 @@
 
 import pytest
 
-from civ_mcp import narrate
-from civ_mcp.game_state import GameState
+from civ_api import narrate
+from civ_api import GameState
 from test_diplomacy_context_lua import DiplomacyConn, incoming, run
 
 

@@ -1,9 +1,9 @@
 """Resource sightings do not imply ownership, resource supply or builder work."""
 import asyncio
 
-from civ_mcp import lua as lq
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_cities, narrate_empire_resources
+from civ_api import lua as lq
+from civ_api import GameState
+from civ_api import narrate_cities, narrate_empire_resources
 from test_public_reports import execute,engine
 from test_resource_hint_visibility import ResourceConn
 

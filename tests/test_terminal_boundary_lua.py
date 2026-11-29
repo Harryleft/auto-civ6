@@ -7,7 +7,7 @@ import pytest
 
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 
 class TerminalConn:
@@ -128,7 +128,7 @@ SaveTypes={SINGLE_PLAYER=2}
 ''')
 
     def execute(self,context,source):
-        from civ_mcp import lua as lq
+        from civ_api import lua as lq
         if source==lq.build_overview_query():
             self.calls.append(context)
             if self.terminal_after_overview:
@@ -139,7 +139,7 @@ SaveTypes={SINGLE_PLAYER=2}
 
 @pytest.fixture
 def save_environment(monkeypatch,tmp_path):
-    from civ_mcp import checkpoints,game_launcher,game_lifecycle
+    from civ_api import checkpoints, game_launcher, game_lifecycle
     monkeypatch.setattr(game_launcher,'SINGLE_SAVE_DIR',str(tmp_path))
     monkeypatch.setattr(checkpoints,'CHECKPOINT_DIR',tmp_path/'metadata')
     # 文件与事件双证据测试保留 Windows 调度余量，不改变运行层实际超时。
@@ -173,7 +173,7 @@ def test_terminal_appearing_during_save_preparation_is_refused_before_native_lis
 
 
 def test_native_terminal_refusal_preserves_an_existing_verified_checkpoint(save_environment):
-    from civ_mcp import checkpoints
+    from civ_api import checkpoints
     conn=SaveBoundaryConn(save_environment)
     conn.lua.execute('winner=nil')
     state=GameState(conn)
@@ -271,7 +271,7 @@ def test_unknown_terminal_type_still_refuses_a_new_save(save_environment):
 
 
 def test_active_turn_save_still_requires_one_native_request_and_exact_file_completion(save_environment):
-    from civ_mcp import checkpoints
+    from civ_api import checkpoints
     conn=SaveBoundaryConn(save_environment)
     conn.lua.execute('winner=nil')
     state=GameState(conn)
@@ -296,7 +296,7 @@ def test_old_unknown_save_still_blocks_new_saves_and_menu_restore_even_at_termin
 
 
 def test_a_hung_possible_submission_invalidates_old_recovery_even_when_save_file_is_unchanged(save_environment):
-    from civ_mcp import checkpoints
+    from civ_api import checkpoints
     conn=SaveBoundaryConn(save_environment)
     conn.lua.execute('winner=nil')
     state=GameState(conn)
@@ -317,7 +317,7 @@ def test_a_hung_possible_submission_invalidates_old_recovery_even_when_save_file
 
 
 def test_cancelled_save_preserves_pending_and_invalidates_old_checkpoint(save_environment):
-    from civ_mcp import checkpoints,server
+    from civ_api import checkpoints, server
     from test_server import make_ctx
     conn=SaveBoundaryConn(save_environment)
     conn.lua.execute('winner=nil')
@@ -363,7 +363,7 @@ def test_cancelled_save_preserves_pending_and_invalidates_old_checkpoint(save_en
 @pytest.mark.parametrize('failure',['throw','false'])
 @pytest.mark.parametrize('lost_reply',[False,True])
 def test_native_save_failure_without_completion_never_confirms_a_fresh_file(save_environment,failure,lost_reply):
-    from civ_mcp import checkpoints
+    from civ_api import checkpoints
     conn=SaveBoundaryConn(save_environment)
     conn.lua.execute('winner=nil')
     conn.lua.globals().save_failure=failure
@@ -395,7 +395,7 @@ end
 
 
 def test_cancellation_during_final_identity_read_keeps_the_completed_file_untrusted(save_environment):
-    from civ_mcp import checkpoints
+    from civ_api import checkpoints
     conn=SaveBoundaryConn(save_environment)
     conn.lua.execute('winner=nil')
     original=conn.execute_write
@@ -422,7 +422,7 @@ def test_cancellation_during_final_identity_read_keeps_the_completed_file_untrus
     'Events.SaveComplete.Add=function() error("listener unavailable") end',
 ])
 def test_native_save_capability_refusal_preserves_checkpoint_and_allows_later_save(save_environment,setup):
-    from civ_mcp import checkpoints
+    from civ_api import checkpoints
     conn=SaveBoundaryConn(save_environment)
     conn.lua.execute('winner=nil')
     state=GameState(conn)
@@ -442,7 +442,7 @@ def test_native_save_capability_refusal_preserves_checkpoint_and_allows_later_sa
 
 def test_record_removal_failure_refuses_overwrite_before_any_native_submission(save_environment,monkeypatch):
     from pathlib import Path
-    from civ_mcp import checkpoints
+    from civ_api import checkpoints
     conn=SaveBoundaryConn(save_environment)
     conn.lua.execute('winner=nil')
     state=GameState(conn)
@@ -469,7 +469,7 @@ def test_record_removal_failure_refuses_overwrite_before_any_native_submission(s
 @pytest.mark.parametrize('failure',['throw','false'])
 @pytest.mark.parametrize('event_first',[False,True])
 def test_native_failure_can_confirm_only_after_both_real_completion_and_exact_file(save_environment,failure,event_first):
-    from civ_mcp import checkpoints
+    from civ_api import checkpoints
     conn=SaveBoundaryConn(save_environment)
     conn.lua.execute('winner=nil')
     conn.lua.globals().save_failure=failure

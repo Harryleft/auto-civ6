@@ -1,5 +1,3 @@
-"""One native interpretation for local-turn observations and final submission."""
-
 from civ_mcp.lua._helpers import SENTINEL
 
 
@@ -54,8 +52,6 @@ local function localTurnReadiness(me,inspectUnit)
    table.insert(r.details,"native_blocker="..name)
   end
  end
- -- A queued destination is the same movement witness used by WorldInput.
- -- ACTIVITY_OPERATION alone also describes traders and is never a blocker.
  local routes,routeKnown
  local function activeRoute(id)
   if routes==nil then
@@ -125,8 +121,6 @@ local function localTurnReadiness(me,inspectUnit)
   local detail="queued_move "..unitDetail(u).." goal="..goal:GetX()..","..goal:GetY()
   if route==true then table.insert(r.details,detail.." active_route=true (excluded)"); return end
   if route==nil then queueUnknown=true; queueIdentityUnknown=true; table.insert(r.details,detail.." active_route=unknown"); return end
-  -- A stale intent can still be cancelled when its path is unavailable.
-  -- Turn submission continues to require known path timing.
   local pathOK,step=pcall(nextTurn,u,target,goal)
   if not pathOK then step=nil end
   if step==nil then queueUnknown=true; table.insert(r.details,detail.." next_turn=unknown"); return end

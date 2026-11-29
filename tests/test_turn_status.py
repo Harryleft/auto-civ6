@@ -1,7 +1,7 @@
 """Public turn observation preserves uncertainty and never retires a request."""
 import asyncio
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 from test_end_turn import GameStateConn, clock
 
 
@@ -267,7 +267,7 @@ def test_missing_native_option_stays_unknown_without_read_error_or_pending_retir
 
 
 def test_native_queued_move_preflight_returns_specific_decision_with_zero_request(clock):
-    from civ_mcp.lua.turn_readiness import build_turn_readiness_query
+    from civ_api import build_turn_readiness_query
     from test_end_turn_native import NativeTurn
     native=NativeTurn();native.lua.execute('turn=50;units={makeUnit(2228231,21,18,2)};queued_targets[2228231]=2;paths[2228231]={plots={1,2},turns={1,1}}')
     native.lua.execute(build_turn_readiness_query())
@@ -281,7 +281,7 @@ def test_native_queued_move_preflight_returns_specific_decision_with_zero_reques
 
 
 def test_queue_completion_then_new_local_action_preserves_original_turn_request(clock):
-    from civ_mcp.lua.turn_readiness import build_turn_readiness_query
+    from civ_api import build_turn_readiness_query
     from test_end_turn_native import NativeTurn
     native=NativeTurn();native.lua.execute('turn=50;auto_end=true')
     conn=GameStateConn();conn.advance=False
@@ -332,7 +332,7 @@ Players[0].IsTurnActive=function() seed=2;return true end
 @pytest.mark.parametrize("interruption", ["budget", "client_cancel"])
 @pytest.mark.parametrize("identity", ["foreign", "unknown"])
 def test_world_evidence_survives_later_read_cancellation(monkeypatch, observation, operation, interruption, identity):
-    from civ_mcp import end_turn as et
+    from civ_api import end_turn as et
 
     async def scenario():
         conn = GameStateConn()

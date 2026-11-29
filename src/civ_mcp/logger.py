@@ -1,5 +1,3 @@
-"""本地动作日志；只记录调用与原始结果，不推断执行是否成功。"""
-
 import json
 from pathlib import Path
 from datetime import datetime, timezone

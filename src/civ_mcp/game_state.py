@@ -1,9 +1,3 @@
-"""High-level game state API with server-side narration.
-
-Wraps GameConnection + Lua into typed queries, actions, verification and
-human-readable results. This layer does not depend on MCP.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -51,7 +45,6 @@ UNREGISTERED_CHECKPOINT_HINT = (
 
 
 def _unregistered_checkpoint_message(save_name: str, refusal: str) -> str:
-    """Explain an unverified checkpoint name instead of only refusing the action."""
     from civ_mcp import checkpoints
 
     names = checkpoints.registered_names()
@@ -72,14 +65,11 @@ VICTORY_REPORT_TIMEOUT = 5.0
 
 
 def _action_presentation(result: str, message: str) -> str:
-    """Preserve an owner's outcome while appending domain observation text."""
     if isinstance(result, ResultText):
         return ResultText(message, **{key: result.outcome[key] for key in ("kind", "status", "code", "data")})
     return message
 
 
-# Only these reviewed methods delegate every mutation to an explicit native
-# boundary. A newly guarded legacy method remains conservative until reviewed.
 _AUDITED_GAME_METHODS = frozenset({
     "activate_great_person", "alert_unit", "appoint_governor", "assign_governor", "attack_unit",
     "automate_explore", "build_route", "cancel_unit_move", "change_government",
@@ -102,19 +92,13 @@ _AUDITED_GAME_METHODS = frozenset({
 
 
 def _guard_pending_mutation(method):
-    """Keep direct callers behind the same pending gates as MCP.
-
-    The owning entrypoint handles matching before confirmation, so one repeated
-    call cannot confirm the old spend and accidentally submit a second spend.
-    Popup dismissal and explicit recovery remain separate lifecycle operations.
-    """
     @wraps(method)
     async def guarded(self, *args, **kwargs):
         name = method.__name__
         if name == "send_diplomatic_action":
             action = kwargs.get("action", args[1] if len(args) > 1 else None)
             if isinstance(action, str) and action.upper() == "OPEN_BORDERS":
-                name = "propose_trade"  # This alias resumes the same trade owner.
+                name = "propose_trade"
         with audited_observation():
             blocked = await Gate(self).check(name, direct=True)
         if blocked:
@@ -128,7 +112,6 @@ def _guard_pending_mutation(method):
 
 
 class GameState:
-    """High-level async API for Civ 6 game state + actions."""
 
     def __init__(self, connection: GameConnection):
         self.conn = connection
@@ -146,12 +129,10 @@ class GameState:
         self._revealed_tiles_world: tuple[tuple[str, int], int] | None = None
 
     def reset_session(self) -> None:
-        """Retire requests after explicit replacement; keep its verification gate."""
         self._clear_world_caches()
         self._pending_save = False
         self._save_attempt: dict | None = None
         self._popup_unknown: str | None = None
-        # Replacement survives all cache/identity resets until verified.
         if hasattr(self, "_actions"):
             self._actions.pending = None
         self._actions = ActionLifecycle(self.conn)
@@ -185,7 +166,6 @@ class GameState:
         return {identifier for identifier in ids if identifier is not None}
 
     def release_unsubmitted(self, journal_id: int) -> None:
-        """Drop only latches installed by a dispatch proven to have sent nothing."""
         actions = self._actions
         if actions.pending is not None and actions.pending.journal_id == journal_id:
             actions.pending = None
@@ -219,11 +199,9 @@ class GameState:
 
     @property
     def popup_pending(self) -> bool:
-        """弹窗写入未知独立保留，不覆盖被弹窗暂停的原动作。"""
         return self._popup_unknown is not None
 
     async def confirm_hotseat_congress_handoff(self) -> str:
-        """Confirm the original vote plan's native handoff without voting again."""
         return await self._congress_progress.confirm_hotseat_handoff(self.conn)
 
     async def congress_gate(self, *, allow_registered_turn: bool = False) -> str | None:
@@ -241,11 +219,9 @@ class GameState:
 
     @property
     def turn_pending(self) -> bool:
-        """One fact for action/save gates and MCP while advancement is unconfirmed."""
         return self._turn_progress.pending
 
     def allows_incoming_trade_world(self, native_scope: str) -> bool:
-        """Ask the turn owner about a freshly verified native diplomacy scope."""
         fields = native_scope.split("|")
         if len(fields) != 3 or not re.fullmatch(r"CIVILIZATION_[A-Z0-9_]+", fields[1]):
             return False
@@ -256,8 +232,6 @@ class GameState:
             return False
         return self._turn_progress.allows_diplomacy_world((civ, seed, player))
 
-    # Existing integrations/tests can still address these names. They never
-    # carry a second copy of the request owned by TurnProgress.
     @property
     def _pending_end_turn(self) -> bool:
         return self._turn_progress.pending
@@ -276,8 +250,6 @@ class GameState:
 
     @property
     def _pending_action(self) -> _PendingAction | None:
-        # Compatibility for session replacement and existing test adapters;
-        # the action module remains the sole owner of the pending value.
         return self._actions.pending
 
     @_pending_action.setter
@@ -316,12 +288,10 @@ class GameState:
 
     @property
     def pending_action_confirmation_entry(self) -> tuple[str, str | None] | None:
-        """Tool and optional subcommand that may explicitly resume the request."""
         return self._actions.explicit_confirmation_entry
 
     @property
     def pending_recovery_facts(self) -> dict:
-        """Owner facts for the CLI's pending display. No game I/O."""
         details = {}
         if self.replacement_pending:
             details["replacement"] = {"journal_id": self._replacement_journal_id}
@@ -341,6 +311,9 @@ class GameState:
             elif action.kind == "choose_artifact" and action.intent is not None:
                 index, player = action.intent
                 command = f"unit choose-artifact {identifier} {index} {player}"
+            elif action.kind == "tile_action" and action.intent is not None and len(action.intent) == 4:
+                _, improvement, x, y = action.intent
+                command = f"unit improve {identifier} {shlex.quote(improvement)} --x {x} --y {y}"
             details["action"] = {"journal_id": self._actions.pending.journal_id, "kind": action.kind, "entity": action.entity,
                                  "request_id": action.request_id, "acknowledged": action.acknowledged,
                                  "submitted": action.submitted, "next_command": command}
@@ -426,11 +399,6 @@ class GameState:
         return None
 
     async def get_game_identity(self) -> tuple[str, int]:
-        """Return (civ_type_lower, random_seed) for the current game.
-
-        Always queries the game so we detect new-game loads.  When the
-        identity changes, observation caches expire without retiring requests.
-        """
         code = _scope_probe("GAME_SCOPE", game_identity=True) + f'print("{lq.SENTINEL}")'
         lines = await self.conn.execute_write(code)
         scopes = [line.split("|") for line in lines if line.startswith("GAME_SCOPE|")]
@@ -456,21 +424,14 @@ class GameState:
         self._game_identity = new_id
         return self._game_identity
 
-    # ------------------------------------------------------------------
-    # Query methods
-    # ------------------------------------------------------------------
 
     async def get_game_overview(self, *, require_snapshot: bool = False) -> lq.GameOverview:
         await self._diplomacy_progress.ensure_observer(self.conn)
-        # InGame context needed for GetFavor() (nil in GameCore)
         lines = await self.conn.execute_write(lq.build_overview_query())
         ov = lq.parse_overview_response(lines)
         self._local_player_id = ov.player_id
         if require_snapshot:
-            # Load confirmation requires this attempt's complete evidence,
-            # including failures that could retire the FireTuner stream.
             self._last_snapshot = await self._take_snapshot(ov, require_complete=True)
-        # Bootstrap: capture baseline snapshot for first end_turn diff
         elif self._last_snapshot is None:
             try:
                 self._last_snapshot = await self._take_snapshot(ov)
@@ -479,19 +440,12 @@ class GameState:
         return ov
 
 
-
     async def check_game_over(self) -> lq.GameOverStatus | None:
-        """Check if the game has ended (victory/defeat screen showing).
-
-        Reads the same native outcome tuple in either context. Falls back to
-        read-only GameCore when the InGame context is unavailable.
-        """
         try:
             lines = await self.conn.execute_write(lq.build_gameover_check())
             return lq.parse_gameover_response(lines)
         except Exception:
             log.debug("Game-over check failed in InGame, trying GameCore")
-        # Fallback: GameCore-only check (survives defeat screen)
         try:
             lines = await self.conn.execute_read(lq.build_gameover_check_gamecore())
             return lq.parse_gameover_response(lines)
@@ -502,10 +456,8 @@ class GameState:
     async def get_units(
         self, *, on_confirmation: Callable[[str], None] | None = None,
     ) -> list[lq.UnitInfo]:
-        """Read entities; optionally deliver this query's resolved action receipt."""
         if self._actions.view is not None and self.pending_action_confirmation_entry is None:
             confirmation = await self.confirm_pending_action(wait=False)
-            # Only this query attaches the new completion to its entity report.
             if self._actions.view is None and on_confirmation is not None:
                 on_confirmation(confirmation)
         lines = await self.conn.execute_write(lq.build_units_query())
@@ -612,7 +564,6 @@ class GameState:
 
     async def observe_cities(self, *, on_confirmation: Callable[[str], None] | None = None,
                              require_count: bool = True):
-        """Read entities; optionally deliver this query's resolved action receipt."""
         if self._actions.view is not None and self.pending_action_confirmation_entry is None:
             confirmation = await self.confirm_pending_action(wait=False)
             if self._actions.view is None and on_confirmation is not None:
@@ -633,13 +584,10 @@ class GameState:
         return lq.parse_strategic_map_response(lines)
 
     async def get_diplomacy(self) -> list[lq.CivInfo]:
-        # Uses InGame context for GetDiplomaticAI access
         lines = await self.conn.execute_write(lq.build_diplomacy_query())
         return lq.parse_diplomacy_response(lines)
 
     async def get_tech_civics(self) -> lq.TechCivicStatus:
-        # "write" selects InGame; this query is read-only. Native civic progress
-        # and GetTurnsLeft/GetTurnsToProgressCivic are unavailable in GameCore.
         lines = await self.conn.execute_write(lq.build_tech_civics_query())
         return lq.parse_tech_civics_response(lines)
 
@@ -652,7 +600,6 @@ class GameState:
         return await read_context(self,city_id,view)
 
     async def get_public_report(self, section: str, **options) -> dict:
-        """Read UI-equivalent facts without changing views or retiring pending."""
         from civ_mcp.lua import public_reports
         try:
             source = public_reports.build(section, **options)
@@ -673,15 +620,11 @@ class GameState:
         dict[str, int],
         bool | None,
     ]:
-        # InGame context needed for GetResourceStockpileCap etc.
         lines = await self.conn.execute_write(lq.build_empire_resources_query())
         markers=[r for r in lines if r.startswith('RESOURCE_SCAN|')]
         known={'RESOURCE_SCAN|true|true':True,'RESOURCE_SCAN|true|false':False}.get(markers[0]) if len(markers)==1 else None
         return (*lq.parse_empire_resources_response(lines),known)
 
-    # ------------------------------------------------------------------
-    # Action methods (run in InGame context for UnitManager access)
-    # ------------------------------------------------------------------
 
     @_guard_pending_mutation
     async def move_unit(self, unit_index: int, target_x: int, target_y: int) -> str:
@@ -692,7 +635,6 @@ class GameState:
                 await self.dismiss_popup()
             except (OSError, TimeoutError, LuaError):
                 pass
-            # 清理发生在入口检查之后，也可能留下结果未知的写入。
             if self.popup_pending:
                 return self._popup_unknown
 
@@ -707,8 +649,6 @@ class GameState:
             seed_visibility = self._revealed_tiles is None or self._revealed_tiles_world != world
 
             def remember_visibility(_receipt, rows):
-                # A baseline is optional feedback. Partial visibility must not
-                # prevent a native movement or look like an empty baseline.
                 try:
                     self._revealed_tiles = map_queries.parse_revealed_tiles_seed(rows)
                     self._revealed_tiles_world = world
@@ -736,7 +676,6 @@ class GameState:
             )
 
         async def present(result):
-            # 保留探索反馈；集合只用于区分本次新揭示的格子。
             if (isinstance(result, ResultText) and result.outcome["status"] == "confirmed"
                     and "|BLOCKED" not in result and self._revealed_tiles is not None
                     and movement_scope is not None
@@ -784,7 +723,6 @@ class GameState:
         return await self._execute_action(ActionIntent("rebase", entity, intent=intent), prepare)
 
     async def get_combat_preview(self, unit_id: int, target_x: int, target_y: int) -> str:
-        """Read native current combat simulation without confirming or submitting."""
         import json
         from civ_mcp.snapshot import pending_facts
         from civ_mcp.lua.combat_preview import parse_binding, parse_refusal
@@ -806,7 +744,6 @@ class GameState:
         scope = await self._actions.prepare_scope(self._game_identity)
         if isinstance(scope, str):
             return response(scope)
-        # Recheck after the scope read: this reader never retires an owner.
         if any(pending_facts(self).values()):
             return response("Pending operation appeared during the scope read; preview not queried.")
         token = uuid.uuid4().hex
@@ -820,8 +757,6 @@ class GameState:
             refused = [row for row in rows if row.startswith("COMBAT_PREVIEW_INELIGIBLE|")]
             binding = parse_binding(rows, token, unit_id, target_x, target_y, scope.owner)
             estimates = [row for row in rows if row.startswith("NATIVE_ESTIMATE|")]
-            # A receipt is exactly binding+estimate OR binding+refusal. Never
-            # accept a positive result while ignoring conflicting extra rows.
             if binding is None or len(rows) != 2 or (len(estimates), len(refused)) not in {(1, 0), (0, 1)}:
                 reasons = [row for row in rows if row.startswith(("ESTIMATE_UNKNOWN|", "ERR:"))]
                 return response("; ".join(reasons) or "Native preview receipts conflict or binding is unavailable or ambiguous.")
@@ -1070,7 +1005,6 @@ class GameState:
                     "unit_action", "skip_unit" if kind == "skip" else "fortify_unit",
                     ("READINESS_REQUESTED|",), None,
                     lambda rows, _: units.confirm_unit_readiness(rows, kind, unit_index, scope.owner, token),
-                    # A single unit receipt cannot certify the whole skip batch.
                     completes_journal_request=not batch_member,
                     noops=("OK:NOT_READY", "OK:ALREADY_WAITING"),
                     legacy_terminal=("OK:SKIPPED",) if kind == "skip" else ("OK:FORTIFIED", "OK:SLEEPING"),
@@ -1114,8 +1048,6 @@ class GameState:
             else:
                 complete = result.startswith(("SKIPPED", "NOT_READY", "ALREADY_WAITING"))
             if self._actions.view is not None or not complete:
-                # Preserve the historical non-error batch envelope; the nested
-                # owner outcome keeps its precise refusal/unknown machine code.
                 return ResultText("SKIP_BATCH_STOPPED|" + "\n".join(results), kind="action",
                                   status="unknown" if self._actions.view is not None else "stopped",
                                   data={"action": "skip_remaining_units", "completed_units": completed,
@@ -1228,32 +1160,46 @@ class GameState:
 
         return await self._execute_action(ActionIntent("unit_formation", entity, intent=intent), prepare, preflight=preflight)
 
-    async def _change_unit_tile(self, unit_id: int, kind: str, entrypoint: str, improvement: str = "") -> str:
+    async def _change_unit_tile(
+        self, unit_id: int, kind: str, entrypoint: str, improvement: str = "", *,
+        target_x: int | None = None, target_y: int | None = None,
+    ) -> str:
         from civ_mcp.lua import tile_actions
-        entity, intent = ("unit", unit_id), (kind, improvement)
+        entity = ("unit", unit_id)
+        coordinates = (target_x, target_y) if target_x is not None or target_y is not None else None
+        intent = (kind, improvement, *coordinates) if coordinates is not None else (kind, improvement)
+
         async def preflight():
             if type(unit_id) is not int or unit_id < 0 or not isinstance(improvement, str):
                 return "Error: INVALID_TILE_ACTION|Expected a unit ID and improvement name"
+            if coordinates is not None and any(type(value) is not int or value < 0 for value in coordinates):
+                return "Error: INVALID_TILE_ACTION|Expected both target coordinates as nonnegative integers"
 
         async def prepare(scope):
             token = uuid.uuid4().hex
             plan = ActionPlan(
-                "tile_action", entity, tile_actions.build_tile_action_query(unit_id, kind, improvement, token),
+                "tile_action", entity,
+                tile_actions.build_tile_action_query(unit_id, kind, improvement, token, coordinates),
                 context="write",
                 intent=intent, evidence=_ActionEvidence(
                     tool="unit_action", entrypoint=entrypoint, accepted=("TILE_ACTION_REQUESTED|", "TILE_ACTION_NOOP|"),
                     refused="ERR:TILE_ACTION_REFUSED|",
-                    confirm=lambda rows, _: tile_actions.parse_tile_action(rows, unit_id, kind, token),
+                    confirm=lambda rows, _: tile_actions.parse_tile_action(rows, unit_id, kind, token, coordinates),
                     guidance=f"Repeat {kind} with the original unit and parameters to confirm only. ",
+                    explicit_confirmation=coordinates is not None, tool_action=kind,
                 ),
             )
-            return plan, tile_actions.build_tile_action(unit_id, kind, improvement, token)
+            return plan, tile_actions.build_tile_action(unit_id, kind, improvement, token, coordinates)
 
         return await self._execute_action(ActionIntent("tile_action", entity, intent=intent), prepare, preflight=preflight)
 
     @_guard_pending_mutation
-    async def improve_tile(self, unit_index: int, improvement_name: str) -> str:
-        return await self._change_unit_tile(unit_index, "improve", "improve_tile", improvement_name)
+    async def improve_tile(
+        self, unit_index: int, improvement_name: str, *, target_x: int | None = None, target_y: int | None = None,
+    ) -> str:
+        return await self._change_unit_tile(
+            unit_index, "improve", "improve_tile", improvement_name, target_x=target_x, target_y=target_y,
+        )
 
     @_guard_pending_mutation
     async def remove_feature(self, unit_index: int) -> str:
@@ -1306,22 +1252,30 @@ class GameState:
         target_x: int | None = None,
         target_y: int | None = None,
     ) -> str:
-        target = ((target_x, target_y) if item_type.upper() == "DISTRICT"
+        kind = item_type.upper()
+        target = ((target_x, target_y) if kind in {"BUILDING", "DISTRICT"}
                   and target_x is not None and target_y is not None else None)
+
         async def prepare(scope):
+            building_token = None
+            if kind == "BUILDING" and target is not None:
+                building_token = uuid.uuid4().hex
+                query = cities.build_verify_building_at(city_id, item_name, target, building_token)
+            else:
+                query = lq.build_verify_production(city_id, item_name, target)
             plan = ActionPlan(
-                "production", ("city", city_id), lq.build_verify_production(city_id, item_name, target),
-                # "write" selects InGame; this confirmation Lua only reads facts.
+                "production", ("city", city_id), query,
                 context="write" if target is not None else "read",
                 success=f"PRODUCING|{item_name}",
                 details={"item": item_name, "target": target},
                 evidence=_ActionEvidence(
                     "set_city_production", "set_city_production", ("PRODUCING|",), None,
-                    lambda rows, receipt: cities.confirm_production(rows, receipt, item_name, target),
+                    lambda rows, receipt: cities.confirm_production(rows, receipt, item_name, target,
+                                                                   building_token=building_token),
                 ),
             )
             return plan, lq.build_produce_item(
-                city_id, item_type, item_name, target_x, target_y,
+                city_id, item_type, item_name, target_x, target_y, building_token=building_token,
             )
 
         return await self._execute_action(ActionIntent("production", ("city", city_id), details={'item': item_name, 'target': target}), prepare)
@@ -1369,7 +1323,6 @@ class GameState:
                     or not isinstance(item_name, str) or not re.fullmatch(r'[A-Z][A-Z0-9_]*', item_name)))):
             raise ValueError('Provide a full city ID; item_type UNIT/BUILDING and item_name must be paired.')
         lua = lq.build_city_production_query(city_id, item_type, item_name)
-        # Must use InGame context — bq:CanProduce() throws "Not Implemented" in GameCore
         lines = await self.conn.execute_write(lua)
         return lq.parse_city_production_response(lines)
 
@@ -1401,12 +1354,8 @@ class GameState:
 
         return await self._execute_action(ActionIntent(operation, entity, intent=intent), prepare)
 
-    # ------------------------------------------------------------------
-    # Diplomacy methods
-    # ------------------------------------------------------------------
 
     async def _read_diplomacy_context(self) -> lq.DiplomacyContext:
-        """先读公共上下文；多个会话时在原生领袖界面核对当前对象。"""
         lua = lq.build_diplomacy_session_query()
         lines = await self.conn.execute_write(lua)
         if "CONTEXT_COMPLETE" not in lines:
@@ -1419,12 +1368,10 @@ class GameState:
                 if "CONTEXT_COMPLETE" in rows:
                     return lq.parse_diplomacy_sessions(rows)
             except (OSError, TimeoutError, LuaError):
-                # 原生证据缺失时保留 UNKNOWN，不猜测当前玩家。
                 pass
         return context
 
     async def get_diplomacy_sessions(self) -> lq.DiplomacyContext:
-        # 在没有会话时也开始观察，避免首次会面语句先于观察器到达。
         await self._diplomacy_progress.ensure_observer(self.conn)
         context = await self._read_diplomacy_context()
         for session in context.sessions:
@@ -1457,8 +1404,6 @@ class GameState:
     @_guard_pending_mutation
     async def send_diplomatic_action(self, other_player_id: int, action: str) -> str:
         if action.upper() == "OPEN_BORDERS":
-            # Session-based OPEN_BORDERS causes AI turn hang.
-            # Route through the trade deal API instead (mutual open borders).
             return await self.propose_trade(
                 other_player_id,
                 offer_items=[{"type": "AGREEMENT", "subtype": "OPEN_BORDERS"}],
@@ -1489,9 +1434,6 @@ class GameState:
 
         return await self._execute_action(ActionIntent("relationship", entity, intent=intent), prepare)
 
-    # ------------------------------------------------------------------
-    # Trade deal methods (InGame context)
-    # ------------------------------------------------------------------
 
     async def get_deal_options(self, other_player_id: int) -> lq.DealOptions:
         lua = lq.build_deal_options_query(other_player_id)
@@ -1532,9 +1474,6 @@ class GameState:
     async def form_alliance(self, other_player_id: int, alliance_type: str) -> str:
         return await self._relationship_action("form_alliance", other_player_id, "ALLIANCE_" + alliance_type.upper())
 
-    # ------------------------------------------------------------------
-    # Policy methods (InGame context)
-    # ------------------------------------------------------------------
 
     async def get_policies(self, policy_type: str | None = None) -> lq.GovernmentStatus:
         lua = lq.build_policies_query(policy_type)
@@ -1567,16 +1506,10 @@ class GameState:
                     code=lq.build_policy_continuation(token), steps=1, label="policy",
                 ),
             )
-            # A paid plan first submits only UNLOCK_POLICIES. Its native receipt
-            # retains the complete plan even if this acknowledgement is lost.
             return plan, lq.build_policy_plan(dict(intent), token)
 
         return await self._execute_action(ActionIntent("set_policies", entity, intent=intent), prepare)
 
-
-    # ------------------------------------------------------------------
-    # Governor methods (InGame context)
-    # ------------------------------------------------------------------
 
     async def get_governors(self, include_ineligible: bool = False) -> lq.GovernorStatus:
         lua = lq.build_governors_query(include_ineligible)
@@ -1637,9 +1570,6 @@ class GameState:
     async def promote_governor(self, governor_type: str, promotion_type: str) -> str:
         return await self._governor_action("promote_governor", governor_type, promotion_type=promotion_type)
 
-    # ------------------------------------------------------------------
-    # Promotion methods
-    # ------------------------------------------------------------------
 
     async def get_unit_promotions(self, unit_id: int) -> lq.UnitPromotionStatus:
         from civ_mcp.lua import unit_promotions
@@ -1674,13 +1604,9 @@ class GameState:
 
         return await self._execute_action(ActionIntent("promote_unit", entity, intent=intent), prepare, preflight=preflight)
 
-    # ------------------------------------------------------------------
-    # City-state / Envoy methods (InGame context)
-    # ------------------------------------------------------------------
 
     @_guard_pending_mutation
     async def close_diplomacy_session(self, other_player_id: int) -> str:
-        """由调用方明确取消指定会话，不推断或代选对话回应。"""
         from civ_mcp.lua import diplomacy_close
 
         if type(other_player_id) is not int or not 0 <= other_player_id <= 62:
@@ -1704,8 +1630,6 @@ class GameState:
         return await self._execute_action(ActionIntent("close_diplomacy_session", entity), prepare)
 
     async def get_city_states(self) -> lq.EnvoyStatus:
-        # UI influence caches can stay stale after a confirmed envoy. Bind the
-        # engine observation to the local UI identity instead of returning it.
         scope = await self._actions.prepare_scope(self._game_identity)
         if isinstance(scope, str):
             raise ValueError(scope)
@@ -1749,9 +1673,6 @@ class GameState:
 
         return await self._execute_action(ActionIntent("envoy", entity), prepare)
 
-    # ------------------------------------------------------------------
-    # Pantheon methods (InGame context)
-    # ------------------------------------------------------------------
 
     async def get_pantheon_status(self) -> lq.PantheonStatus:
         lua = lq.build_pantheon_status_query()
@@ -1779,9 +1700,6 @@ class GameState:
 
         return await self._execute_action(ActionIntent(kind, entity, intent=intent), prepare)
 
-    # ------------------------------------------------------------------
-    # Religion founding methods (InGame context)
-    # ------------------------------------------------------------------
 
     async def get_religion_founding_status(self) -> lq.ReligionFoundingStatus:
         lua = lq.build_religion_beliefs_query()
@@ -1816,10 +1734,6 @@ class GameState:
         return await self._execute_action(ActionIntent(kind, entity, intent=intent), prepare)
 
 
-    # ------------------------------------------------------------------
-    # Unit upgrade methods (InGame context)
-    # ------------------------------------------------------------------
-
     async def check_unit_upgrade(self, unit_id: int) -> str:
         unit_index = unit_id % 65536
         lua = lq.build_unit_upgrade_query(unit_index)
@@ -1850,9 +1764,6 @@ class GameState:
 
         return await self._execute_action(ActionIntent("upgrade_unit", entity, intent=intent), prepare, preflight=preflight)
 
-    # ------------------------------------------------------------------
-    # Dedications / Commemorations
-    # ------------------------------------------------------------------
 
     async def get_dedications(self) -> lq.DedicationStatus:
         lua = lq.build_dedications_query()
@@ -1863,27 +1774,20 @@ class GameState:
     async def choose_dedication(self, dedication_index: int) -> str:
         return await self._player_choice("choose_dedication", dedication_index)
 
-    # ------------------------------------------------------------------
-    # District / wonder placement queries
-    # ------------------------------------------------------------------
 
     async def get_district_advisor(
         self, city_id: int, district_type: str
     ) -> list[lq.DistrictPlacement] | str:
-        """Returns placements list, or an error string if placement is impossible."""
         lua = lq.build_district_advisor_query(city_id, district_type)
         lines = await self.conn.execute_write(lua)
-        # Check for error bail lines (parser only looks for DPLOT| and silently
-        # discards errors, losing the actual reason for failure)
         for line in lines:
             if line.startswith("ERR:"):
-                return line  # propagate the specific error to the agent
+                return line
         return lq.parse_district_advisor_response(lines)
 
     async def get_wonder_advisor(
         self, city_id: int, wonder_name: str
     ) -> list[lq.WonderPlacement] | str:
-        """Returns placements list, or an error string if placement is impossible."""
         lua = lq.build_wonder_advisor_query(city_id, wonder_name)
         lines = await self.conn.execute_write(lua)
         for line in lines:
@@ -1891,9 +1795,6 @@ class GameState:
                 return line
         return lq.parse_wonder_advisor_response(lines)
 
-    # ------------------------------------------------------------------
-    # Tile purchase methods (InGame context)
-    # ------------------------------------------------------------------
 
     async def get_purchasable_tiles(self, city_id: int) -> list[lq.PurchasableTile] | str:
         lua = lq.build_purchasable_tiles_query(city_id)
@@ -1927,17 +1828,11 @@ class GameState:
 
         return await self._execute_action(ActionIntent("purchase_tile", entity, intent=intent), prepare)
 
-    # ------------------------------------------------------------------
-    # Government change (InGame context)
-    # ------------------------------------------------------------------
 
     @_guard_pending_mutation
     async def change_government(self, government_type: str) -> str:
         return await self._player_choice("change_government", government_type)
 
-    # ------------------------------------------------------------------
-    # Great People (InGame context)
-    # ------------------------------------------------------------------
 
     async def get_great_people(self) -> list[lq.GreatPersonInfo]:
         lua = lq.build_great_people_query()
@@ -1995,7 +1890,6 @@ class GameState:
         return await self._execute_action(ActionIntent(kind, entity, intent=intent), prepare)
 
     async def get_religion_defense(self) -> religion_defense.ReligionDefense:
-        """Read current scoped facts without changing any pending owner or UI."""
         report = religion_defense.ReligionDefense()
         for context, execute, query in (
             ("InGame", self.conn.execute_write, religion_defense.build_query),
@@ -2016,15 +1910,12 @@ class GameState:
     async def reject_great_person(self, individual_id: int) -> str:
         return await self._great_person_pool_action("reject_great_person", individual_id)
 
-    # ------------------------------------------------------------------
-    # Trade route methods (InGame context)
-    # ------------------------------------------------------------------
 
     async def get_trade_routes(self) -> lq.TradeRouteStatus:
         lua = lq.build_trade_routes_query()
         lines = await self.conn.execute_write(
             lua
-        )  # InGame context (GetOutgoingRoutes is InGame-only)
+        )
         return lq.parse_trade_routes_response(lines)
 
     async def get_trade_destinations(
@@ -2040,9 +1931,6 @@ class GameState:
     ) -> str:
         return await self._trader_action("trade_route", "make_trade_route", unit_index, target_x, target_y)
 
-    # ------------------------------------------------------------------
-    # Great Person activation (InGame context)
-    # ------------------------------------------------------------------
 
     async def get_artifact_choices(self) -> str:
         from civ_mcp.lua import archaeology
@@ -2114,7 +2002,6 @@ class GameState:
                     if core_followers is not None:
                         core_query = spread_followers.build_query(unit_id, token)
                 except (OSError, TimeoutError, LuaError, ValueError):
-                    # 独立读数不可用时仍只能依靠既有实际压力增加证明，不能放宽成功条件。
                     pass
             if kind == "launch_inquisition":
                 from civ_mcp.lua import inquisition
@@ -2202,9 +2089,6 @@ class GameState:
     async def launch_inquisition(self, unit_index: int) -> str:
         return await self._unit_effect("launch_inquisition", unit_index)
 
-    # ------------------------------------------------------------------
-    # Trader teleport (InGame context)
-    # ------------------------------------------------------------------
 
     @_guard_pending_mutation
     async def teleport_to_city(
@@ -2232,20 +2116,16 @@ class GameState:
 
         return await self._execute_action(ActionIntent(kind, entity, intent=intent), prepare)
 
-    # ------------------------------------------------------------------
-    # World Congress (InGame context)
-    # ------------------------------------------------------------------
 
     async def get_world_congress(self) -> lq.WorldCongressStatus:
         lua = lq.build_world_congress_query()
         lines = await self.conn.execute_write(lua)
         if not any(line.startswith(("WC_STATUS|", "ERR:NO_WORLD_CONGRESS|")) for line in lines):
             raise LuaError("World Congress status is unknown")
-        return lq.parse_world_congress_response(lines)
+        return lq.parse_world_congress_response(lines, vote_tokens=set(self._congress_progress.vote_tokens))
 
     @_guard_pending_mutation
     async def open_world_congress(self) -> str:
-        """Explicitly enter a verified nonempty voting UI, never cast votes."""
         if self._pending_load or self._pending_save:
             return "ERR:OUTCOME_UNKNOWN|Load/save must be confirmed before opening Congress."
         if self._actions.view is not None:
@@ -2267,15 +2147,11 @@ class GameState:
 
     @_guard_pending_mutation
     async def queue_wc_votes(self, votes: list[dict]) -> str:
-        """Submit one explicit native-stage plan, or report its existing record."""
         if self._pending_load or self._pending_save:
             return "ERR:OUTCOME_UNKNOWN|Load/save must be confirmed before Congress voting."
         return await self._congress_progress.submit(
             self.conn, 'votes', votes, allows_world=self._turn_progress.allows_diplomacy_world)
 
-    # ------------------------------------------------------------------
-    # City yield focus (InGame context)
-    # ------------------------------------------------------------------
 
     @_guard_pending_mutation
     async def set_city_focus(self, city_id: int, focus: str) -> str:
@@ -2315,9 +2191,6 @@ class GameState:
 
         return await self._execute_action(ActionIntent("city_focus", ("city", city_id), details={'item': name}), prepare)
 
-    # ------------------------------------------------------------------
-    # Notifications
-    # ------------------------------------------------------------------
 
     async def get_notifications(self) -> list[lq.GameNotification]:
         return (await self.observe_notifications()).value
@@ -2328,23 +2201,15 @@ class GameState:
         lines = await self.conn.execute_write(lq.build_notifications_query())
         return observe_notifications_response(lines)
 
-    # ------------------------------------------------------------------
-    # Snapshot-diff for turn event detection
-    # ------------------------------------------------------------------
 
     async def _take_snapshot(
         self, overview: lq.GameOverview | None = None, *, require_complete: bool = False
     ) -> lq.TurnSnapshot:
-        """Capture current game state for diffing."""
         if overview is None:
             ov_lines = await self.conn.execute_write(lq.build_overview_query())
             overview = lq.parse_overview_response(ov_lines)
 
-        # The unit builder uses InGame-only native operation/command checks,
-        # including ranged target checks when a unit has moves remaining.
         unit_lines = await self.conn.execute_write(lq.build_units_query())
-        # A truncated entity cannot become a disappearance in the turn diff.
-        # Optional stockpile failure below may still produce a limited report.
         units = observe_units_response(unit_lines).require_complete()
 
         city_lines = await self.conn.execute_write(lq.build_cities_query())
@@ -2396,10 +2261,8 @@ class GameState:
     def _diff_snapshots(
         before: lq.TurnSnapshot, after: lq.TurnSnapshot
     ) -> list[lq.TurnEvent]:
-        """Compare two snapshots and generate events."""
         events: list[lq.TurnEvent] = []
 
-        # --- Unit events ---
         for uid, ub in before.units.items():
             if uid not in after.units:
                 events.append(
@@ -2439,7 +2302,6 @@ class GameState:
                     )
                 )
 
-        # --- City events ---
         for cid, cb in before.cities.items():
             if cid not in after.cities:
                 events.append(
@@ -2470,8 +2332,6 @@ class GameState:
                         now = "nothing"
                     elif now == "CORRUPTED_QUEUE":
                         now = "invalid queue (nonempty, zero item hash; unchanged)"
-                    # A queue transition is not proof of production. Compare
-                    # native products only across the same observed owner/game.
                     same_city = (
                         cb.game_identity is not None
                         and cb.game_identity == ca.game_identity
@@ -2494,9 +2354,6 @@ class GameState:
                         if cb.buildings is not None and ca.buildings is not None:
                             completed = item in set(ca.buildings) - set(cb.buildings)
                     elif same_city and item.startswith("UNIT_"):
-                        # Local-unit queries and matching city coordinates tie
-                        # the new product to this owner/city. Adjacent naval
-                        # spawns remain unconfirmed rather than guessed.
                         completed = any(
                             uid not in before.units
                             and unit.unit_type == item
@@ -2522,7 +2379,6 @@ class GameState:
                     )
                 )
 
-        # --- Research/civic events ---
         if (
             before.current_research != "None"
             and after.current_research != before.current_research
@@ -2547,7 +2403,6 @@ class GameState:
                 )
             )
 
-        # --- Stockpile events ---
         before_stk = {s.name: s for s in before.stockpiles}
         after_stk = {s.name: s for s in after.stockpiles}
         for name, sa in after_stk.items():
@@ -2574,7 +2429,6 @@ class GameState:
         stockpiles: list[lq.ResourceStockpile] | None = None,
         score: int | None = None,
     ) -> str:
-        """Format turn events and notifications into a scannable report."""
         header = f"Turn {turn_before} -> {turn_after}"
         if score is not None:
             header += f" | Score: {score}"
@@ -2599,10 +2453,7 @@ class GameState:
                 icon = icons.get(e.priority, "--")
                 lines.append(f"  {icon} {e.message}")
 
-        # Use the enriched is_action_required field from the parser
         action_required = [n for n in notifications if n.is_action_required]
-        # Only show informational notifications from the last 2 turns — older ones
-        # are stale (e.g. "Wonder Completed" from 3 turns ago) and clutter the report.
         recent_cutoff = (turn_after or 0) - 2
         info_notifs = [
             n
@@ -2625,12 +2476,8 @@ class GameState:
 
         return "\n".join(lines)
 
-    # ------------------------------------------------------------------
-    # Turn management
-    # ------------------------------------------------------------------
 
     async def capture_turn_snapshot(self) -> lq.TurnSnapshot:
-        """Capture reporting facts; request ownership lives in TurnProgress."""
         snapshot = await self._take_snapshot()
         self._last_snapshot = snapshot
         return snapshot
@@ -2638,14 +2485,11 @@ class GameState:
     async def report_turn_advance(
         self, before: int, after: int, baseline: lq.TurnSnapshot | None,
     ) -> str:
-        """Present a confirmed advance without changing its request state."""
         current = None
         limited: list[str] = []
         try:
             current = await self.capture_turn_snapshot()
             if current.turn != after:
-                # This observation is useful to a caller but cannot describe
-                # the different turn whose advancement was just confirmed.
                 current = None
                 raise ValueError("Snapshot turn does not match confirmed turn")
         except (ConnectionError, TimeoutError, LuaError, ValueError):
@@ -2668,8 +2512,6 @@ class GameState:
             stockpiles=current.stockpiles if current else None,
         )
         try:
-            # TurnProgress has already retired the confirmed request. This
-            # bounded read can only limit its report, never undo advancement.
             lines = await asyncio.wait_for(
                 self.conn.execute_write(lq.build_victory_proximity_query()), timeout=VICTORY_REPORT_TIMEOUT,
             )
@@ -2684,7 +2526,6 @@ class GameState:
         return "\n".join([report, *limited])
 
     async def get_turn_status(self) -> str:
-        """Read native phases without confirming or retiring pending advancement."""
         result = await self._turn_progress.get_status(self)
         message = str(result)
         if self._diplomacy_progress.pending:
@@ -2710,7 +2551,6 @@ class GameState:
         return message
 
     async def end_turn(self) -> str:
-        """End the turn with snapshot-diff event detection."""
         begin_preparation()
         if self.popup_pending:
             return self._popup_unknown
@@ -2734,7 +2574,6 @@ class GameState:
         return await self._turn_progress.execute(self)
 
     async def dismiss_popup(self) -> str:
-        """Dismiss any blocking popup or UI overlay."""
         begin_preparation()
         from civ_mcp.game_lifecycle import dismiss_popup_result
 
@@ -2768,12 +2607,10 @@ class GameState:
         if self._diplomacy_progress.trade is not None:
             return await self._diplomacy_progress.explicit_cleanup(self)
         if self._diplomacy_cleanup.pending:
-            # 原外交回执可只读确认，不重进通用弹窗批次。
             cleanup = await self._diplomacy_cleanup.close(self.conn)
             if cleanup.status == "confirmed":
                 return "Dismissed: DiplomacyActionView (native Close)"
             return "ERR:OUTCOME_UNKNOWN|" + cleanup.message
-        # 锁存后只允许按原生 token 核对。界面消失不单独证明回调执行。
         self._popup_attempt.token = None
         self._popup_attempt.journal_id = None
         self._popup_unknown = (
@@ -2803,7 +2640,6 @@ class GameState:
                           code="OUTCOME_UNKNOWN", data={"submitted": None, **guidance})
 
     async def list_saves(self) -> str:
-        """List available save files."""
         from civ_mcp import checkpoints
         from civ_mcp.game_lifecycle import list_saves
 
@@ -2812,7 +2648,6 @@ class GameState:
         if not (self.save_pending or self.popup_pending):
             return ResultText(listing, kind="query", status="observed",
                               data={"submitted": False, "verified_checkpoints": names})
-        # Quote exactly as the interactive CLI parses a filename with spaces.
         command = f"game recover {shlex.quote(names[-1])}" if names else None
         guidance = (f"Verified recovery checkpoint: {names[-1]}. If recovery is authorized, run {command}."
                     if command else "No verified current-run checkpoint is available for recovery.")
@@ -2820,7 +2655,6 @@ class GameState:
                           data={"submitted": False, "verified_checkpoints": names, "next_command": command})
 
     async def save_game(self, save_name: str) -> str:
-        """Save a confirmed active turn without resetting the current session."""
         begin_preparation()
         from civ_mcp import checkpoints
         from civ_mcp.game_lifecycle import _validate_save_name, save_game_result
@@ -2845,8 +2679,6 @@ class GameState:
         run_id = checkpoints.current_run_for(identity)
         if run_id is None:
             return _checkpoint_refusal("Error: Current game does not match a verified baseline run; no save submitted.", "CHECKPOINT_RUN_MISMATCH")
-        # Install the barrier before the first possible native submission. It
-        # survives cancellation, including cancellation during post-save reads.
         self._pending_save = True
         self._save_attempt = {"name": save_name, "submitted": None, "journal_id": current_journal_id()}
         saved = await save_game_result(self.conn, save_name)
@@ -2886,17 +2718,14 @@ class GameState:
 
     @property
     def save_pending(self) -> bool:
-        """A save acknowledgement or its saved-state verification is unresolved."""
         return self._pending_save
 
     @property
     def replacement_pending(self) -> bool:
-        """A replacement is unconfirmed; save uncertainty is tracked separately."""
         return self._pending_load
 
     @_guard_pending_mutation
     async def load_save(self, save_index: int) -> str:
-        """Resolve only a displayed index, then use the single verified loader."""
         from civ_mcp.game_lifecycle import listed_save_name
 
         name = listed_save_name(save_index)
@@ -2907,17 +2736,14 @@ class GameState:
     @_guard_pending_mutation
     async def load_game_save(self, save_name: str, *, source_run_id: str | None = None,
                              expected_sha256: str | None = None) -> str:
-        """Load once from MainMenu and confirm identity, readiness and snapshot."""
         return await self._replace_save(save_name, source_run_id=source_run_id, expected_sha256=expected_sha256)
 
     @_guard_pending_mutation
     async def reload_game_save(self, save_name: str) -> str:
-        """Replace through the native menu while preserving the process."""
         return await self._replace_save(save_name, return_to_menu=True)
 
     @_guard_pending_mutation
     async def kill_game(self) -> str:
-        """Explicit process stop; clear state only when shutdown is confirmed."""
         from civ_mcp import game_launcher, game_lifecycle
 
         self._replacement_journal_id = enter_submission(external=True)
@@ -2933,11 +2759,6 @@ class GameState:
 
     @_guard_pending_mutation
     async def return_to_main_menu(self) -> str:
-        """Submit one native exit to the main menu; verify it through frontend facts.
-
-        Keeps the process and never loads or saves. A lost confirmation retains
-        the replacement gate, so no gameplay read or action follows it blindly.
-        """
         from civ_mcp import game_lifecycle
 
         self._replacement_journal_id = current_journal_id()
@@ -2965,7 +2786,6 @@ class GameState:
         return (await game_launcher.start_game()).message
 
     async def restart_and_load(self, save_name: str | None = None) -> str:
-        """Explicit cold recovery; retains the gate across process replacement."""
         from civ_mcp import checkpoints, game_lifecycle
 
         begin_preparation()
@@ -2984,7 +2804,6 @@ class GameState:
         return await self._cold_load(save_name, source, restart_run=False)
 
     async def restart_run(self, baseline: str, *, abandon_current_run: bool) -> str:
-        """Start a distinct run from pinned original bytes after explicit abandonment."""
         from civ_mcp import checkpoints, game_lifecycle
         begin_preparation()
         if abandon_current_run is not True:
@@ -3018,7 +2837,6 @@ class GameState:
     async def _replace_save(self, save_name: str, *, return_to_menu: bool = False, recovering: bool = False,
                             source_run_id: str | None = None, expected_sha256: str | None = None,
                             recovery_source: CheckpointSource | None = None, restart_run: bool = False) -> str:
-        """同一个连接负责加载与验证；确认窗口内不重复发送加载命令。"""
         from civ_mcp import checkpoints, game_lifecycle
         from civ_mcp.narrate import narrate_score_comparison
 
@@ -3056,8 +2874,6 @@ class GameState:
         try:
             async with asyncio.timeout(LOAD_TIMEOUT):
                 if return_to_menu:
-                    # Install the barrier before ExitToMainMenu can be submitted.
-                    # The helper only releases it when native code proves no exit ran.
                     self._replacement_journal_id = current_journal_id()
                     self._pending_load = True
                     replacing = True
@@ -3069,9 +2885,6 @@ class GameState:
                         return menu.message
                     self.reset_session()
                     game_lifecycle.clear_save_listing()
-                # During startup FireTuner briefly opens before MainMenu exists,
-                # then resets the socket. Retry only this read-only discovery;
-                # the actual load below is still submitted exactly once.
                 while True:
                     try:
                         frontend = await game_lifecycle.is_in_frontend(self.conn)
@@ -3092,7 +2905,6 @@ class GameState:
                     return _checkpoint_refusal("Error: " + message, "CHECKPOINT_CHANGED")
                 self._replacement_journal_id = current_journal_id()
                 self._pending_load = True
-                # A cancelled transport may already have dispatched the native load.
                 submitted = True
                 result = await game_lifecycle.load_save_from_frontend_result(
                     self.conn, save_name, verify_target=lambda: target_checkpoint() == expected_source)
@@ -3116,8 +2928,6 @@ class GameState:
                                 actual = (*identity, ov.turn)
                                 if actual != expected or turn != ov.turn:
                                     return f"ERR:OUTCOME_UNKNOWN|Loaded state mismatch: expected {expected}, observed {actual}, active turn {turn}. No load replayed."
-                                # Confirm identity and readiness after all snapshot
-                                # reads too, rather than trusting their earlier state.
                                 final_identity = await self.get_game_identity()
                                 final_turn, final_ready = await read_turn_state(self)
                                 if final_identity != identity or final_turn != ov.turn or final_ready is not True:
@@ -3166,7 +2976,6 @@ class GameState:
 
     @_guard_pending_mutation
     async def execute_lua(self, code: str, context: str = "gamecore") -> str:
-        """Escape hatch: run arbitrary Lua code."""
         from civ_mcp.game_lifecycle import execute_lua
 
         return await execute_lua(self.conn, code, context)

@@ -1,12 +1,7 @@
-"""Native pillage submission and damage witnesses, all in the InGame context."""
-
 import re
 from civ_mcp.lua._helpers import SENTINEL, _bail, _lua_get_unit
 
 
-# Official UnitPanel submits UNITOPERATION_PILLAGE. PlotToolTip reads the
-# improvement, city district, and every building at this plot independently:
-# a building can be damaged while the district itself remains intact.
 _LUA_PILLAGE_STATE = '''
 local function pillageState(unit)
     local x,y=unit:GetX(),unit:GetY()
@@ -32,8 +27,6 @@ local function pillageState(unit)
         local cityBuildings=city:GetBuildings()
         local ids=cityBuildings:GetBuildingsAtLocation(index)
         assert(type(ids)=="table")
-        -- ipairs silently truncates sparse lists, and duplicate IDs collapse
-        -- in states. Validate the complete native list before reading damage.
         local function integer(value,minimum)
             return type(value)=="number" and value>=minimum and value<math.huge
                 and value==math.floor(value)

@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from civ_mcp import tuner_client
-from civ_mcp.connection import GameConnection, LuaError, _parse_output
+from civ_api import tuner_client
+from civ_api import GameConnection, LuaError, _parse_output
 from fake_tuner import FakeWriter, frame, make_connection, make_reader, run
 
 TAG = tuner_client.TAG_COMMAND
@@ -371,7 +371,7 @@ class TestUncertainStream:
 class TestRequestOwnership:
     def test_legacy_end_and_late_previous_output_cannot_shift_the_next_reply(self, monkeypatch):
         async def go():
-            from civ_mcp.game_lifecycle import execute_lua
+            from civ_api import execute_lua
             conn, writer = await make_connection(monkeypatch, incoming=tuple(
                 frame(TAG, "O\x00ctx: " + value) for value in [
                     "CIVMCP|request1|OUT|FIRST",
@@ -531,7 +531,7 @@ def test_named_context_resolves_exact_discovered_index(monkeypatch):
     ("0", "GameCore_Tuner", "1", "InGame", "47", "DiplomacyActionView", "48", "DiplomacyActionView"),
 ])
 def test_unknown_or_ambiguous_named_context_sends_no_command(monkeypatch, states):
-    from civ_mcp.connection import LuaStateUnavailable
+    from civ_api import LuaStateUnavailable
     async def go():
         conn, writer = await make_connection(monkeypatch, states=states)
         with pytest.raises(LuaStateUnavailable):
