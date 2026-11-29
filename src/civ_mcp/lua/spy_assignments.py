@@ -1,44 +1,33 @@
-import json
-from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE, _LUA_ASSERT_NONNEG_INT
+from civ_mcp.lua._witness import SENTINEL, W_CORE, emit, j, one_row
 from civ_mcp.lua.espionage import _SPY_OP_HASHES
 from civ_mcp.lua.spy_roster import SPY_ROSTER
 
 
 OPERATIONS = {name: 'UNITOPERATION_SPY_' + ('TRAVEL_NEW_CITY' if name == 'TRAVEL' else name)
               for name in _SPY_OP_HASHES}
-_CONTEXT = _LUA_ACTION_SCOPE + SPY_ROSTER + _LUA_ASSERT_NONNEG_INT + '''
+_CONTEXT = W_CORE + SPY_ROSTER + '''
+local function integer(v) return wInt(v,0) end
 local function spyFor(owner,id)
- local spy=UnitManager.GetUnit(owner,id%65536)
- assert(spy and spy:GetOwner()==owner,"SPY_ID_CHANGED")
+ local spy=wUnit(owner,id,"SPY_ID_CHANGED")
  local full=integer(spy:GetID())
  assert((id<65536 or full==id) and full%65536==id%65536,"SPY_ID_CHANGED")
  local info=GameInfo.Units[spy:GetType()]
  assert(info and info.UnitType=="UNIT_SPY","NOT_A_SPY")
  return spy
 end
-local function retireAssignment(r)
- if r and r.handler then pcall(function() Events.UnitOperationStarted.Remove(r.handler) end) end
- if r and r.removalHandler then pcall(function() Events.UnitRemovedFromMap.Remove(r.removalHandler) end) end
-end
-local function assignmentValue(r,read,valid,expected)
- local ok,value=pcall(read)
- if not ok or not valid(value) then return false end
- if value~=expected then r.invalid=true end
- return true
-end
+local assignmentValue=wField
 '''
 
 
 def build_spy_assignment(unit_id: int, mission: str, x: int, y: int, token: str) -> str:
-    return _CONTEXT + f'''
+    return emit(f'''
 local ok,r=pcall(function()
  assert(UI.IsGameCoreBusy()==false,"CORE_BUSY_OR_UNKNOWN")
  local owner=Game.GetLocalPlayer()
- local civ=PlayerConfigurations[owner]:GetCivilizationTypeName()
- local seed,turn=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),Game.GetCurrentGameTurn()
+ local scope=wScope(owner)
  local spy=spyFor(owner,{unit_id})
- local op=GameInfo.UnitOperations[{json.dumps(OPERATIONS[mission])}]
- assert(op and type(op.Hash)=="number" and op.OperationType=={json.dumps(OPERATIONS[mission])},"OPERATION_UNAVAILABLE")
+ local op=GameInfo.UnitOperations[{j(OPERATIONS[mission])}]
+ assert(op and type(op.Hash)=="number" and op.OperationType=={j(OPERATIONS[mission])},"OPERATION_UNAVAILABLE")
  integer(op.Index)
  assert(spy:GetSpyOperation()==-1,"SPY_ALREADY_ASSIGNED_OR_UNKNOWN")
  local oldEnd=spy:GetSpyOperationEndTurn()
@@ -77,12 +66,10 @@ local ok,r=pcall(function()
  end
  assert(allowed==true,"CANNOT_ASSIGN_{mission}")
  assert(type(UnitManager.RequestOperation)=="function","OPERATION_UNAVAILABLE")
- assert(Events.UnitOperationStarted and type(Events.UnitOperationStarted.Add)=="function"
-  and type(Events.UnitOperationStarted.Remove)=="function","OPERATION_OBSERVER_UNAVAILABLE")
+ wCheckEv({{"UnitOperationStarted"}},"OPERATION_OBSERVER_UNAVAILABLE")
  local identity,mapRoster,offRoster,offCount
  if "{mission}"=="TRAVEL" and not noop then
-  assert(Events.UnitRemovedFromMap and type(Events.UnitRemovedFromMap.Add)=="function"
-   and type(Events.UnitRemovedFromMap.Remove)=="function","REMOVAL_OBSERVER_UNAVAILABLE")
+  wCheckEv({{"UnitRemovedFromMap"}},"REMOVAL_OBSERVER_UNAVAILABLE")
   identity=spyIdentity(spy)
   local found=Players[owner]:GetUnits():FindID(spy:GetID())
   assert(found and found:GetID()==spy:GetID() and found:GetOwner()==owner,"SPY_LOOKUP_UNAVAILABLE")
@@ -94,29 +81,26 @@ local ok,r=pcall(function()
   offRoster,offCount=offMapSpyRoster(owner)
   for _,other in pairs(offRoster) do assert(not sameSpyIdentity(other,identity),"SPY_IDENTITY_ALREADY_OFFMAP") end
  end
- return {{token={json.dumps(token)},requested={unit_id},id=spy:GetID(),owner=owner,mission={json.dumps(mission)},
+ return {{token={j(token)},requested={unit_id},id=spy:GetID(),owner=owner,mission={j(mission)},
   x={x},y={y},plot=integer(plot:GetIndex()),city=cityId,cityOwner=cityOwner,cityX=cityX,cityY=cityY,
   operation=op.Hash,index=op.Index,params=params,noop=noop,unitType=spy:GetType(),
-  spyIdentity=identity,mapRoster=mapRoster,offRoster=offRoster,offCount=offCount,
-  civ=civ,seed=seed,turn=turn}}
+  spyIdentity=identity,mapRoster=mapRoster,offRoster=offRoster,offCount=offCount,handlers={{}},
+  civ=scope.civ,seed=scope.seed,turn=scope.turn}}
 end)
 if not ok then print("ERR:SPY_ASSIGNMENT_REFUSED|"..tostring(r));print("{SENTINEL}");return end
-retireAssignment(__civmcpSpyAssignment)
+wRetire(__civmcpSpyAssignment)
 __civmcpSpyAssignment=r
 if r.noop then print("OK:SPY_ASSIGNMENT_NOOP|"..r.id);print("{SENTINEL}");return end
-r.handler=function(owner,id,operation)
- if __civmcpSpyAssignment==r and r.entered==true and owner==r.owner and id==r.id
-  and operation==r.operation and sameScope(r) then r.started=true end
+r.handlers.UnitOperationStarted=function(owner,id,operation)
+ if operation==r.operation and wEvent(r,__civmcpSpyAssignment,owner,id) then r.started=true end
 end
-r.removalHandler=function(owner,id)
- if __civmcpSpyAssignment==r and r.entered==true and owner==r.owner and id==r.id
-  and sameScope(r) then r.removed=true end
+if r.mission=="TRAVEL" then
+ r.handlers.UnitRemovedFromMap=function(owner,id)
+  if wEvent(r,__civmcpSpyAssignment,owner,id) then r.removed=true end
+ end
 end
-local armed=pcall(function()
- Events.UnitOperationStarted.Add(r.handler)
- if r.mission=="TRAVEL" then Events.UnitRemovedFromMap.Add(r.removalHandler) end
-end)
-if not armed then retireAssignment(r);print("ERR:SPY_ASSIGNMENT_REFUSED|OPERATION_OBSERVER_UNAVAILABLE");print("{SENTINEL}");return end
+local armed=wArm(r)
+if not armed then wRetire(r);print("ERR:SPY_ASSIGNMENT_REFUSED|OPERATION_OBSERVER_UNAVAILABLE");print("{SENTINEL}");return end
 local ready,current=pcall(function()
  assert(sameScope(r),"SCOPE_CHANGED_BEFORE_ENTRY")
  local current=spyFor(r.owner,r.id)
@@ -129,21 +113,20 @@ local ready,current=pcall(function()
  assert(sameScope(r),"SCOPE_CHANGED_BEFORE_ENTRY")
  return current
 end)
-if not ready then retireAssignment(r);print("ERR:SPY_ASSIGNMENT_REFUSED|IDENTITY_CHANGED_BEFORE_ENTRY");print("{SENTINEL}");return end
+if not ready then wRetire(r);print("ERR:SPY_ASSIGNMENT_REFUSED|IDENTITY_CHANGED_BEFORE_ENTRY");print("{SENTINEL}");return end
 r.entered=true
 UnitManager.RequestOperation(current,r.operation,r.params)
 r.returned=true
 print("OK:SPY_ASSIGNMENT_REQUESTED|"..r.id)
-print("{SENTINEL}")
-'''
+''', _CONTEXT)
 
 
 def build_spy_assignment_query(unit_id: int, mission: str, x: int, y: int, token: str) -> str:
-    return _CONTEXT + f'''
+    return emit(f'''
 local r=__civmcpSpyAssignment
 local ok,finish,nativeAssignment=pcall(function()
- assert(type(r)=="table" and r.token=={json.dumps(token)} and r.requested=={unit_id}
-  and r.mission=={json.dumps(mission)} and r.x=={x} and r.y=={y})
+ assert(type(r)=="table" and r.token=={j(token)} and r.requested=={unit_id}
+  and r.mission=={j(mission)} and r.x=={x} and r.y=={y})
  assert(sameScope(r))
  assert(UI.IsGameCoreBusy()==false)
  local plot=Map.GetPlot(r.x,r.y)
@@ -226,14 +209,12 @@ end)
 if ok then
  print("SPY_ASSIGNMENT_CONFIRMED|{token}|{unit_id}|{mission}|"..r.id.."|"..r.cityOwner..","..r.city.."|{x},{y}|"..finish.."|"..(r.noop and "SPY_ALREADY_AT_DESTINATION" or "SPY_ASSIGNMENT_STARTED")..(nativeAssignment and "|proof:native_counterspy_assignment" or ""))
 else print("SPY_ASSIGNMENT_OBSERVED|{token}|UNKNOWN") end
-print("{SENTINEL}")
-'''
+''', _CONTEXT)
 
 
 def parse_spy_assignment(lines: list[str], unit_id: int, mission: str, token: str) -> str | None:
-    rows = [line.split('|') for line in lines if line.startswith('SPY_ASSIGNMENT_CONFIRMED|')]
-    if len(rows) == 1 and len(rows[0]) in (9, 10):
-        row = rows[0]
+    row = one_row(lines, 'SPY_ASSIGNMENT_CONFIRMED|', (9, 10))
+    if row is not None:
         if len(row) == 10 and not (mission == 'COUNTERSPY' and row[8] == 'SPY_ASSIGNMENT_STARTED'
                                   and row[9] == 'proof:native_counterspy_assignment'):
             return None

@@ -3,6 +3,23 @@ from __future__ import annotations
 import json
 
 from civ_mcp import lua as lq
+from civ_mcp.render import (
+    append_rows,
+    append_section,
+    belief_row,
+    boost_suffix,
+    fields,
+    fragment,
+    list_report,
+    match,
+    number,
+    render_lines,
+    research_option_row,
+    research_turns,
+    section,
+    trade_suffix,
+    yes_no_unknown,
+)
 
 
 def _compact_row(*values: object) -> str:
@@ -12,6 +29,17 @@ def _compact_row(*values: object) -> str:
 def _compact_rounded(value: float) -> int | str:
     text = f"{value:.0f}"
     return text if text in {"nan", "inf", "-inf", "-0"} else int(text)
+
+
+_VICTORY_NAMES = {
+    "VICTORY_TECHNOLOGY": "Science",
+    "VICTORY_CONQUEST": "Domination",
+    "VICTORY_CULTURE": "Culture",
+    "VICTORY_RELIGIOUS": "Religious",
+    "VICTORY_DIPLOMATIC": "Diplomatic",
+    "VICTORY_SCORE": "Score",
+}
+_VICTORY_ORDER = tuple(name for name in _VICTORY_NAMES if name != "VICTORY_SCORE")
 
 
 def narrate_score_comparison(saved: dict | None, current: dict) -> str:
@@ -38,111 +66,88 @@ def narrate_score_comparison(saved: dict | None, current: dict) -> str:
 
 
 def narrate_overview(ov: lq.GameOverview) -> str:
-    diff_str = f" | {ov.difficulty}" if ov.difficulty else ""
-    speed_str = ""
-    if ov.game_speed_name:
-        if ov.speed_cost_multiplier != 100:
-            speed_str = (
-                f" | {ov.game_speed_name} speed ({ov.speed_cost_multiplier}% costs)"
-            )
-        else:
-            speed_str = f" | {ov.game_speed_name} speed"
-    lines = []
-    lines.extend(
-        [
-            f"Turn {ov.turn}{f'/{ov.max_turns}' if ov.max_turns else ''} | {ov.civ_name} ({ov.leader_name}) | Score: {ov.score}{diff_str}{speed_str}",
-            f"Gold: {ov.gold:.0f} ({ov.gold_per_turn:+.0f}/turn)"
-            + (
-                f" | Income: {ov.gold_income:.0f} | Maintenance: -{ov.total_maintenance:.0f} (units: {ov.unit_maintenance})"
-                if ov.gold_income > 0 or ov.total_maintenance > 0
-                else ""
-            )
-            + f" | Science: {ov.science_yield:.1f} | Culture: {ov.culture_yield:.1f} | Faith: {ov.faith:.0f} | Favor: {ov.diplomatic_favor} ({ov.favor_per_turn:+d}/turn)",
-            f"Research: {ov.current_research} | Civic: {ov.current_civic}",
-            f"Cities: {ov.num_cities} | Population: {ov.total_population} | Units: {ov.num_units}"
-            + (
-                " — "
-                + ", ".join(
-                    f"{count} {name}"
-                    for name, count in sorted(
-                        ov.unit_breakdown.items(), key=lambda x: x[1], reverse=True
-                    )
-                )
-                if ov.unit_breakdown
-                else ""
-            ),
-        ]
-    )
-    lines.append(f"Identity: civilization_type={ov.civilization_type or 'unknown'} | leader_type={ov.leader_type or 'unknown'}")
-    if ov.score_categories is None:
-        lines.append("Score categories (GetCategoryScore): unknown; complete native evidence unavailable.")
-    else:
-        lines.append("Score categories (GetCategoryScore, positive-weight): " + "; ".join(
+    def score_lines():
+        if ov.score_categories is None:
+            return "Score categories (GetCategoryScore): unknown; complete native evidence unavailable."
+        categories = "; ".join(
             f"{category.name} [{category.category_type}]: {category.score}"
             for category in ov.score_categories
-        ))
+        )
         consistency = (
-            "matches official GetScore"
-            if ov.score_category_total == ov.score
+            "matches official GetScore" if ov.score_category_total == ov.score
             else f"differs from official GetScore: {ov.score}; native aggregate and category readings are inconsistent"
         )
-        lines.append(f"Diagnostic category sum: {ov.score_category_total} ({consistency}).")
-    if ov.total_land > 0:
-        pct = ov.explored_land * 100 // ov.total_land
-        lines.append(
-            f"Explored: {pct}% of land ({ov.explored_land}/{ov.total_land} tiles)"
-        )
-    if ov.religions_max > 0:
+        return [
+            f"Score categories (GetCategoryScore, positive-weight): {categories}",
+            f"Diagnostic category sum: {ov.score_category_total} ({consistency}).",
+        ]
+
+    def religion_line():
+        if ov.religions_max <= 0:
+            return None
         if ov.our_religion:
-            lines.append(
-                f"Religion: {ov.our_religion} ({ov.religions_founded}/{ov.religions_max} slots)"
-            )
-        elif ov.religions_founded >= ov.religions_max:
-            others = ", ".join(
-                f"{r.civ_name}: {r.religion_name}" for r in (ov.founded_religions or [])
-            )
-            lines.append(
-                f"Religion: NONE — all {ov.religions_max} slots filled ({others})"
-            )
-        else:
-            remaining = ov.religions_max - ov.religions_founded
-            lines.append(
-                f"Religion: none yet ({remaining}/{ov.religions_max} slots remaining — Great Prophet needed)"
-            )
-    if ov.enabled_victories:
-        vname_map = {
-            "VICTORY_TECHNOLOGY": "Science",
-            "VICTORY_CONQUEST": "Domination",
-            "VICTORY_CULTURE": "Culture",
-            "VICTORY_RELIGIOUS": "Religious",
-            "VICTORY_DIPLOMATIC": "Diplomatic",
-        }
-        all_types = [
-            "VICTORY_TECHNOLOGY",
-            "VICTORY_CONQUEST",
-            "VICTORY_CULTURE",
-            "VICTORY_RELIGIOUS",
-            "VICTORY_DIPLOMATIC",
-        ]
-        enabled = [vname_map[v] for v in all_types if v in ov.enabled_victories]
-        disabled = [vname_map[v] for v in all_types if v not in ov.enabled_victories]
-        lines.append(
-            f"Victory: {', '.join(enabled)} only"
-            + (f" (disabled: {', '.join(disabled)})" if disabled else "")
+            return f"Religion: {ov.our_religion} ({ov.religions_founded}/{ov.religions_max} slots)"
+        if ov.religions_founded >= ov.religions_max:
+            others = ", ".join(f"{r.civ_name}: {r.religion_name}" for r in (ov.founded_religions or []))
+            return f"Religion: NONE — all {ov.religions_max} slots filled ({others})"
+        remaining = ov.religions_max - ov.religions_founded
+        return f"Religion: none yet ({remaining}/{ov.religions_max} slots remaining — Great Prophet needed)"
+
+    def victory_line():
+        if not ov.enabled_victories:
+            return None
+        enabled = [_VICTORY_NAMES[v] for v in _VICTORY_ORDER if v in ov.enabled_victories]
+        disabled = [_VICTORY_NAMES[v] for v in _VICTORY_ORDER if v not in ov.enabled_victories]
+        return fields(
+            f"Victory: {', '.join(enabled)} only",
+            fragment(f" (disabled: {', '.join(disabled)})", bool(disabled)),
         )
-    if ov.era_name:
-        lines.append(f"Era: {ov.era_name} | Current age: {ov.current_age or 'unknown'}")
-        lines.append(
-            f"Era score: {ov.era_score} | Next-era thresholds (Dark: {ov.era_dark_threshold}, Golden: {ov.era_golden_threshold})"
+
+    def ranking_line():
+        if not ov.rankings:
+            return None
+        scores = [(ov.civ_name, ov.score)] + [(r.civ_name, r.score) for r in ov.rankings]
+        scores.sort(key=lambda item: item[1], reverse=True)
+        return "Rankings: " + " > ".join(f"{name} {score}" for name, score in scores)
+
+    speed = None
+    if ov.game_speed_name:
+        speed = f" | {ov.game_speed_name} speed" + (
+            f" ({ov.speed_cost_multiplier}% costs)" if ov.speed_cost_multiplier != 100 else ""
         )
-    if ov.rankings:
-        all_scores = [(ov.civ_name, ov.score)] + [
-            (r.civ_name, r.score) for r in ov.rankings
-        ]
-        all_scores.sort(key=lambda x: x[1], reverse=True)
-        rank_strs = [f"{name} {score}" for name, score in all_scores]
-        lines.append(f"Rankings: {' > '.join(rank_strs)}")
-    return "\n".join(lines)
+    breakdown = ", ".join(
+        f"{count} {name}" for name, count in sorted((ov.unit_breakdown or {}).items(), key=lambda item: item[1], reverse=True)
+    )
+    explored = ov.explored_land * 100 // ov.total_land if ov.total_land > 0 else 0
+    return render_lines(
+        fields(
+            f"Turn {ov.turn}{f'/{ov.max_turns}' if ov.max_turns else ''} | {ov.civ_name} ({ov.leader_name}) | Score: {ov.score}",
+            fragment(f" | {ov.difficulty}", bool(ov.difficulty)), speed,
+        ),
+        fields(
+            f"Gold: {ov.gold:.0f} ({ov.gold_per_turn:+.0f}/turn)",
+            fragment(
+                f" | Income: {ov.gold_income:.0f} | Maintenance: -{ov.total_maintenance:.0f} (units: {ov.unit_maintenance})",
+                ov.gold_income > 0 or ov.total_maintenance > 0,
+            ),
+            f" | Science: {ov.science_yield:.1f} | Culture: {ov.culture_yield:.1f} | Faith: {ov.faith:.0f} | Favor: {ov.diplomatic_favor} ({ov.favor_per_turn:+d}/turn)",
+        ),
+        f"Research: {ov.current_research} | Civic: {ov.current_civic}",
+        fields(
+            f"Cities: {ov.num_cities} | Population: {ov.total_population} | Units: {ov.num_units}",
+            fragment(f" — {breakdown}", bool(ov.unit_breakdown)),
+        ),
+        f"Identity: civilization_type={ov.civilization_type or 'unknown'} | leader_type={ov.leader_type or 'unknown'}",
+        score_lines,
+        fragment(f"Explored: {explored}% of land ({ov.explored_land}/{ov.total_land} tiles)", ov.total_land > 0),
+        religion_line, victory_line,
+        fragment(f"Era: {ov.era_name} | Current age: {ov.current_age or 'unknown'}", bool(ov.era_name)),
+        fragment(
+            f"Era score: {ov.era_score} | Next-era thresholds (Dark: {ov.era_dark_threshold}, Golden: {ov.era_golden_threshold})",
+            bool(ov.era_name),
+        ),
+        ranking_line,
+    )
 
 
 _RANK_NAMES = {1: "Recruit", 2: "Agent", 3: "Special Agent", 4: "Senior Agent"}
@@ -151,45 +156,41 @@ _RANK_NAMES = {1: "Recruit", 2: "Agent", 3: "Special Agent", 4: "Senior Agent"}
 def narrate_spies(spies: list[lq.SpyInfo]) -> str:
     if not spies:
         return "No spies available yet."
-    lines = [f"Spies ({len(spies)}):"]
-    for s in spies:
-        rank_name = _RANK_NAMES.get(s.rank, f"Rank {s.rank}")
-        loc = f"({s.x},{s.y})"
-        if s.city_name != "none":
-            owner_tag = " [own]" if s.city_owner == 0 else ""
-            loc = f"{s.city_name}{owner_tag} ({s.x},{s.y})"
-        if s.unit_id is None:
-            lines.append(f"  [{rank_name}] {s.name} — in transit to {loc} | return_turn:{s.return_turn} | unit ID unavailable until arrival")
-            continue
-        ops = ", ".join(s.available_ops) if s.available_ops else "none"
-        mission_tag = (
-            f" | mission: {s.current_mission}" if s.current_mission != "none" else ""
+
+    def spy_row(spy):
+        rank = _RANK_NAMES.get(spy.rank, f"Rank {spy.rank}")
+        location = f"({spy.x},{spy.y})"
+        if spy.city_name != "none":
+            owner = " [own]" if spy.city_owner == 0 else ""
+            location = f"{spy.city_name}{owner} ({spy.x},{spy.y})"
+        if spy.unit_id is None:
+            return f"  [{rank}] {spy.name} — in transit to {location} | return_turn:{spy.return_turn} | unit ID unavailable until arrival"
+        operations = ", ".join(spy.available_ops) if spy.available_ops else "none"
+        escape_routes = ", ".join(spy.escape_routes) or "UNKNOWN"
+        return fields(
+            f"  id:{spy.unit_id} [{rank}] {spy.name} — at {location} | moves:{spy.moves} | xp:{spy.xp}",
+            fragment(f" | mission: {spy.current_mission}", spy.current_mission != "none"),
+            f" | ops: {operations}",
+            fragment(f" ** [ESCAPING — needs escape route] ** routes: {escape_routes}", spy.is_escaping),
         )
-        escape_tag = (" ** [ESCAPING — needs escape route] ** routes: " + (", ".join(s.escape_routes) or "UNKNOWN")) if s.is_escaping else ""
-        lines.append(
-            f"  id:{s.unit_id} [{rank_name}] {s.name} — at {loc} | moves:{s.moves}"
-            f" | xp:{s.xp}{mission_tag} | ops: {ops}{escape_tag}"
-        )
-    if not any(s.unit_id is not None for s in spies):
-        return "\n".join(lines)
-    lines.append("")
-    lines.append("Actions:")
-    if any(s.is_escaping for s in spies):
-        lines.append("  Escape: spy_action(unit_id, action='escape:<listed district>', target_x=0, target_y=0) — choose one legal route; route selection does not confirm completed travel.")
-    lines.append(
-        "  Travel: spy_action(unit_id, action='travel', target_x, target_y)"
-        " — send spy to own city or city-state"
-    )
-    lines.append(
-        "  Mission: spy_action(unit_id, action=MISSION_TYPE, target_x, target_y)"
-        " — spy must already be in target city"
-    )
-    lines.append(
-        "  Mission types: COUNTERSPY, GAIN_SOURCES, SIPHON_FUNDS, STEAL_TECH_BOOST, DISRUPT_ROCKETRY,"
-        " SABOTAGE_PRODUCTION, GREAT_WORK_HEIST, RECRUIT_PARTISANS,"
-        " NEUTRALIZE_GOVERNOR, FABRICATE_SCANDAL"
-    )
-    return "\n".join(lines)
+
+    def actions():
+        if not any(spy.unit_id is not None for spy in spies):
+            return None
+        return [
+            "", "Actions:",
+            fragment(
+                "  Escape: spy_action(unit_id, action='escape:<listed district>', target_x=0, target_y=0) — choose one legal route; route selection does not confirm completed travel.",
+                any(spy.is_escaping for spy in spies),
+            ),
+            "  Travel: spy_action(unit_id, action='travel', target_x, target_y) — send spy to own city or city-state",
+            "  Mission: spy_action(unit_id, action=MISSION_TYPE, target_x, target_y) — spy must already be in target city",
+            "  Mission types: COUNTERSPY, GAIN_SOURCES, SIPHON_FUNDS, STEAL_TECH_BOOST, DISRUPT_ROCKETRY,"
+            " SABOTAGE_PRODUCTION, GREAT_WORK_HEIST, RECRUIT_PARTISANS,"
+            " NEUTRALIZE_GOVERNOR, FABRICATE_SCANDAL",
+        ]
+
+    return render_lines(f"Spies ({len(spies)}):", section(None, spies, spy_row), actions)
 
 
 def narrate_units(
@@ -200,142 +201,133 @@ def narrate_units(
 ) -> str:
     if not units:
         return "No units."
-    trader_routes: dict[int, lq.TraderInfo] = {}
-    if trade_status:
-        for t in trade_status.traders:
-            if t.on_route:
-                trader_routes[t.unit_id] = t
-    lines = [f"{len(units)} units:"]
-    if compact:
-        lines.append("JSON rows: [id,idx,name,type,[x,y],CS/RS,moves,ready,details]; HP omitted=full; upgrade=CAN UPGRADE.")
-    for u in units:
-        strength = ""
-        if u.combat_strength > 0:
-            strength = f" CS:{u.combat_strength}"
-            if u.ranged_strength > 0:
-                strength += f" RS:{u.ranged_strength}"
-        status = ""
-        if u.health < u.max_health:
-            status = f" [HP: {u.health}/{u.max_health}]"
-        if u.moves_remaining < 0.01:
-            status += " (no moves)"
-        readiness = "unknown" if u.ready_to_move is None else str(u.ready_to_move).lower()
-        if not compact:
-            status += f" [ready:{readiness}]"
-        route_flag = ""
-        if u.unit_id in trader_routes:
-            tr = trader_routes[u.unit_id]
-            route_type = "Domestic" if tr.is_domestic else "International"
-            route_flag = (
-                f" [ON ROUTE: {tr.route_origin} -> {tr.route_dest} ({route_type})]"
-            )
-        charges = f" charges:{u.build_charges}" if u.build_charges > 0 else ""
-        religion_flag = ""
-        if u.religion:
-            short = u.religion.replace("RELIGION_", "")
-            religion_flag = f" [{short}]"
-        promo_flag = " **NEEDS PROMOTION**" if u.needs_promotion else ""
-        upgrade_flag = ""
-        if u.can_upgrade:
-            upgrade_flag = (f" **CAN UPGRADE to {u.upgrade_target} ({u.upgrade_cost}g)**" if u.upgrade_target
-                            else f" **CAN UPGRADE (target unknown; {u.upgrade_cost}g)**")
-            if compact:
-                upgrade_flag = (f" upgrade:{u.upgrade_target} ({u.upgrade_cost}g)" if u.upgrade_target
-                                else f" upgrade:(target unknown; {u.upgrade_cost}g)")
-        moves_disp = (
-            f"{int(u.moves_remaining)}/{int(u.max_moves)}"
-            if u.moves_remaining == int(u.moves_remaining)
-            else f"{u.moves_remaining:.1f}/{int(u.max_moves)}"
+    trader_routes = {
+        trader.unit_id: trader for trader in (trade_status.traders if trade_status else []) if trader.on_route
+    }
+
+    def unit_row(unit):
+        strength = fields(
+            fragment(f" CS:{unit.combat_strength}", unit.combat_strength > 0),
+            fragment(f" RS:{unit.ranged_strength}", unit.combat_strength > 0 and unit.ranged_strength > 0),
         )
-        if compact:
-            lines.append(_compact_row(
-                u.unit_id, u.unit_index, u.name, u.unit_type, [u.x, u.y],
-                f"{u.combat_strength}/{u.ranged_strength}", moves_disp, readiness,
-                f"{charges}{religion_flag}{status}{route_flag}{promo_flag}{upgrade_flag}".strip(),
-            ))
-        else:
-            lines.append(
-                f"  {u.name} ({u.unit_type}) at ({u.x},{u.y}) —{strength} "
-                f"moves {moves_disp}{charges}{religion_flag}{status}{route_flag}{promo_flag}{upgrade_flag} "
-                f"[id:{u.unit_id}, idx:{u.unit_index}]"
-            )
-        if u.targets:
-            for t in u.targets:
-                lines.append(f"    >> CAN ATTACK: {t}")
-        if u.valid_improvements:
-            lines.append(f"    >> Can build: {', '.join(u.valid_improvements)}")
-    if threats:
-        lines.append("")
-        lines.append(f"Nearby threats ({len(threats)}):")
+        readiness = "unknown" if unit.ready_to_move is None else str(unit.ready_to_move).lower()
+        status = fields(
+            fragment(f" [HP: {unit.health}/{unit.max_health}]", unit.health < unit.max_health),
+            fragment(" (no moves)", unit.moves_remaining < 0.01),
+            fragment(f" [ready:{readiness}]", not compact),
+        )
+        route = None
+        if unit.unit_id in trader_routes:
+            trader = trader_routes[unit.unit_id]
+            route_type = "Domestic" if trader.is_domestic else "International"
+            route = f" [ON ROUTE: {trader.route_origin} -> {trader.route_dest} ({route_type})]"
+        charges = fragment(f" charges:{unit.build_charges}", unit.build_charges > 0)
+        religion = fragment(f" [{(unit.religion or '').replace('RELIGION_', '')}]", bool(unit.religion))
+        promotion = fragment(" **NEEDS PROMOTION**", unit.needs_promotion)
+        upgrade = None
+        if unit.can_upgrade:
+            if compact:
+                upgrade = f" upgrade:{unit.upgrade_target} ({unit.upgrade_cost}g)" if unit.upgrade_target else f" upgrade:(target unknown; {unit.upgrade_cost}g)"
+            else:
+                upgrade = f" **CAN UPGRADE to {unit.upgrade_target} ({unit.upgrade_cost}g)**" if unit.upgrade_target else f" **CAN UPGRADE (target unknown; {unit.upgrade_cost}g)**"
+        moves = (
+            f"{int(unit.moves_remaining)}/{int(unit.max_moves)}"
+            if unit.moves_remaining == int(unit.moves_remaining)
+            else f"{unit.moves_remaining:.1f}/{int(unit.max_moves)}"
+        )
+        details = fields(charges, religion, status, route, promotion, upgrade)
+        row = _compact_row(
+            unit.unit_id, unit.unit_index, unit.name, unit.unit_type, [unit.x, unit.y],
+            f"{unit.combat_strength}/{unit.ranged_strength}", moves, readiness, details.strip(),
+        ) if compact else fields(
+            f"  {unit.name} ({unit.unit_type}) at ({unit.x},{unit.y}) —{strength} moves {moves}",
+            details, f" [id:{unit.unit_id}, idx:{unit.unit_index}]",
+        )
+        return [
+            row,
+            section(None, unit.targets or [], lambda target: f"    >> CAN ATTACK: {target}"),
+            fragment(f"    >> Can build: {', '.join(unit.valid_improvements or [])}", bool(unit.valid_improvements)),
+        ]
+
+    def threat_row(threat):
+        ranged = fragment(f" RS:{threat.ranged_strength}", threat.ranged_strength > 0)
+        return f"    {threat.unit_type} at ({threat.x},{threat.y}) — CS:{threat.combat_strength}{ranged or ''} HP:{threat.hp}/{threat.max_hp} ({threat.distance} tiles away)"
+
+    def threat_blocks():
+        if not threats:
+            return None
         from collections import defaultdict
 
-        by_owner: dict[int, list[lq.ThreatInfo]] = defaultdict(list)
-        for t in threats:
-            by_owner[t.owner_id].append(t)
-        for owner_id in sorted(
-            by_owner.keys(),
-            key=lambda oid: (0 if oid == 63 else 1, -len(by_owner[oid])),
-        ):
+        by_owner = defaultdict(list)
+        for threat in threats:
+            by_owner[threat.owner_id].append(threat)
+
+        def owner_block(owner_id):
             owner_threats = by_owner[owner_id]
-            owner_name = owner_threats[0].owner_name
+            suffix = "" if len(owner_threats) == 1 else "s"
             if owner_id == 63:
-                label = f"Barbarian ({len(owner_threats)} unit{'s' if len(owner_threats) != 1 else ''}):"
+                label = f"Barbarian ({len(owner_threats)} unit{suffix}):"
             else:
-                cs_tag = " (city-state)" if owner_threats[0].is_city_state else ""
-                label = f"{owner_name}{cs_tag} ({len(owner_threats)} unit{'s' if len(owner_threats) != 1 else ''}):"
-            lines.append(f"  {label}")
-            for t in sorted(owner_threats, key=lambda t: t.distance):
-                rs_str = f" RS:{t.ranged_strength}" if t.ranged_strength > 0 else ""
-                lines.append(
-                    f"    {t.unit_type} at ({t.x},{t.y}) — CS:{t.combat_strength}{rs_str} "
-                    f"HP:{t.hp}/{t.max_hp} ({t.distance} tiles away)"
-                )
-    return "\n".join(lines)
+                city_state = " (city-state)" if owner_threats[0].is_city_state else ""
+                label = f"{owner_threats[0].owner_name}{city_state} ({len(owner_threats)} unit{suffix}):"
+            return [f"  {label}", section(None, sorted(owner_threats, key=lambda threat: threat.distance), threat_row)]
+
+        owners = sorted(by_owner, key=lambda owner_id: (0 if owner_id == 63 else 1, -len(by_owner[owner_id])))
+        return ["", f"Nearby threats ({len(threats)}):", section(None, owners, owner_block)]
+
+    return render_lines(
+        f"{len(units)} units:",
+        fragment("JSON rows: [id,idx,name,type,[x,y],CS/RS,moves,ready,details]; HP omitted=full; upgrade=CAN UPGRADE.", compact),
+        section(None, units, unit_row), threat_blocks,
+    )
 
 
 def narrate_builder_tasks(report: lq.BuilderTaskReport) -> str:
     tasks, builders = report.tasks, report.builders
     ready = [b for b in builders if b.ready is True]
-    lines = [f"=== BUILDER TASKS ({len(tasks)} tasks, {len(ready)} native-ready builders) ==="]
-    if report.resource_visibility_known is not True:
-        lines.append(
-            "Resource advice incomplete: native resource visibility unknown; "
-            "safe terrain and repair candidates retained."
+    def builders_section(when=True):
+        return section(
+            f'BUILDERS ({len(builders)}):', builders,
+            lambda b: f'  id:{b.unit_id} at ({b.x},{b.y}) — {b.charges} charges, {b.moves:g} moves; native ready {yes_no_unknown(b.ready)}',
+            when=when,
         )
-    lines.append("Advisory candidates; confirm current native eligibility before acting.")
-    if not builders:
-        lines.append("No builders with charges available.")
+    header = [
+        f"=== BUILDER TASKS ({len(tasks)} tasks, {len(ready)} native-ready builders) ===",
+        fragment(
+            "Resource advice incomplete: native resource visibility unknown; safe terrain and repair candidates retained.",
+            report.resource_visibility_known is not True,
+        ),
+        "Advisory candidates; confirm current native eligibility before acting.",
+        fragment("No builders with charges available.", not builders),
+    ]
     if not tasks:
-        if report.resource_visibility_known is True:
-            lines.append("No improvement candidates identified in your territory.")
+        empty_message = (
+            "No improvement candidates identified in your territory."
+            if report.resource_visibility_known is True
+            else "No confirmed improvement candidates identified; resource advice is incomplete."
+        )
+        return render_lines(
+            header, empty_message, fragment("", bool(builders)), builders_section(bool(builders)),
+
+        )
+
+    def task_row(task):
+        if task.resource_class == 'pillaged':
+            action = f'repair {task.resource}'
         else:
-            lines.append("No confirmed improvement candidates identified; resource advice is incomplete.")
-        if builders:
-            lines.append("")
-            _append_builder_list(lines, builders)
-        return "\n".join(lines)
+            improvement = task.improvement.removeprefix('IMPROVEMENT_')
+            action = fields(fragment(f'{task.resource} — ', bool(task.resource)), f'build {improvement}')
+        nearest = fragment(
+            f' — nearest builder id:{task.nearest_builder_id}, hex distance {task.distance} (reachability unknown)',
+            task.nearest_builder_id >= 0,
+        )
+        return f'  ({task.x},{task.y}): {action} [city: {task.city_name}]{nearest or ""}; {task.eligibility_note}'
 
-    lines.append('Terrain/resource mapping is advisory; no remote operation checks. Distances are geometric, not path or reachability.')
-    for t in tasks:
-        if t.resource_class == 'pillaged':
-            action = f'repair {t.resource}'
-        else:
-            imp = t.improvement.removeprefix('IMPROVEMENT_')
-            action = (f'{t.resource} — ' if t.resource else '') + f'build {imp}'
-        builder = ''
-        if t.nearest_builder_id >= 0:
-            builder = f' — nearest builder id:{t.nearest_builder_id}, hex distance {t.distance} (reachability unknown)'
-        lines.append(f'  ({t.x},{t.y}): {action} [city: {t.city_name}]{builder}; {t.eligibility_note}')
-    lines.append("")
-    _append_builder_list(lines, builders)
-    return "\n".join(lines)
-
-
-def _append_builder_list(lines: list[str], builders: list[lq.BuilderInfo]) -> None:
-    lines.append(f'BUILDERS ({len(builders)}):')
-    for b in builders:
-        ready = {True:'yes',False:'no',None:'unknown'}[b.ready]
-        lines.append(f'  id:{b.unit_id} at ({b.x},{b.y}) — {b.charges} charges, {b.moves:g} moves; native ready {ready}')
+    return render_lines(
+        header,
+        'Terrain/resource mapping is advisory; no remote operation checks. Distances are geometric, not path or reachability.',
+        section(None, tasks, task_row), "", builders_section,
+    )
 
 
 def narrate_cities(
@@ -343,202 +335,169 @@ def narrate_cities(
 ) -> str:
     if not cities:
         return "No cities."
-    lines = [f"{len(cities)} cities:"]
-    if any(c.religion_majority_source == "InGame" for c in cities):
-        lines.append("Religion majority: InGame native getter; GameCore freshness unverified.")
-    if compact:
-        lines.append("JSON rows: [id,name,pop,[x,y],[Food,Prod,Gold,Sci,Cul],Housing,Amenities,Growth,Building,Defense/Loyalty,Religion].")
-    for c in cities:
-        building = (
-            c.currently_building
-            if c.currently_building not in ("NONE", "nothing")
-            else "nothing"
+
+    def city_row(city):
+        building = city.currently_building if city.currently_building not in ("NONE", "nothing") else "nothing"
+        production = fields(
+            f"Building: {building}",
+            fragment(f" ({city.production_turns_left} turns)", building != "nothing" and city.production_turns_left > 0),
         )
-        prod_str = f"Building: {building}"
-        if building != "nothing" and c.production_turns_left > 0:
-            prod_str += f" ({c.production_turns_left} turns)"
-        defense = ""
-        if c.wall_max_hp > 0:
-            defense = (
-                f" | Walls {c.wall_hp}/{c.wall_max_hp}"
-                f" Garrison {c.garrison_hp}/{c.garrison_max_hp}"
-                f" Def:{c.defense_strength}"
-            )
-        elif c.garrison_max_hp > 0:
-            defense = (
-                f" | HP:{c.garrison_hp}/{c.garrison_max_hp} Def:{c.defense_strength}"
-            )
-        elif c.defense_strength > 0:
-            defense = f" | Def:{c.defense_strength}"
-        garrison_str = (
-            c.garrison_unit.replace("UNIT_", "") if c.garrison_unit else "none"
+        if city.wall_max_hp > 0:
+            defense = f" | Walls {city.wall_hp}/{city.wall_max_hp} Garrison {city.garrison_hp}/{city.garrison_max_hp} Def:{city.defense_strength}"
+        elif city.garrison_max_hp > 0:
+            defense = f" | HP:{city.garrison_hp}/{city.garrison_max_hp} Def:{city.defense_strength}"
+        elif city.defense_strength > 0:
+            defense = f" | Def:{city.defense_strength}"
+        else:
+            defense = ""
+        garrison = city.garrison_unit.replace("UNIT_", "") if city.garrison_unit else "none"
+        defense += f" Gar:{garrison}" if defense else f" | Gar:{garrison}"
+        loyalty = None
+        if city.loyalty_per_turn < 0 or city.loyalty < 75:
+            flip = fragment(f", flips in {city.turns_to_loyalty_flip} turns", city.turns_to_loyalty_flip > 0)
+            loyalty = f" | !! Loyalty: {city.loyalty:.0f}/{city.loyalty_max:.0f} ({city.loyalty_per_turn:+.1f}/turn{flip or ''})"
+        growth = (
+            f"STAGNANT ({city.food_surplus:+.1f} food/t)"
+            if city.turns_to_grow <= 0 or city.food_surplus <= 0
+            else f"{city.food_stored:.0f}/{city.growth_threshold} food ({city.turns_to_grow}t, {city.food_surplus:+.1f}/t)"
         )
-        if defense:
-            defense += f" Gar:{garrison_str}"
-        else:
-            defense = f" | Gar:{garrison_str}"
-        loyalty_str = ""
-        if c.loyalty_per_turn < 0 or c.loyalty < 75:
-            flip_info = (
-                f", flips in {c.turns_to_loyalty_flip} turns"
-                if c.turns_to_loyalty_flip > 0
-                else ""
-            )
-            loyalty_str = f" | !! Loyalty: {c.loyalty:.0f}/{c.loyalty_max:.0f} ({c.loyalty_per_turn:+.1f}/turn{flip_info})"
-        if c.turns_to_grow <= 0 or c.food_surplus <= 0:
-            growth_str = f"STAGNANT ({c.food_surplus:+.1f} food/t)"
-        elif c.turns_to_grow <= 5:
-            growth_str = f"{c.food_stored:.0f}/{c.growth_threshold} food ({c.turns_to_grow}t, {c.food_surplus:+.1f}/t)"
-        else:
-            growth_str = f"{c.food_stored:.0f}/{c.growth_threshold} food ({c.turns_to_grow}t, {c.food_surplus:+.1f}/t)"
         religion = "unknown"
-        if c.religion_majority_id == -1:
+        if city.religion_majority_id == -1:
             religion = "none (id:-1)"
-        elif c.religion_majority_id is not None:
-            religion = f"{c.religion_majority_name or 'name unknown'} (id:{c.religion_majority_id})"
-        if compact:
-            lines.append(_compact_row(
-                c.city_id, c.name, c.population, [c.x, c.y],
-                [_compact_rounded(v) for v in (c.food, c.production, c.gold, c.science, c.culture)],
-                _compact_rounded(c.housing), c.amenities, growth_str,
-                prod_str.removeprefix("Building: "), (defense + loyalty_str).removeprefix(" | "), religion,
-            ))
-        else:
-            lines.append(
-                f"  {c.name} (pop {c.population}) at ({c.x},{c.y}) — "
-                f"Food {c.food:.0f} Prod {c.production:.0f} Gold {c.gold:.0f} "
-                f"Sci {c.science:.0f} Cul {c.culture:.0f} | "
-                f"Housing {c.housing:.0f} Amenities {c.amenities} | "
-                f"Growth: {growth_str} | {prod_str}{defense}{loyalty_str} | Religion:{religion} "
-                f"[id:{c.city_id}]"
+        elif city.religion_majority_id is not None:
+            religion = f"{city.religion_majority_name or 'name unknown'} (id:{city.religion_majority_id})"
+        row = _compact_row(
+            city.city_id, city.name, city.population, [city.x, city.y],
+            [_compact_rounded(v) for v in (city.food, city.production, city.gold, city.science, city.culture)],
+            _compact_rounded(city.housing), city.amenities, growth,
+            production.removeprefix("Building: "), (defense + (loyalty or "")).removeprefix(" | "), religion,
+        ) if compact else (
+            f"  {city.name} (pop {city.population}) at ({city.x},{city.y}) — "
+            f"Food {city.food:.0f} Prod {city.production:.0f} Gold {city.gold:.0f} "
+            f"Sci {city.science:.0f} Cul {city.culture:.0f} | Housing {city.housing:.0f} Amenities {city.amenities} | "
+            f"Growth: {growth} | {production}{defense}{loyalty or ''} | Religion:{religion} [id:{city.city_id}]"
+        )
+
+        def growth_warning():
+            if city.food_surplus < 0:
+                return f"    !! STARVING: {city.food_surplus:+.1f} food/t — city will lose population!"
+            if city.food_surplus == 0 and city.turns_to_grow <= 0:
+                return "    !! STAGNANT: 0 food surplus; cause not established by this query"
+            if city.turns_to_grow > 15:
+                return f"    !! SLOW GROWTH: {city.turns_to_grow} turns to next pop; inspect food, housing and native growth modifiers"
+            return None
+
+        def district_line():
+            if not city.districts:
+                return None
+            values = " ".join(
+                f"{kind.replace('DISTRICT_', '')}({coords})"
+                for value in city.districts for kind, coords in [value.split("@")]
             )
-        if c.food_surplus < 0:
-            lines.append(
-                f"    !! STARVING: {c.food_surplus:+.1f} food/t — city will lose population!"
-            )
-        elif c.food_surplus == 0 and c.turns_to_grow <= 0:
-            lines.append(
-                "    !! STAGNANT: 0 food surplus; cause not established by this query"
-            )
-        elif c.turns_to_grow > 15:
-            lines.append(
-                f"    !! SLOW GROWTH: {c.turns_to_grow} turns to next pop; inspect food, housing and native growth modifiers"
-            )
-        if c.currently_building == "CORRUPTED_QUEUE":
-            lines.append(
-                "    !! INVALID QUEUE (nonempty, zero item hash; unchanged) — inspect production before choosing a new item"
-            )
-        if c.attack_targets_known is False:
-            lines.append("    City ranged targets: unknown (native observation unavailable)")
-        for t in c.attack_targets:
-            label = "NATIVE RANGED TARGET" if c.attack_targets_known is True else "UNVERIFIED TARGET"
-            lines.append(f"    >> {label}: {t}")
-        if c.districts:
-            dist_strs = []
-            for d in c.districts:
-                dtype, coords = d.split("@")
-                short = dtype.replace("DISTRICT_", "")
-                dist_strs.append(f"{short}({coords})")
-            lines.append(f"    Districts: {' '.join(dist_strs)}")
-        if c.buildings:
-            lines.append(f"    Buildings: {', '.join(c.buildings)}")
-        if c.pillaged_districts or c.pillaged_buildings:
-            pill_names = [d.replace("DISTRICT_", "") for d in c.pillaged_districts]
-            pill_bldgs = [b.replace("BUILDING_", "") for b in c.pillaged_buildings]
-            all_pillaged = pill_names + pill_bldgs
-            lines.append(
-                f"    !! PILLAGED: {', '.join(all_pillaged)}"
-                " (repair via set_city_production)"
-            )
-        if c.pillaged_improvements:
-            pill_imps = [p.replace("@", " (") + ")" for p in c.pillaged_improvements]
-            lines.append(
-                f"    !! PILLAGED TILES: {', '.join(pill_imps)} (send builder to repair)"
-            )
-        if c.resource_visibility_known is False:
-            lines.append("    Resource advice incomplete: native resource visibility unknown.")
-        if c.unimproved_resources:
-            res_names = [r.replace("@", " (") + ")" for r in c.unimproved_resources]
-            lines.append(f"    Unimproved owned resources (eligibility unchecked): {', '.join(res_names)}")
-        if c.archaeology_sites:
-            lines.append(f"    Archaeology sites (not builder tasks): {', '.join(c.archaeology_sites)}")
-    if distances:
-        lines.append("")
-        lines.append("City Distances:")
-        for d in distances:
-            lines.append(f"  {d}")
-    return "\n".join(lines)
+            return f"    Districts: {values}"
+
+        def pillaged_line():
+            if not (city.pillaged_districts or city.pillaged_buildings):
+                return None
+            names = [value.replace("DISTRICT_", "") for value in city.pillaged_districts]
+            names += [value.replace("BUILDING_", "") for value in city.pillaged_buildings]
+            return f"    !! PILLAGED: {', '.join(names)} (repair via set_city_production)"
+
+        target_label = "NATIVE RANGED TARGET" if city.attack_targets_known is True else "UNVERIFIED TARGET"
+        pillaged_tiles = [value.replace("@", " (") + ")" for value in (city.pillaged_improvements or [])]
+        resources = [value.replace("@", " (") + ")" for value in (city.unimproved_resources or [])]
+        return [
+            row, growth_warning,
+            fragment("    !! INVALID QUEUE (nonempty, zero item hash; unchanged) — inspect production before choosing a new item", city.currently_building == "CORRUPTED_QUEUE"),
+            fragment("    City ranged targets: unknown (native observation unavailable)", city.attack_targets_known is False),
+            section(None, city.attack_targets or [], lambda target: f"    >> {target_label}: {target}"),
+            district_line,
+            fragment(f"    Buildings: {', '.join(city.buildings or [])}", bool(city.buildings)),
+            pillaged_line,
+            fragment(f"    !! PILLAGED TILES: {', '.join(pillaged_tiles)} (send builder to repair)", bool(city.pillaged_improvements)),
+            fragment("    Resource advice incomplete: native resource visibility unknown.", city.resource_visibility_known is False),
+            fragment(f"    Unimproved owned resources (eligibility unchecked): {', '.join(resources)}", bool(city.unimproved_resources)),
+            fragment(f"    Archaeology sites (not builder tasks): {', '.join(city.archaeology_sites or [])}", bool(city.archaeology_sites)),
+        ]
+
+    return render_lines(
+        f"{len(cities)} cities:",
+        fragment(
+            "Religion majority: InGame native getter; GameCore freshness unverified.",
+            any(city.religion_majority_source == "InGame" for city in cities),
+        ),
+        fragment("JSON rows: [id,name,pop,[x,y],[Food,Prod,Gold,Sci,Cul],Housing,Amenities,Growth,Building,Defense/Loyalty,Religion].", compact),
+        section(None, cities, city_row),
+        fragment("", bool(distances)),
+        section("City Distances:", distances or [], lambda distance: f"  {distance}", when=bool(distances)),
+    )
 
 
 def narrate_pathing_estimate(est: lq.PathingEstimate) -> str:
-    if est.turns is None:
-        summary = "Path/reachability unknown: native observation missing or inconsistent."
-    elif est.turns == -2:
-        summary = "Unit has no moves remaining this turn."
-    elif est.turns == -1 and est.source == "native":
-        summary = "No native path returned for the currently visible destination."
-    elif est.turns < 0:
-        summary = (
-            "No native path to the destination returned. It may be in fog, "
-            "behind foreign borders, or blocked by impassable terrain."
-        )
-    elif est.source == "native":
+    def native_summary():
         timing = "current turn" if est.turns == 0 else f"{est.turns} future turn(s)"
-        summary = (
+        return (
             f"Native path preview: destination labeled {timing}; "
             f"{est.reachable_this_turn}/{est.total_tiles} path tiles labeled current turn (includes origin)."
         )
-    else:
-        summary = (
+
+    summary = match(
+        (est.turns is None, "Path/reachability unknown: native observation missing or inconsistent."),
+        (est.turns == -2, "Unit has no moves remaining this turn."),
+        (est.turns == -1 and est.source == "native", "No native path returned for the currently visible destination."),
+        (est.turns is not None and est.turns < 0, "No native path to the destination returned. It may be in fog, behind foreign borders, or blocked by impassable terrain."),
+        (est.source == "native", native_summary),
+        default=lambda: (
             f"Legacy heuristic preview: ~{est.turns} turns; {est.total_tiles} path tiles, "
             f"{est.reachable_this_turn} in the geometric/reachable set. Actual movement eligibility unknown."
-        )
-    if est.turns is not None and est.turns >= 0 and any(est.waypoints):
-        summary += "\n  Path preview: " + " -> ".join(est.waypoints)
-        if est.path_turns:
-            summary += "\n  Native turn labels (1=current): " + " -> ".join(map(str, est.path_turns))
-    if est.source == "native":
-        def fact(value: object) -> str:
-            if value is None:
-                return "unknown"
-            if isinstance(value, bool):
-                return str(value).lower()
-            return f"{value:g}" if isinstance(value, (int, float)) else str(value)
+        ),
+    )
 
-        summary += (
-            f"\n  Movement facts: moves={fact(est.moves_remaining)}, "
+    def fact(value):
+        if value is None:
+            return "unknown"
+        if isinstance(value, bool):
+            return str(value).lower()
+        return f"{value:g}" if isinstance(value, (int, float)) else str(value)
+
+    has_path = est.turns is not None and est.turns >= 0 and any(est.waypoints)
+    return render_lines(
+        summary,
+        fragment("  Path preview: " + " -> ".join(est.waypoints), has_path),
+        fragment("  Native turn labels (1=current): " + " -> ".join(map(str, est.path_turns or [])), has_path and bool(est.path_turns)),
+        fragment(
+            f"  Movement facts: moves={fact(est.moves_remaining)}, "
             f"effective_moves={fact(est.movement_moves_remaining)}, ZOC={fact(est.moved_into_zoc)}, "
             f"busy={fact(est.game_core_busy)}, target_can_start={fact(est.can_start_target)}, "
-            f"flags={fact(est.move_flags)}."
-        )
-        if est.observation_reason:
-            summary += f"\n  Observation: {est.observation_reason}."
-        summary += "\n  ZOC records entry this turn; it alone does not establish whether this move can execute."
-    if est.source == "native" or (est.turns is not None and est.turns >= 0):
-        summary += (
-            "\n  Preview does not guarantee displacement or route: move submits the destination and flags; "
-            "the engine chooses the executed route. Read back the result."
-        )
-    return summary
+            f"flags={fact(est.move_flags)}.", est.source == "native",
+        ),
+        fragment(f"  Observation: {est.observation_reason}.", est.source == "native" and bool(est.observation_reason)),
+        fragment("  ZOC records entry this turn; it alone does not establish whether this move can execute.", est.source == "native"),
+        fragment(
+            "  Preview does not guarantee displacement or route: move submits the destination and flags; "
+            "the engine chooses the executed route. Read back the result.",
+            est.source == "native" or (est.turns is not None and est.turns >= 0),
+        ),
+    )
 
 
 def narrate_combat_estimate(est: lq.CombatEstimate) -> str:
-    atk_type = "Ranged" if est.is_ranged else "Melee"
-    mods_str = ", ".join(est.modifiers) if est.modifiers else "none"
-    lines = [
-        f"Native combat preview ({atk_type}):",
+    attack_type = "Ranged" if est.is_ranged else "Melee"
+    modifiers = ", ".join(est.modifiers) if est.modifiers else "none"
+    return render_lines(
+        f"Native combat preview ({attack_type}):",
         f"  {est.attacker_type} (CS:{est.attacker_cs}, HP:{est.attacker_hp}) vs "
         f"{est.defender_type} (CS:{est.defender_cs}, HP:{est.defender_hp})",
-        f"  Modifiers: {mods_str}",
+        f"  Modifiers: {modifiers}",
         f"  Est damage to defender: ~{est.est_damage_to_defender}",
-    ]
-    if not est.is_ranged:
-        lines.append(f"  Est damage to attacker: ~{est.est_damage_to_attacker}")
-    if est.est_damage_to_defender >= est.defender_hp:
-        lines.append("  -> LIKELY KILL")
-    elif not est.is_ranged and est.est_damage_to_attacker >= est.attacker_hp:
-        lines.append("  -> WARNING: attacker likely dies!")
-    return "\n".join(lines)
+        fragment(f"  Est damage to attacker: ~{est.est_damage_to_attacker}", not est.is_ranged),
+        fragment("  -> LIKELY KILL", est.est_damage_to_defender >= est.defender_hp),
+        fragment(
+            "  -> WARNING: attacker likely dies!",
+            est.est_damage_to_defender < est.defender_hp
+            and not est.is_ranged and est.est_damage_to_attacker >= est.attacker_hp,
+        ),
+    )
 
 
 def narrate_city_production(options: list[lq.ProductionOption]) -> str:
@@ -549,8 +508,6 @@ def narrate_city_production(options: list[lq.ProductionOption]) -> str:
     districts = [o for o in options if o.category == "DISTRICT" and not o.is_repair]
     projects = [o for o in options if o.category == "PROJECT"]
     repairs = [o for o in options if o.is_repair]
-    def number(value):
-        return 'unknown' if value is None else str(value).removesuffix('.0')
 
     def _fmt(o: lq.ProductionOption) -> str:
         t = f", {o.turns} turns" if o.turns is not None else ", turns unknown"
@@ -580,105 +537,75 @@ def narrate_city_production(options: list[lq.ProductionOption]) -> str:
         return f"  {o.item_name}{tag}{coords} ({production}{buy})"
 
     lines = []
-    if units:
-        lines.append("Units:")
-        for o in units:
-            lines.append(_fmt(o))
-    if buildings:
-        lines.append("Buildings:")
-        for o in buildings:
-            lines.append(_fmt(o))
-    if districts:
-        lines.append("Districts:")
-        for o in districts:
-            lines.append(_fmt(o))
-    if projects:
-        lines.append("Projects:")
-        for o in projects:
-            lines.append(_fmt(o))
-    if repairs:
-        lines.append("Repairs (pillaged — queue to fix):")
-        for o in repairs:
-            lines.append(_fmt(o))
+    for heading, rows in (
+        ("Units:", units),
+        ("Buildings:", buildings),
+        ("Districts:", districts),
+        ("Projects:", projects),
+        ("Repairs (pillaged — queue to fix):", repairs),
+    ):
+        if rows:
+            append_section(lines, heading, rows, _fmt)
     return "\n".join(lines)
 
 
 def narrate_map(tiles: list[lq.TileInfo]) -> str:
-    if not tiles:
-        return "No tiles."
-    lines = [f"{len(tiles)} tiles:",
-             "Yield source: GameCore_Tuner Plot:GetYield; modifier completeness/native age unverified; "
-             "not interchangeable with InGame city-worked yields. "
-             "Within yield blocks, unlisted G/S/C/Fa=0; no yield block=unknown."]
-
-    def number(value):
+    def yield_number(value):
         return str(int(value)) if value == int(value) else str(value)
 
-    for t in tiles:
-        parts = [t.terrain.replace("TERRAIN_", "")]
-        if t.is_hills:
-            parts.append("Hills")
-        if t.feature:
-            parts.append(t.feature.replace("FEATURE_", ""))
-        if t.resource:
-            res_label = t.resource.replace("RESOURCE_", "")
-            if t.resource_class == "strategic":
-                res_label += "*"
-            elif t.resource_class == "luxury":
-                res_label += "+"
-            parts.append(f"[{res_label}]")
-        if t.is_river:
-            parts.append("River")
-        if t.is_coastal:
-            parts.append("Coast")
-        if t.is_fresh_water and not t.is_river:
-            parts.append("FreshWater")
-        if t.improvement:
-            imp_label = t.improvement.replace("IMPROVEMENT_", "")
-            if t.is_pillaged:
-                imp_label += " PILLAGED"
-            parts.append(f"({imp_label})")
-        if t.route_type >= 0:
-            route_name = "Railroad" if t.route_type == 4 else "Road"
-            parts.append(f"({route_name})")
-        if t.district:
-            parts.append(f"[{t.district.replace('DISTRICT_', '')}]")
-        if t.yields:
-            f, p, g = t.yields[0], t.yields[1], t.yields[2]
-            yield_str = f"F:{number(f)} P:{number(p)}"
-            if g != 0:
-                yield_str += f" G:{number(g)}"
-            for label, val in [
-                ("S", t.yields[3]),
-                ("C", t.yields[4]),
-                ("Fa", t.yields[5]),
-            ]:
-                if val != 0:
-                    yield_str += f" {label}:{number(val)}"
-            parts.append(f"{{{yield_str}}}")
-        if t.owner_id < 0:
-            owner = ""
-        elif t.owner_name:
-            label = t.owner_name.replace(":CS", " [City-State]")
-            owner = f" (owned by {label})"
+    def tile_row(tile):
+        resource = None
+        if tile.resource:
+            marker = {"strategic": "*", "luxury": "+"}.get(tile.resource_class, "")
+            resource = f"[{tile.resource.replace('RESOURCE_', '')}{marker}]"
+        improvement = None
+        if tile.improvement:
+            pillaged = " PILLAGED" if tile.is_pillaged else ""
+            improvement = f"({tile.improvement.replace('IMPROVEMENT_', '')}{pillaged})"
+        route = "Railroad" if tile.route_type == 4 else "Road"
+
+        def yield_block():
+            if not tile.yields:
+                return None
+            food, production, gold = tile.yields[:3]
+            values = fields(
+                f"F:{yield_number(food)} P:{yield_number(production)}",
+                fragment(f" G:{yield_number(gold)}", gold != 0),
+                *(
+                    fragment(f" {label}:{yield_number(value)}", value != 0)
+                    for label, value in zip(("S", "C", "Fa"), tile.yields[3:])
+                ),
+            )
+            return "{" + values + "}"
+
+        if tile.owner_id < 0:
+            owner = None
+        elif tile.owner_name:
+            owner = f" (owned by {tile.owner_name.replace(':CS', ' [City-State]')})"
         else:
-            owner = f" (owned by player {t.owner_id})"
-        vis_tag = ""
-        if t.visibility == "revealed":
-            vis_tag = " [fog]"
-        unit_str = ""
-        if t.units:
-            unit_str = f" **[{', '.join(t.units)}]**"
-        own_str = ""
-        if t.own_units:
-            own_str = f" [my: {', '.join(t.own_units)}]"
-        mv_str = ""
-        if t.movement_cost > 1:
-            mv_str = f" [mv:{t.movement_cost}]"
-        lines.append(
-            f"  ({t.x},{t.y}): {' '.join(parts)}{owner}{vis_tag}{mv_str}{own_str}{unit_str}"
+            owner = f" (owned by player {tile.owner_id})"
+        terrain = fields(
+            tile.terrain.replace("TERRAIN_", ""), fragment("Hills", tile.is_hills),
+            fragment((tile.feature or "").replace("FEATURE_", ""), bool(tile.feature)),
+            resource, fragment("River", tile.is_river), fragment("Coast", tile.is_coastal),
+            fragment("FreshWater", tile.is_fresh_water and not tile.is_river), improvement,
+            fragment(f"({route})", tile.route_type >= 0),
+            fragment(f"[{(tile.district or '').replace('DISTRICT_', '')}]", bool(tile.district)),
+            yield_block, sep=" ",
         )
-    return "\n".join(lines)
+        return fields(
+            f"  ({tile.x},{tile.y}): {terrain}", owner,
+            fragment(" [fog]", tile.visibility == "revealed"),
+            fragment(f" [mv:{tile.movement_cost}]", tile.movement_cost > 1),
+            fragment(f" [my: {', '.join(tile.own_units or [])}]", bool(tile.own_units)),
+            fragment(f" **[{', '.join(tile.units or [])}]**", bool(tile.units)),
+        )
+
+    return list_report(
+        tiles, "No tiles.", f"{len(tiles)} tiles:", tile_row,
+        before="Yield source: GameCore_Tuner Plot:GetYield; modifier completeness/native age unverified; "
+        "not interchangeable with InGame city-worked yields. Within yield blocks, unlisted G/S/C/Fa=0; no yield block=unknown.",
+    )
 
 
 def narrate_strategic_map(data: lq.StrategicMapData) -> str:
@@ -709,14 +636,9 @@ def narrate_strategic_map(data: lq.StrategicMapData) -> str:
         r for r in data.unclaimed_resources if "STRATEGIC" in r.resource_class
     ]
     if luxuries or strategics:
-        lines.append("")
-        lines.append("UNCLAIMED RESOURCES (revealed, unowned):")
-        for r in luxuries:
-            name = r.resource_type.replace("RESOURCE_", "")
-            lines.append(f"  {name}+ at ({r.x},{r.y}) — luxury")
-        for r in strategics:
-            name = r.resource_type.replace("RESOURCE_", "")
-            lines.append(f"  {name}* at ({r.x},{r.y}) — strategic")
+        lines.extend(["", "UNCLAIMED RESOURCES (revealed, unowned):"])
+        append_rows(lines, luxuries, lambda r: f"  {r.resource_type.replace('RESOURCE_', '')}+ at ({r.x},{r.y}) — luxury")
+        append_rows(lines, strategics, lambda r: f"  {r.resource_type.replace('RESOURCE_', '')}* at ({r.x},{r.y}) — strategic")
     elif not data.fog_boundaries:
         lines.append("\nNo data available.")
 
@@ -724,39 +646,40 @@ def narrate_strategic_map(data: lq.StrategicMapData) -> str:
 
 
 def narrate_settle_candidates(candidates: list[lq.SettleCandidate]) -> str:
-    if not candidates:
-        return "No settlement terrain candidates confirmed in the requested scope."
-    lines = [f"{len(candidates)} settlement terrain possibilities (unranked; native founding eligibility unverified):",
-             "Current F/P totals cover the revealed radius-3 footprint only when every tile is observed. Fogged dynamic yields/resources stay unknown; subtotals are current observations, not worked-city or net yields. Center ownership may be unknown; loyalty is the native settler warning, not a full forecast."]
-    _WATER = {"fresh": "fresh water", "coast": "coast", "none": "no water"}
-    for i, c in enumerate(candidates, 1):
-        water = _WATER.get(c.water_type, c.water_type)
-        loyalty = 'unknown' if c.loyalty_pressure is None else f'{c.loyalty_pressure:g}'
-        number=lambda value:'unknown' if value is None else str(value)
-        owner='unknown' if c.owner_id is None else ('unclaimed' if c.owner_id==-1 else str(c.owner_id))
-        visible='unknown' if c.visible_now is None else ('yes' if c.visible_now else 'no')
-        resource_status = '' if c.resource_visibility_known is True else '; resource observations incomplete'
-        header = f"  #{i} ({c.x},{c.y}): F:{number(c.total_food)} P:{number(c.total_prod)} — {water}, revealed defense terrain:{c.defense_score}; owner {owner}, visible now {visible}; native loyalty warning {loyalty}{resource_status}"
-        lines.append(header)
-        if c.dynamic_tiles_total is not None:
-            lines.append(f"     Current observed subtotal F:{number(c.observed_food_subtotal)} ({c.food_observed_tiles}/{c.dynamic_tiles_total} tiles), P:{number(c.observed_prod_subtotal)} ({c.production_observed_tiles}/{c.dynamic_tiles_total}); resource observations {c.resource_observed_tiles}/{c.dynamic_tiles_total}; visible tiles {c.current_visible_tiles}/{c.dynamic_tiles_total}.")
-        if c.resources:
-            res_parts = []
-            for r in c.resources:
-                if ":" in r:
-                    prefix, name = r.split(":", 1)
-                    res_parts.append(f"[{prefix}] {name}")
-                else:
-                    res_parts.append(r)
-            lines.append(f"     {', '.join(res_parts)}")
-    return "\n".join(lines)
+    water_names = {"fresh": "fresh water", "coast": "coast", "none": "no water"}
+    text = lambda value: 'unknown' if value is None else str(value)
+
+    def candidate_row(indexed):
+        index, candidate = indexed
+        water = water_names.get(candidate.water_type, candidate.water_type)
+        loyalty = 'unknown' if candidate.loyalty_pressure is None else f'{candidate.loyalty_pressure:g}'
+        owner = 'unknown' if candidate.owner_id is None else ('unclaimed' if candidate.owner_id == -1 else str(candidate.owner_id))
+        incomplete = '' if candidate.resource_visibility_known is True else '; resource observations incomplete'
+        header = f"  #{index} ({candidate.x},{candidate.y}): F:{text(candidate.total_food)} P:{text(candidate.total_prod)} — {water}, revealed defense terrain:{candidate.defense_score}; owner {owner}, visible now {yes_no_unknown(candidate.visible_now)}; native loyalty warning {loyalty}{incomplete}"
+        subtotal = fragment(
+            f"     Current observed subtotal F:{text(candidate.observed_food_subtotal)} ({candidate.food_observed_tiles}/{candidate.dynamic_tiles_total} tiles), "
+            f"P:{text(candidate.observed_prod_subtotal)} ({candidate.production_observed_tiles}/{candidate.dynamic_tiles_total}); "
+            f"resource observations {candidate.resource_observed_tiles}/{candidate.dynamic_tiles_total}; visible tiles {candidate.current_visible_tiles}/{candidate.dynamic_tiles_total}.",
+            candidate.dynamic_tiles_total is not None,
+        )
+        resources = [
+            f"[{value.split(':', 1)[0]}] {value.split(':', 1)[1]}" if ":" in value else value
+            for value in (candidate.resources or [])
+        ]
+        return [header, subtotal, fragment(f"     {', '.join(resources)}", bool(candidate.resources))]
+
+    return list_report(
+        candidates, "No settlement terrain candidates confirmed in the requested scope.",
+        f"{len(candidates)} settlement terrain possibilities (unranked; native founding eligibility unverified):",
+        candidate_row, indexed=True,
+        before="Current F/P totals cover the revealed radius-3 footprint only when every tile is observed. Fogged dynamic yields/resources stay unknown; subtotals are current observations, not worked-city or net yields. Center ownership may be unknown; loyalty is the native settler warning, not a full forecast.",
+    )
 
 
 def resource_plot_description(resource) -> str:
     owner='unknown' if resource.owner_id is None else ('unclaimed' if resource.owner_id==-1 else f'player {resource.owner_id}')
-    state=lambda value:'unknown' if value is None else ('yes' if value else 'no')
-    return (f"owner {owner}; visible now {state(resource.visible_now)}; "
-        f"facility {resource.improvement_type or 'unknown'}; pillaged {state(resource.pillaged)}; "
+    return (f"owner {owner}; visible now {yes_no_unknown(resource.visible_now)}; "
+        f"facility {resource.improvement_type or 'unknown'}; pillaged {yes_no_unknown(resource.pillaged)}; "
         f"work unit {resource.work_unit or 'unknown'} (type hint, eligibility unchecked)")
 
 
@@ -770,54 +693,51 @@ def narrate_empire_resources(
     if not stockpiles and not owned and not nearby and not luxuries:
         return ("No resources found in the completed empire resource scan." if visibility_known is True else
             "Resource scan incomplete/unknown; no complete resource absence established.")
-    _CLASS_PREFIX = {"strategic": "S", "luxury": "L", "bonus": "B"}
-    lines = ["Empire Resources:"]
-    if visibility_known is not True:
-        lines.append('Resource visibility/scan completeness unknown; partial observations follow.')
-    visible_strats = [s for s in stockpiles]
-    if visible_strats:
-        lines.append("\nStrategic Stockpiles:")
-        for s in visible_strats:
-            net = s.per_turn - s.demand
-            net_str = f"+{net}" if net >= 0 else str(net)
-            parts = [f"  {s.name}: {s.amount}/{s.cap} ({net_str}/turn)"]
-            details = []
-            if s.per_turn > 0:
-                details.append(f"income {s.per_turn}")
-            if s.imported > 0:
-                details.append(f"import {s.imported}")
-            if s.demand > 0:
-                details.append(f"demand {s.demand}")
-            if details:
-                parts.append(f" [{', '.join(details)}]")
-            lines.append("".join(parts))
-    if luxuries:
-        lines.append("\nLuxury Resources:")
-        for name, count in sorted(luxuries.items()):
-            extra = f" ({count - 1} tradeable)" if count > 1 else ""
-            lines.append(f"  {name}: {count}{extra}")
-    for cls, label in [
-        ("strategic", "Strategic Tiles"),
-        ("luxury", "Luxury Tiles"),
-        ("bonus", "Bonus Tiles"),
-        ("artifact", "Archaeology Sites"),
+    class_prefix = {"strategic": "S", "luxury": "L", "bonus": "B"}
+
+    def stockpile_row(stockpile):
+        net = stockpile.per_turn - stockpile.demand
+        details = fields(
+            fragment(f"income {stockpile.per_turn}", stockpile.per_turn > 0),
+            fragment(f"import {stockpile.imported}", stockpile.imported > 0),
+            fragment(f"demand {stockpile.demand}", stockpile.demand > 0), sep=", ",
+        )
+        return fields(
+            f"  {stockpile.name}: {stockpile.amount}/{stockpile.cap} ({'+' if net >= 0 else ''}{net}/turn)",
+            fragment(f" [{details}]", bool(details)),
+        )
+
+    def luxury_row(item):
+        name, count = item
+        return f"  {name}: {count}" + (f" ({count - 1} tradeable)" if count > 1 else "")
+
+    def owned_section(spec):
+        resource_class, label = spec
+        items = [resource for resource in owned if resource.resource_class == resource_class]
+        return section(
+            f"\n{label}:", items,
+            lambda resource: f"  {resource.name} at ({resource.x},{resource.y}) — " + resource_plot_description(resource),
+            when=bool(items),
+        )
+
+    class_sections = (
+        ("strategic", "Strategic Tiles"), ("luxury", "Luxury Tiles"),
+        ("bonus", "Bonus Tiles"), ("artifact", "Archaeology Sites"),
         ("unknown", "Other Resource Observations"),
-    ]:
-        items = [r for r in owned if r.resource_class == cls]
-        if not items:
-            continue
-        lines.append(f"\n{label}:")
-        for r in items:
-            lines.append(f"  {r.name} at ({r.x},{r.y}) — " + resource_plot_description(r))
-    if nearby:
-        lines.append("\nNearby Resource Observations (ownership shown separately):")
-        for r in nearby:
-            prefix = _CLASS_PREFIX.get(r.resource_class, "?")
-            lines.append(
-                f"  [{prefix}] {r.name} at ({r.x},{r.y}) — {r.distance} tiles from {r.nearest_city}; " + resource_plot_description(r)
-            )
-    lines.append('Facility presence/pillage does not confirm resource supply or yields. Purchase/development eligibility unchecked; fogged foreign plot details stay unknown.')
-    return "\n".join(lines)
+    )
+    return render_lines(
+        "Empire Resources:",
+        fragment('Resource visibility/scan completeness unknown; partial observations follow.', visibility_known is not True),
+        section("\nStrategic Stockpiles:", stockpiles, stockpile_row, when=bool(stockpiles)),
+        section("\nLuxury Resources:", sorted(luxuries.items()), luxury_row, when=bool(luxuries)),
+        section(None, class_sections, owned_section),
+        section(
+            "\nNearby Resource Observations (ownership shown separately):", nearby,
+            lambda r: f"  [{class_prefix.get(r.resource_class, '?')}] {r.name} at ({r.x},{r.y}) — {r.distance} tiles from {r.nearest_city}; " + resource_plot_description(r),
+            when=bool(nearby),
+        ),
+        'Facility presence/pillage does not confirm resource supply or yields. Purchase/development eligibility unchecked; fogged foreign plot details stay unknown.',
+    )
 
 
 def narrate_diplomacy(civs: list[lq.CivInfo]) -> str:
@@ -891,8 +811,7 @@ def narrate_diplomacy(civs: list[lq.CivInfo]) -> str:
         if access:
             lines.append(f"    Access: {', '.join(access)}")
         if c.modifiers:
-            for m in c.modifiers:
-                lines.append(f"    {m.score:+d} {m.text}")
+            append_rows(lines, c.modifiers, lambda m: f"    {m.score:+d} {m.text}")
         if c.defensive_pacts:
             pact_names = []
             for pid in c.defensive_pacts:
@@ -964,110 +883,50 @@ def narrate_diplomacy_sessions(context: lq.DiplomacyContext) -> str:
 
 
 def narrate_tech_civics(tc: lq.TechCivicStatus) -> str:
-    lines = []
-    completed = ""
-    if tc.completed_tech_count > 0 or tc.completed_civic_count > 0:
-        completed = f" | Completed: {tc.completed_tech_count} techs, {tc.completed_civic_count} civics"
-    if tc.current_research != "None":
-        research_turns = f"{tc.current_research_turns} turns" if tc.current_research_turns >= 0 else "turns unknown"
-        lines.append(
-            f"Researching: {tc.current_research} ({research_turns}){completed}"
-        )
-    else:
-        lines.append(f"No technology being researched!{completed}")
-    if tc.current_civic != "None":
-        turns = (
-            f"{tc.current_civic_turns} turns"
-            if tc.current_civic_turns is not None and tc.current_civic_turns >= 0
-            else "turns unknown"
-        )
-        if tc.current_civic_turns_source == "remaining_cost_estimate":
-            turns += " (estimate)"
-        progress = (
-            f"{tc.current_civic_progress_pct}%, "
-            if tc.current_civic_progress_pct is not None else ""
-        )
+    completed = fragment(
+        f" | Completed: {tc.completed_tech_count} techs, {tc.completed_civic_count} civics",
+        tc.completed_tech_count > 0 or tc.completed_civic_count > 0,
+    ) or ""
+    research = (
+        f"Researching: {tc.current_research} ({research_turns(tc.current_research_turns)}){completed}"
+        if tc.current_research != "None" else f"No technology being researched!{completed}"
+    )
+
+    def civic_line():
+        if tc.current_civic == "None":
+            return "No civic being progressed!"
+        turns = research_turns(tc.current_civic_turns, tc.current_civic_turns_source)
+        progress = f"{tc.current_civic_progress_pct}%, " if tc.current_civic_progress_pct is not None else ""
         if tc.current_civic_progress_pct is None and tc.current_civic_turns_source is not None:
             progress = "progress unknown, "
-        lines.append(f"Civic: {tc.current_civic} ({progress}{turns})")
-    else:
-        lines.append("No civic being progressed!")
-    if tc.available_techs:
-        lines.append("\nAvailable techs:")
-        for t in sorted(tc.available_techs, key=lambda x: x.turns if x.turns >= 0 else float("inf")):
-            boost_str = " BOOSTED" if t.boosted else ""
-            boost_desc = f" [Boost: {t.boost_desc}]" if t.boost_desc else ""
-            unlocks = f" -> {t.unlocks}" if t.unlocks else ""
-            era_str = f" [{t.era.replace('ERA_', '')}]" if t.era else ""
-            prereq_str = f" (needs: {t.prereqs})" if t.prereqs else ""
-            turns = f"{t.turns} turns" if t.turns >= 0 else "turns unknown"
-            lines.append(
-                f"  {t.name} ({t.tech_type}){era_str} — {t.progress_pct}%, {turns}{boost_str}{boost_desc}{unlocks}{prereq_str}"
-            )
-    if tc.available_civics:
-        lines.append("\nAvailable civics:")
-        for c in sorted(
-            tc.available_civics,
-            key=lambda x: x.turns if x.turns is not None and x.turns >= 0 else float("inf"),
-        ):
-            boost_str = " BOOSTED" if c.boosted else ""
-            boost_desc = f" [Boost: {c.boost_desc}]" if c.boost_desc else ""
-            era_str = f" [{c.era.replace('ERA_', '')}]" if c.era else ""
-            prereq_str = f" (needs: {c.prereqs})" if c.prereqs else ""
-            progress = (
-                f"{c.progress_pct}%" if c.progress_pct is not None else "progress unknown"
-            )
-            turns = (
-                f"{c.turns} turns"
-                if c.turns is not None and c.turns >= 0 else "turns unknown"
-            )
-            if c.turns_source == "remaining_cost_estimate":
-                turns += " (estimate)"
-            lines.append(
-                f"  {c.name} ({c.civic_type}){era_str} — {progress}, {turns}{boost_str}{boost_desc}{prereq_str}"
-            )
-    era_order = [
-        "ERA_ANCIENT",
-        "ERA_CLASSICAL",
-        "ERA_MEDIEVAL",
-        "ERA_RENAISSANCE",
-        "ERA_INDUSTRIAL",
-        "ERA_MODERN",
-        "ERA_ATOMIC",
-        "ERA_INFORMATION",
-        "ERA_FUTURE",
-    ]
-    era_rank = {e: i for i, e in enumerate(era_order)}
+        return f"Civic: {tc.current_civic} ({progress}{turns})"
 
-    if tc.locked_techs:
-        lines.append("\nLocked techs (prerequisites missing):")
-        by_era: dict[str, list[str]] = {}
-        for lt in tc.locked_techs:
-            era = lt.era or "UNKNOWN"
-            boost = " BOOSTED" if lt.boosted else ""
-            boost_desc = f" [Boost: {lt.boost_desc}]" if lt.boost_desc else ""
-            line = f"  {lt.name} ({lt.tech_type}) — needs: {', '.join(lt.missing_prereqs)}{boost}{boost_desc}"
-            by_era.setdefault(era, []).append(line)
-        for era in sorted(by_era, key=lambda e: era_rank.get(e, 99)):
-            label = era.replace("ERA_", "")
-            lines.append(f"  -- {label} --")
-            lines.extend(by_era[era])
+    techs = sorted(tc.available_techs or [], key=lambda option: option.turns if option.turns >= 0 else float("inf"))
+    civics = sorted(tc.available_civics or [], key=lambda option: option.turns if option.turns is not None and option.turns >= 0 else float("inf"))
+    era_order = ("ERA_ANCIENT", "ERA_CLASSICAL", "ERA_MEDIEVAL", "ERA_RENAISSANCE", "ERA_INDUSTRIAL", "ERA_MODERN", "ERA_ATOMIC", "ERA_INFORMATION", "ERA_FUTURE")
+    era_rank = {era: index for index, era in enumerate(era_order)}
 
-    if tc.locked_civics:
-        lines.append("\nLocked civics (prerequisites missing):")
-        by_era_c: dict[str, list[str]] = {}
-        for lc in tc.locked_civics:
-            era = lc.era or "UNKNOWN"
-            boost = " BOOSTED" if lc.boosted else ""
-            boost_desc = f" [Boost: {lc.boost_desc}]" if lc.boost_desc else ""
-            line = f"  {lc.name} ({lc.civic_type}) — needs: {', '.join(lc.missing_prereqs)}{boost}{boost_desc}"
-            by_era_c.setdefault(era, []).append(line)
-        for era in sorted(by_era_c, key=lambda e: era_rank.get(e, 99)):
-            label = era.replace("ERA_", "")
-            lines.append(f"  -- {label} --")
-            lines.extend(by_era_c[era])
+    def locked_section(heading, options, type_attribute):
+        if not options:
+            return None
+        by_era = {}
+        for option in options:
+            option_type = getattr(option, type_attribute)
+            row = f"  {option.name} ({option_type}) — needs: {', '.join(option.missing_prereqs)}{boost_suffix(option)}"
+            by_era.setdefault(option.era or "UNKNOWN", []).append(row)
 
-    return "\n".join(lines)
+        def era_block(era):
+            return [f"  -- {era.replace('ERA_', '')} --", by_era[era]]
+
+        return [heading, section(None, sorted(by_era, key=lambda era: era_rank.get(era, 99)), era_block)]
+
+    return render_lines(
+        research, civic_line,
+        section("\nAvailable techs:", techs, research_option_row, when=bool(techs)),
+        section("\nAvailable civics:", civics, lambda option: research_option_row(option, civic=True), when=bool(civics)),
+        locked_section("\nLocked techs (prerequisites missing):", tc.locked_techs, "tech_type"),
+        locked_section("\nLocked civics (prerequisites missing):", tc.locked_civics, "civic_type"),
+    )
 
 
 def narrate_pending_deals(context: lq.DiplomacyContext) -> str:
@@ -1082,6 +941,12 @@ def narrate_pending_deals(context: lq.DiplomacyContext) -> str:
         return "No pending trade deals (NONE: no open diplomacy session)."
     deals = context.deals
     lines = [f"Current INCOMING deal or demand: {len(deals)} proposal(s):"]
+
+    def item_row(item, symbol, show_amount):
+        duration = f" for {item.duration} turns" if item.duration > 0 else ""
+        amount = f" x{item.amount}" if show_amount and (item.amount > 1 or item.item_type == "GOLD") else ""
+        return f"    {symbol} {item.name}{amount}{duration}"
+
     if context.negotiation_summary:
         lines.append(context.negotiation_summary)
     for d in deals:
@@ -1099,29 +964,13 @@ def narrate_pending_deals(context: lq.DiplomacyContext) -> str:
 
         if mutual:
             lines.append("  Mutual:")
-            for item in mutual:
-                dur = f" for {item.duration} turns" if item.duration > 0 else ""
-                lines.append(f"    = {item.name}{dur}")
+            append_rows(lines, mutual, lambda item: item_row(item, "=", False))
         if their_only:
             lines.append("  Native incoming items from them:" if context.negotiation_summary and context.negotiation_phase != "ACCEPTABLE" else "  They offer:")
-            for item in their_only:
-                dur = f" for {item.duration} turns" if item.duration > 0 else ""
-                amt = (
-                    f" x{item.amount}"
-                    if item.amount > 1 or item.item_type == "GOLD"
-                    else ""
-                )
-                lines.append(f"    + {item.name}{amt}{dur}")
+            append_rows(lines, their_only, lambda item: item_row(item, "+", True))
         if our_only:
             lines.append("  Native incoming items from us:" if context.negotiation_summary and context.negotiation_phase != "ACCEPTABLE" else "  They want:")
-            for item in our_only:
-                dur = f" for {item.duration} turns" if item.duration > 0 else ""
-                amt = (
-                    f" x{item.amount}"
-                    if item.amount > 1 or item.item_type == "GOLD"
-                    else ""
-                )
-                lines.append(f"    - {item.name}{amt}{dur}")
+            append_rows(lines, our_only, lambda item: item_row(item, "-", True))
         lines.append(
             f"  -> Inspect native negotiation eligibility before respond_to_trade(other_player_id={d.other_player_id}, accept=True/False)"
         )
@@ -1129,52 +978,43 @@ def narrate_pending_deals(context: lq.DiplomacyContext) -> str:
 
 
 def narrate_deal_options(opts: lq.DealOptions) -> str:
-    lines = [
-        f"Trade options with {opts.other_civ_name} (player {opts.other_player_id}):"
-    ]
-    lines.append("\nEconomy:")
-    lines.append(
-        f"  Our gold: {opts.our_gold} ({opts.our_gpt:+d}/turn) | Favor: {opts.our_favor}"
+    def resource_section(spec):
+        side, luxuries, strategics = spec
+        if not (luxuries or strategics):
+            return None
+        return [
+            f"\n{side} tradeable resources:",
+            fragment(f"  Luxuries: {', '.join(luxuries)}", bool(luxuries)),
+            fragment(f"  Strategics: {', '.join(strategics)}", bool(strategics)),
+        ]
+
+    def city_section(spec):
+        side, cities = spec
+
+        def row(city):
+            capital = " (CAPITAL)" if city.is_capital else ""
+            return f"  {city.name} (id={city.city_id}, pop {city.population}){capital}"
+
+        return section(f"\n{side} cities ({len(cities)}):", cities, row, when=bool(cities))
+
+    alliance = match(
+        (bool(opts.current_alliance), lambda: f"  Alliance: {opts.current_alliance} (active)"),
+        (opts.alliance_eligible, "  Alliance: at least one native type is eligible; form_alliance checks the selected type"),
+        default="  Alliance: no currently verified eligible native type",
     )
-    lines.append(
-        f"  Their gold: {opts.their_gold} ({opts.their_gpt:+d}/turn) | Favor: {opts.their_favor}"
+    return render_lines(
+        f"Trade options with {opts.other_civ_name} (player {opts.other_player_id}):",
+        "\nEconomy:",
+        f"  Our gold: {opts.our_gold} ({opts.our_gpt:+d}/turn) | Favor: {opts.our_favor}",
+        f"  Their gold: {opts.their_gold} ({opts.their_gpt:+d}/turn) | Favor: {opts.their_favor}",
+        section(None, (
+            ("Our", opts.our_luxuries, opts.our_strategics),
+            ("Their", opts.their_luxuries, opts.their_strategics),
+        ), resource_section),
+        section(None, (("Our", opts.our_cities), ("Their", opts.their_cities)), city_section),
+        "\nAgreements:",
+        f"  Open borders: {'active' if opts.has_open_borders else 'not active (available)'}", alliance,
     )
-    if opts.our_luxuries or opts.our_strategics:
-        lines.append("\nOur tradeable resources:")
-        if opts.our_luxuries:
-            lines.append(f"  Luxuries: {', '.join(opts.our_luxuries)}")
-        if opts.our_strategics:
-            lines.append(f"  Strategics: {', '.join(opts.our_strategics)}")
-    if opts.their_luxuries or opts.their_strategics:
-        lines.append("\nTheir tradeable resources:")
-        if opts.their_luxuries:
-            lines.append(f"  Luxuries: {', '.join(opts.their_luxuries)}")
-        if opts.their_strategics:
-            lines.append(f"  Strategics: {', '.join(opts.their_strategics)}")
-    if opts.our_cities:
-        lines.append(f"\nOur cities ({len(opts.our_cities)}):")
-        for c in opts.our_cities:
-            cap = " (CAPITAL)" if c.is_capital else ""
-            lines.append(f"  {c.name} (id={c.city_id}, pop {c.population}){cap}")
-    if opts.their_cities:
-        lines.append(f"\nTheir cities ({len(opts.their_cities)}):")
-        for c in opts.their_cities:
-            cap = " (CAPITAL)" if c.is_capital else ""
-            lines.append(f"  {c.name} (id={c.city_id}, pop {c.population}){cap}")
-    lines.append("\nAgreements:")
-    ob_status = "active" if opts.has_open_borders else "not active (available)"
-    lines.append(f"  Open borders: {ob_status}")
-    if opts.current_alliance:
-        lines.append(f"  Alliance: {opts.current_alliance} (active)")
-    elif opts.alliance_eligible:
-        lines.append(
-            "  Alliance: at least one native type is eligible; form_alliance checks the selected type"
-        )
-    else:
-        lines.append(
-            "  Alliance: no currently verified eligible native type"
-        )
-    return "\n".join(lines)
 
 
 def _describe_trade_item(item: lq.TestTradeItem) -> str:
@@ -1203,162 +1043,107 @@ def _describe_trade_item(item: lq.TestTradeItem) -> str:
 
 
 def narrate_test_trade(result: lq.TestTradeResult, *, preview: bool = True, include_guidance: bool = True) -> str:
-    lines = [
-        f"{'Trade test' if preview else 'Native trade response'} with {result.other_civ_name} (player {result.other_player_id}):"
-    ]
+    def side(items, owner):
+        return [item for item in items if item.side == owner]
 
-    our_proposed = [i for i in result.proposed if i.side == "US"]
-    their_proposed = [i for i in result.proposed if i.side == "THEM"]
-    if result.proposed:
-        lines.append("\nYour proposal:")
-    if our_proposed:
-        lines.append(
-            "  We offer: " + ", ".join(_describe_trade_item(i) for i in our_proposed)
-        )
-    if their_proposed:
-        lines.append(
-            "  We request: "
-            + ", ".join(_describe_trade_item(i) for i in their_proposed)
+    def offer(label, items):
+        return fragment(
+            f"  {label}: " + ", ".join(_describe_trade_item(item) for item in items),
+            bool(items),
         )
 
-    if result.rejected:
-        lines.append("\nAI response: REJECTED — these terms were not accepted")
-    else:
-        our_counter = [i for i in result.counter if i.side == "US"]
-        their_counter = [i for i in result.counter if i.side == "THEM"]
-        proposed_key = sorted(
-            (i.side, i.item_type, i.amount, i.duration) for i in result.proposed
-        )
-        counter_key = sorted(
-            (i.side, i.item_type, i.amount, i.duration) for i in result.counter
-        )
+    def response():
+        if result.rejected:
+            return "\nAI response: REJECTED — these terms were not accepted"
+        proposed_key = sorted((item.side, item.item_type, item.amount, item.duration) for item in result.proposed)
+        counter_key = sorted((item.side, item.item_type, item.amount, item.duration) for item in result.counter)
         if proposed_key == counter_key:
-            lines.append(
-                "\nAI response: ACCEPTABLE — this deal would be accepted as-is"
-            )
-        else:
-            lines.append("\nAI counter-offer (what they consider fair):")
-            if our_counter:
-                lines.append(
-                    "  We give: "
-                    + ", ".join(_describe_trade_item(i) for i in our_counter)
-                )
-            if their_counter:
-                lines.append(
-                    "  They give: "
-                    + ", ".join(_describe_trade_item(i) for i in their_counter)
-                )
-            if include_guidance:
-                lines.append("\nAdjust your proposal to match or exceed the counter-offer, then use mode='send' to commit.")
+            return "\nAI response: ACCEPTABLE — this deal would be accepted as-is"
+        return [
+            "\nAI counter-offer (what they consider fair):",
+            offer("We give", side(result.counter, "US")),
+            offer("They give", side(result.counter, "THEM")),
+            fragment("\nAdjust your proposal to match or exceed the counter-offer, then use mode='send' to commit.", include_guidance),
+        ]
 
-    return "\n".join(lines)
+    return render_lines(
+        f"{'Trade test' if preview else 'Native trade response'} with {result.other_civ_name} (player {result.other_player_id}):",
+        fragment("\nYour proposal:", bool(result.proposed)),
+        offer("We offer", side(result.proposed, "US")),
+        offer("We request", side(result.proposed, "THEM")), response,
+    )
 
 
 def narrate_policies(gov: lq.GovernmentStatus) -> str:
-    lines = [f"Government: {gov.government_name} ({gov.government_type})"]
-    if gov.policy_unlock_cost == 0:
-        lines.append("Policy change cost: free")
-    elif gov.policy_unlock_cost is not None:
+    def cost_line():
+        if gov.policy_unlock_cost == 0:
+            return "Policy change cost: free"
+        if gov.policy_unlock_cost is None:
+            return "Policy change cost: unknown"
         currency = gov.policy_unlock_currency or "unknown currency"
         balance = f"{gov.policy_unlock_balance:g}" if gov.policy_unlock_balance is not None else "unknown"
-        lines.append(f"Policy change cost: {gov.policy_unlock_cost:g} {currency}; balance: {balance}")
-    else:
-        lines.append("Policy change cost: unknown")
+        return f"Policy change cost: {gov.policy_unlock_cost:g} {currency}; balance: {balance}"
 
-    state = {True:"yes",False:"no",None:"unknown"}[gov.can_change_now]
-    lines.append(f"Changed plan allowed by general checks: {state}; {gov.change_reason}. Complete slot plan still requires native validation.")
-    if gov.coverage:
-        lines.append(f"Candidate coverage: {gov.coverage}; excludes obsolete/no-add-slot cards by default. Inspect one with policy show --policy POLICY_ID.")
+    def slot_row(slot):
+        label = slot.slot_type.replace("SLOT_", "").title()
+        current = f"{slot.current_policy_name} ({slot.current_policy})" if slot.current_policy else "EMPTY"
+        return f"  Slot {slot.slot_index} ({label}): {current}"
 
-    if gov.slots:
-        lines.append(f"\n{len(gov.slots)} policy slots:")
-        for s in gov.slots:
-            slot_label = s.slot_type.replace("SLOT_", "").title()
-            if s.current_policy:
-                lines.append(
-                    f"  Slot {s.slot_index} ({slot_label}): {s.current_policy_name} ({s.current_policy})"
-                )
-            else:
-                lines.append(f"  Slot {s.slot_index} ({slot_label}): EMPTY")
+    def policy_group(slot_type):
+        policies = [policy for policy in (gov.available_policies or []) if policy.slot_type == slot_type]
+        label = slot_type.replace("SLOT_", "").title()
+        return section(
+            f"  {label}:", policies,
+            lambda p: f"    {p.name} ({p.policy_type}): {p.description} [can add now {yes_no_unknown(p.can_use_now)}; {p.reason}]",
+            when=bool(policies),
+        )
 
-    if gov.available_policies:
-        by_type: dict[str, list[lq.PolicyInfo]] = {}
-        for p in gov.available_policies:
-            by_type.setdefault(p.slot_type, []).append(p)
-        lines.append("\nPolicy candidates (current change restrictions apply):")
-        for slot_type in [
-            "SLOT_MILITARY",
-            "SLOT_ECONOMIC",
-            "SLOT_DIPLOMATIC",
-            "SLOT_WILDCARD",
-        ]:
-            policies = by_type.get(slot_type, [])
-            if policies:
-                label = slot_type.replace("SLOT_", "").title()
-                lines.append(f"  {label}:")
-                for p in policies:
-                    state = {True:"yes",False:"no",None:"unknown"}[p.can_use_now]
-                    lines.append(f"    {p.name} ({p.policy_type}): {p.description} [can add now {state}; {p.reason}]")
-
-    lines.append(
-        "\nUse set_policies with slot assignments, e.g. '0=POLICY_AGOGE,1=POLICY_URBAN_PLANNING'"
+    slot_types = ("SLOT_MILITARY", "SLOT_ECONOMIC", "SLOT_DIPLOMATIC", "SLOT_WILDCARD")
+    return render_lines(
+        f"Government: {gov.government_name} ({gov.government_type})", cost_line,
+        f"Changed plan allowed by general checks: {yes_no_unknown(gov.can_change_now)}; {gov.change_reason}. Complete slot plan still requires native validation.",
+        fragment(f"Candidate coverage: {gov.coverage}; excludes obsolete/no-add-slot cards by default. Inspect one with policy show --policy POLICY_ID.", bool(gov.coverage)),
+        section(f"\n{len(gov.slots)} policy slots:", gov.slots, slot_row, when=bool(gov.slots)),
+        fragment("\nPolicy candidates (current change restrictions apply):", bool(gov.available_policies)),
+        section(None, slot_types, policy_group),
+        "\nUse set_policies with slot assignments, e.g. '0=POLICY_AGOGE,1=POLICY_URBAN_PLANNING'",
+        "Wildcard slots can accept any policy type.",
     )
-    lines.append("Wildcard slots can accept any policy type.")
-    return "\n".join(lines)
 
 
 def narrate_governors(gov: lq.GovernorStatus) -> str:
-    lines = [
-        f"Governor Points: {gov.points_available} available, {gov.points_spent} spent"
-    ]
-    lines.append(f"Native-ineligible choices omitted: {gov.omitted_promotions} promotions, {gov.omitted_appointments} appointments. Full current tree: governor list --include-ineligible.")
-    if gov.can_appoint:
-        lines.append("** Can appoint a new governor! **")
+    def appointed_row(governor):
+        if governor.assigned_city_id >= 0:
+            established = " (established)" if governor.is_established else f" ({governor.turns_to_establish} turns to establish)"
+            row = f"  {governor.name} ({governor.governor_type}) — {governor.assigned_city_name}{established}"
+        else:
+            row = f"  {governor.name} ({governor.governor_type}) — Unassigned"
+        return [
+            row,
+            fragment("    Unacquired promotions with native eligibility:", bool(governor.available_promotions)),
+            section(None, governor.available_promotions or [], lambda p: f"      {p.name} ({p.promotion_type}): {p.description}; native can earn {yes_no_unknown(p.can_earn)}"),
+        ]
 
-    if gov.appointed:
-        lines.append(f"\nAppointed ({len(gov.appointed)}):")
-        for g in gov.appointed:
-            if g.assigned_city_id >= 0:
-                est = (
-                    " (established)"
-                    if g.is_established
-                    else f" ({g.turns_to_establish} turns to establish)"
-                )
-                lines.append(
-                    f"  {g.name} ({g.governor_type}) — {g.assigned_city_name}{est}"
-                )
-            else:
-                lines.append(f"  {g.name} ({g.governor_type}) — Unassigned")
-            if g.available_promotions:
-                lines.append("    Unacquired promotions with native eligibility:")
-                for p in g.available_promotions:
-                    lines.append(
-                        f"      {p.name} ({p.promotion_type}): {p.description}; native can earn " + {True:"yes",False:"no",None:"unknown"}[p.can_earn]
-                    )
+    def candidate_row(governor):
+        return [
+            f"  {governor.name} — {governor.title} ({governor.governor_type}); native can appoint {yes_no_unknown(governor.can_appoint)}",
+            fragment(f"    {governor.description}", bool(governor.description)),
+            fragment(f"    Base: {governor.base_ability} — {governor.base_ability_desc}", bool(governor.base_ability)),
+            section(None, sorted(governor.promotions or [], key=lambda p: (p.level, p.column)), lambda p: f"    L{p.level}: {p.name} ({p.promotion_type}) — {p.description}"),
+        ]
 
-    if gov.available_to_appoint:
-        lines.append(f"\nUnappointed candidates ({len(gov.available_to_appoint)}):")
-        for g in gov.available_to_appoint:
-            lines.append(f"  {g.name} — {g.title} ({g.governor_type}); native can appoint " + {True:"yes",False:"no",None:"unknown"}[g.can_appoint])
-            if g.description:
-                lines.append(f"    {g.description}")
-            if g.base_ability:
-                lines.append(f"    Base: {g.base_ability} — {g.base_ability_desc}")
-            if g.promotions:
-                for p in sorted(g.promotions, key=lambda x: (x.level, x.column)):
-                    lines.append(
-                        f"    L{p.level}: {p.name} ({p.promotion_type}) — {p.description}"
-                    )
-
-    lines.append(
-        "\nUse appoint_governor/assign_governor/promote_governor(governor_type, promotion_type)."
+    return render_lines(
+        f"Governor Points: {gov.points_available} available, {gov.points_spent} spent",
+        f"Native-ineligible choices omitted: {gov.omitted_promotions} promotions, {gov.omitted_appointments} appointments. Full current tree: governor list --include-ineligible.",
+        fragment("** Can appoint a new governor! **", gov.can_appoint),
+        section(f"\nAppointed ({len(gov.appointed)}):", gov.appointed, appointed_row, when=bool(gov.appointed)),
+        section(f"\nUnappointed candidates ({len(gov.available_to_appoint)}):", gov.available_to_appoint, candidate_row, when=bool(gov.available_to_appoint)),
+        "\nUse appoint_governor/assign_governor/promote_governor(governor_type, promotion_type).",
     )
-    return "\n".join(lines)
 
 
 def narrate_unit_promotions(status: lq.UnitPromotionStatus) -> str:
-    def flag(value):
-        return "unknown" if value is None else "yes" if value else "no"
+    flag = yes_no_unknown
 
     if status.status == "unknown":
         return f"Promotion observation unknown (requested unit id:{status.unit_id}): {status.error or 'native facts unavailable'}."
@@ -1368,8 +1153,7 @@ def narrate_unit_promotions(status: lq.UnitPromotionStatus) -> str:
     for label, values in (("UI candidate indices", status.ui_candidates), ("Current candidate indices", status.current_candidates)):
         lines.append(f"  {label}: {'unknown' if values is None else ','.join(str(i) for i in values) if values else 'none (known empty)' }.")
     lines.append(f"  References: moves:{status.moves if status.moves is not None else 'unknown'}; XP:{status.xp if status.xp is not None else 'unknown'}/{status.xp_needed if status.xp_needed is not None else 'unknown'}; owned promotions:{status.promotion_count if status.promotion_count is not None else 'unknown'}.")
-    for p in status.promotions or []:
-        lines.append(f"  {p.name or p.promotion_type} ({p.promotion_type}, index:{p.index}): UI candidate:{flag(p.ui_candidate)}, current candidate:{flag(p.current_candidate)}, owned:{flag(p.has_promotion)}, selectable now:{flag(p.can_select_now)}; {p.description or 'description unknown'}")
+    append_rows(lines, status.promotions or [], lambda p: f"  {p.name or p.promotion_type} ({p.promotion_type}, index:{p.index}): UI candidate:{flag(p.ui_candidate)}, current candidate:{flag(p.current_candidate)}, owned:{flag(p.has_promotion)}, selectable now:{flag(p.can_select_now)}; {p.description or 'description unknown'}")
     if status.unknown_fields:
         lines.append("  Unknown fields: " + ", ".join(status.unknown_fields) + ".")
     lines.append("InGame native UI/current checks; Runtime pending gates still apply. MP/XP do not establish a refusal reason. Execution rechecks current native qualification.")
@@ -1377,182 +1161,151 @@ def narrate_unit_promotions(status: lq.UnitPromotionStatus) -> str:
 
 
 def narrate_city_states(status: lq.EnvoyStatus) -> str:
-    lines = [f"Envoy tokens available: {status.tokens_available}"]
-    if not status.city_states:
-        lines.append("No known city-states.")
-    else:
-        lines.append(f"\n{len(status.city_states)} known city-states:")
-        for cs in status.city_states:
-            suz = f" (Suzerain: {cs.suzerain_name})" if cs.suzerain_id >= 0 else ""
-            can = (
-                " [can send]"
-                if cs.can_send_envoy and status.tokens_available > 0
-                else ""
-            )
-            lines.append(
-                f"  {cs.name} ({cs.city_state_type}) — {cs.envoys_sent} envoys{suz}{can} [player {cs.player_id}]"
-                f" [capital city id:{cs.capital_city_id if cs.capital_city_id is not None else 'unknown'}]"
-            )
-    if status.tokens_available > 0:
-        lines.append("\nUse send_envoy(player_id) to send an envoy.")
-    return "\n".join(lines)
+    def city_state_row(city_state):
+        suzerain = fragment(f" (Suzerain: {city_state.suzerain_name})", city_state.suzerain_id >= 0)
+        can_send = fragment(" [can send]", city_state.can_send_envoy and status.tokens_available > 0)
+        capital = city_state.capital_city_id if city_state.capital_city_id is not None else "unknown"
+        return fields(
+            f"  {city_state.name} ({city_state.city_state_type}) — {city_state.envoys_sent} envoys",
+            suzerain, can_send, f" [player {city_state.player_id}] [capital city id:{capital}]",
+        )
+
+    city_states = status.city_states or []
+    return render_lines(
+        f"Envoy tokens available: {status.tokens_available}",
+        fragment("No known city-states.", not city_states),
+        section(f"\n{len(city_states)} known city-states:", city_states, city_state_row, when=bool(city_states)),
+        fragment("\nUse send_envoy(player_id) to send an envoy.", status.tokens_available > 0),
+    )
 
 
 def narrate_pantheon_status(status: lq.PantheonStatus) -> str:
-    lines = []
     if status.has_pantheon:
-        lines.append(
-            f"Pantheon: {status.current_belief_name} ({status.current_belief})"
+        return render_lines(
+            f"Pantheon: {status.current_belief_name} ({status.current_belief})",
+            f"Faith: {status.faith_balance:.0f}",
         )
-        lines.append(f"Faith: {status.faith_balance:.0f}")
-    else:
-        lines.append(f"No pantheon selected. Faith: {status.faith_balance:.0f}")
-        if status.available_beliefs:
-            lines.append(f"\n{len(status.available_beliefs)} available beliefs:")
-            for b in status.available_beliefs:
-                lines.append(f"  {b.name} ({b.belief_type}): {b.description}")
-            lines.append("\nUse choose_pantheon(belief_type) to found a pantheon.")
-        else:
-            lines.append("No beliefs available (all taken or insufficient faith).")
-    return "\n".join(lines)
+    available = status.available_beliefs or []
+    return render_lines(
+        f"No pantheon selected. Faith: {status.faith_balance:.0f}",
+        section(f"\n{len(available)} available beliefs:", available, belief_row, when=bool(available)),
+        fragment("\nUse choose_pantheon(belief_type) to found a pantheon.", bool(available)),
+        fragment("No beliefs available (all taken or insufficient faith).", not available),
+    )
 
 
 def narrate_religion_founding_status(status: lq.ReligionFoundingStatus) -> str:
-    lines = []
     if status.has_religion:
-        lines.append(f"Religion: {status.religion_name} ({status.religion_type})")
-        lines.append(f"Faith: {status.faith_balance:.0f}")
-        lines.append("You have already founded a religion.")
-    else:
-        lines.append(f"No religion founded. Faith: {status.faith_balance:.0f}")
-        if status.pantheon_index >= 0:
-            lines.append(f"Pantheon: index {status.pantheon_index}")
-        else:
-            lines.append("No pantheon selected.")
+        return render_lines(
+            f"Religion: {status.religion_name} ({status.religion_type})",
+            f"Faith: {status.faith_balance:.0f}",
+            "You have already founded a religion.",
+        )
+    religions = status.available_religions or []
 
-        if status.available_religions:
-            lines.append(f"\nAvailable religions ({len(status.available_religions)}):")
-            for rtype, rname in status.available_religions:
-                lines.append(f"  {rname} ({rtype})")
+    def belief_group(group):
+        name, beliefs = group
+        heading = f"\n{name.replace('BELIEF_CLASS_', '').title()} beliefs ({len(beliefs)}):"
+        return section(heading, beliefs, belief_row)
 
-        for cls_name, beliefs in status.beliefs_by_class.items():
-            short = cls_name.replace("BELIEF_CLASS_", "").title()
-            lines.append(f"\n{short} beliefs ({len(beliefs)}):")
-            for b in beliefs:
-                lines.append(f"  {b.name} ({b.belief_type}): {b.description}")
-
-        if status.available_religions and status.beliefs_by_class:
-            lines.append(
-                "\nUse found_religion(religion_type, follower_belief, founder_belief) "
-                "after your Great Prophet has activated on a Holy Site."
-            )
-    return "\n".join(lines)
+    return render_lines(
+        f"No religion founded. Faith: {status.faith_balance:.0f}",
+        f"Pantheon: index {status.pantheon_index}" if status.pantheon_index >= 0 else "No pantheon selected.",
+        section(f"\nAvailable religions ({len(religions)}):", religions, lambda religion: f"  {religion[1]} ({religion[0]})", when=bool(religions)),
+        section(None, status.beliefs_by_class.items(), belief_group),
+        fragment(
+            "\nUse found_religion(religion_type, follower_belief, founder_belief) "
+            "after your Great Prophet has activated on a Holy Site.",
+            bool(religions and status.beliefs_by_class),
+        ),
+    )
 
 
 def narrate_dedications(status: lq.DedicationStatus) -> str:
-    era_names = {
-        0: "Ancient",
-        1: "Classical",
-        2: "Medieval",
-        3: "Renaissance",
-        4: "Industrial",
-        5: "Modern",
-        6: "Atomic",
-        7: "Information",
-    }
-    era_name = era_names.get(status.era, f"Era {status.era}")
-    lines = [
+    era_names = ("Ancient", "Classical", "Medieval", "Renaissance", "Industrial", "Modern", "Atomic", "Information")
+    era_name = era_names[status.era] if 0 <= status.era < len(era_names) else f"Era {status.era}"
+    choosing = status.selections_allowed > 0
+
+    def choice_row(choice):
+        description = (
+            choice.golden_desc if status.age_type in ("Golden", "Heroic")
+            else choice.dark_desc if status.age_type == "Dark" else choice.normal_desc
+        )
+        return f"  [{choice.index}] {choice.name}: {description}"
+
+    return render_lines(
         f"{status.age_type} Age — {era_name} Era",
         f"Era score: {status.era_score} | Next-era thresholds (Dark: {status.dark_threshold}, Golden: {status.golden_threshold})",
-    ]
-    if status.active:
-        lines.append(f"\nActive dedications: {', '.join(status.active)}")
-    if status.selections_allowed > 0:
-        lines.append(f"\n{status.selections_allowed} dedication(s) to choose:")
-        for c in status.choices:
-            desc = (
-                c.golden_desc
-                if status.age_type in ("Golden", "Heroic")
-                else (c.dark_desc if status.age_type == "Dark" else c.normal_desc)
-            )
-            lines.append(f"  [{c.index}] {c.name}: {desc}")
-        lines.append("\nUse choose_dedication(dedication_index=N) to select.")
-    elif not status.active:
-        lines.append("\nNo dedications available or required.")
-    return "\n".join(lines)
+        fragment(f"\nActive dedications: {', '.join(status.active or [])}", bool(status.active)),
+        section(f"\n{status.selections_allowed} dedication(s) to choose:", status.choices, choice_row, when=choosing),
+        fragment("\nUse choose_dedication(dedication_index=N) to select.", choosing),
+        fragment("\nNo dedications available or required.", not choosing and not status.active),
+    )
 
 
 def narrate_district_advisor(
     placements: list[lq.DistrictPlacement], district_type: str
 ) -> str:
-    if not placements:
-        return f"No valid placement tiles for {district_type}."
-    lines = [f"{district_type} placement options ({len(placements)} native available tiles; unranked):"]
-    for i, p in enumerate(placements, 1):
-        adj_parts = [f"{k} unknown" if v is None else f"{v:g} {k}" for k, v in p.adjacency.items()]
-        adj_str = ", ".join(adj_parts) if adj_parts else "no adjacency"
-        total = "unknown" if p.total_adjacency is None else f"{p.total_adjacency:g}"
-        lines.append(
-            f"  #{i} ({p.x},{p.y}) Native plot adjacency: {total} ({adj_str}) — {p.terrain_desc}"
-        )
-    return "\n".join(lines)
+    def placement_row(indexed):
+        index, placement = indexed
+        adjacency = ", ".join(
+            f"{key} unknown" if value is None else f"{value:g} {key}"
+            for key, value in placement.adjacency.items()
+        ) or "no adjacency"
+        total = "unknown" if placement.total_adjacency is None else f"{placement.total_adjacency:g}"
+        return f"  #{index} ({placement.x},{placement.y}) Native plot adjacency: {total} ({adjacency}) — {placement.terrain_desc}"
+
+    return list_report(
+        placements, f"No valid placement tiles for {district_type}.",
+        f"{district_type} placement options ({len(placements)} native available tiles; unranked):",
+        placement_row, indexed=True,
+    )
 
 
 def narrate_wonder_advisor(
     placements: list[lq.WonderPlacement], wonder_name: str
 ) -> str:
-    if not placements:
-        return f"No valid placement tiles for {wonder_name} in this city."
-    short_name = wonder_name.replace("BUILDING_", "").replace("_", " ").title()
-    lines = [f"{wonder_name} placement options ({len(placements)} native available tiles; unranked):"]
-    for i, p in enumerate(placements, 1):
-        terrain = p.terrain.replace("TERRAIN_", "").replace("_", " ").lower()
-        feat = ""
-        if p.feature != "none":
-            feat = " " + p.feature.replace("FEATURE_", "").replace("_", " ").lower()
-        tags = []
-        if p.has_river:
-            tags.append("river")
-        if p.is_coastal:
-            tags.append("coastal")
-        tag_str = f" [{', '.join(tags)}]" if tags else ""
-        warn_parts = []
-        if p.improvement != "none":
-            imp = p.improvement.replace("IMPROVEMENT_", "").replace("_", " ").lower()
-            warn_parts.append(f"⚠ REMOVES {imp}")
-        if p.resource != "none":
-            res = p.resource.replace("RESOURCE_", "").replace("_", " ").lower()
-            warn_parts.append(f"⚠ DISPLACES {res}")
-        warn_str = f" — {', '.join(warn_parts)}" if warn_parts else ""
-        prefix = "!!" if warn_parts else "  "
-        lines.append(
-            f"{prefix} #{i} ({p.x},{p.y}) {terrain}{feat}{tag_str}"
-            f"{warn_str}"
+    def placement_row(indexed):
+        index, placement = indexed
+        terrain = placement.terrain.replace("TERRAIN_", "").replace("_", " ").lower()
+        feature = fragment(" " + placement.feature.replace("FEATURE_", "").replace("_", " ").lower(), placement.feature != "none")
+        tags = fields(fragment("river", placement.has_river), fragment("coastal", placement.is_coastal), sep=", ")
+        improvement = placement.improvement.replace("IMPROVEMENT_", "").replace("_", " ").lower()
+        resource = placement.resource.replace("RESOURCE_", "").replace("_", " ").lower()
+        warnings = fields(
+            fragment(f"⚠ REMOVES {improvement}", placement.improvement != "none"),
+            fragment(f"⚠ DISPLACES {resource}", placement.resource != "none"), sep=", ",
         )
-    return "\n".join(lines)
+        return fields(
+            "!!" if warnings else "  ", f" #{index} ({placement.x},{placement.y}) {terrain}", feature,
+            fragment(f" [{tags}]", bool(tags)), fragment(f" — {warnings}", bool(warnings)),
+        )
+
+    return list_report(
+        placements, f"No valid placement tiles for {wonder_name} in this city.",
+        f"{wonder_name} placement options ({len(placements)} native available tiles; unranked):",
+        placement_row, indexed=True,
+    )
 
 
 def narrate_purchasable_tiles(tiles: list[lq.PurchasableTile]) -> str:
-    if not tiles:
-        return "No purchasable tiles."
-    lines = [f"{len(tiles)} native tile purchase candidates (unranked):"]
-    for t in tiles:
-        res_str = ""
-        if t.resource:
-            cls_tag = {"strategic": "*", "luxury": "+", "bonus": ""}.get(
-                t.resource_class or "", ""
-            )
-            res_str = f" [{t.resource}{cls_tag}]"
-        cost = 'unknown' if t.cost is None else str(t.cost).removesuffix('.0')
-        balance = 'unknown' if t.balance is None else str(t.balance).removesuffix('.0')
-        eligible = {True:'yes',False:'no',None:'unknown'}[t.can_purchase]
-        short = '; short ' + str(t.cost-t.balance).removesuffix('.0') if t.cost is not None and t.balance is not None and t.balance<t.cost else ''
-        lines.append(f"  ({t.x},{t.y}): gold {cost}; balance {balance}; can buy {eligible}; {t.reason}{short} — {t.terrain}{res_str}")
-    return "\n".join(lines)
+    def tile_row(tile):
+        marker = {"strategic": "*", "luxury": "+", "bonus": ""}.get(tile.resource_class or "", "")
+        resource = fragment(f" [{tile.resource}{marker}]", bool(tile.resource))
+        short = match(
+            (tile.cost is not None and tile.balance is not None and tile.balance < tile.cost,
+             lambda: '; short ' + str(tile.cost-tile.balance).removesuffix('.0')),
+        )
+        return fields(
+            f"  ({tile.x},{tile.y}): gold {number(tile.cost)}; balance {number(tile.balance)}; "
+            f"can buy {yes_no_unknown(tile.can_purchase)}; {tile.reason}", short,
+            f" — {tile.terrain}", resource,
+        )
+
+    return list_report(tiles, "No purchasable tiles.", f"{len(tiles)} native tile purchase candidates (unranked):", tile_row)
 
 
 def narrate_great_people(gp: list[lq.GreatPersonInfo], *, report=None) -> str:
-    number = lambda v: "unknown" if v is None else str(v).removesuffix('.0')
     lines=[]
     if report is not None:
         complete='yes' if report.scan_complete else 'unknown'
@@ -1587,8 +1340,7 @@ def narrate_great_people(gp: list[lq.GreatPersonInfo], *, report=None) -> str:
         if g.ability:
             entry += f"\n    Ability: {g.ability}"
         def quote(label, cost, balance, eligible):
-            number = lambda v: 'unknown' if v is None else str(v).removesuffix('.0')
-            state = {True: 'yes', False: 'no', None: 'unknown'}[eligible]
+            state = yes_no_unknown(eligible)
             reason = ''
             if cost is not None and balance is not None and balance < cost:
                 reason = '; INSUFFICIENT_RESOURCE, short ' + str(cost-balance).removesuffix('.0')
@@ -1609,36 +1361,30 @@ def narrate_great_people(gp: list[lq.GreatPersonInfo], *, report=None) -> str:
 
 
 def narrate_gp_advisor(result: lq.GPAdvisorResult) -> str:
-    district_short = (
-        result.target_district.replace("DISTRICT_", "").replace("_", " ").title()
-    )
-    class_short = (
-        result.gp_class.replace("GREAT_PERSON_CLASS_", "").replace("_", " ").title()
-    )
-    lines = [
-        f"Activation city observations for {result.gp_name} ({class_short} -> {district_short}):"
-    ]
-    if result.charges > 0:
-        lines[0] += f" [{result.charges} charge(s)]"
-    lines.append('Unranked native highlights; current unit readiness and activation effects require separate checks.')
-    if result.cities_known is not True:
-        lines.append('City scan: unknown or incomplete.')
-    if not result.cities:
-        lines.append('  No matching city confirmed in this observation.')
-        return "\n".join(lines)
-    for i, c in enumerate(result.cities, 1):
-        eligible = {True:'yes',False:'no',None:'unknown'}[c.can_activate]
-        status = f'native highlight {eligible}; distance {c.distance}'
-        yield_str = ', current city yield ' + ('unknown' if c.city_yield is None else str(c.city_yield).removesuffix('.0'))
-        slots_str = ""
-        if c.slots_free >= 0:
-            slots_str = f", {c.slots_free}/{c.slots_total} great work slots free"
-        elif result.gp_class in {"GREAT_PERSON_CLASS_WRITER", "GREAT_PERSON_CLASS_ARTIST", "GREAT_PERSON_CLASS_MUSICIAN"}:
-            slots_str = ", great work slots unknown"
-        lines.append(
-            f"  {i}. {c.city_name} ({c.district_x},{c.district_y}) — {status}{yield_str}{slots_str}"
+    district = result.target_district.replace("DISTRICT_", "").replace("_", " ").title()
+    gp_class = result.gp_class.replace("GREAT_PERSON_CLASS_", "").replace("_", " ").title()
+
+    def city_row(indexed):
+        index, city = indexed
+        artistic = result.gp_class in {"GREAT_PERSON_CLASS_WRITER", "GREAT_PERSON_CLASS_ARTIST", "GREAT_PERSON_CLASS_MUSICIAN"}
+        slots = match(
+            (city.slots_free >= 0, lambda: f", {city.slots_free}/{city.slots_total} great work slots free"),
+            (artistic, ", great work slots unknown"), default="",
         )
-    return "\n".join(lines)
+        return (
+            f"  {index}. {city.city_name} ({city.district_x},{city.district_y}) — "
+            f"native highlight {yes_no_unknown(city.can_activate)}; distance {city.distance}"
+            f", current city yield {number(city.city_yield)}{slots}"
+        )
+
+    charges = fragment(f" [{result.charges} charge(s)]", result.charges > 0) or ""
+    return render_lines(
+        f"Activation city observations for {result.gp_name} ({gp_class} -> {district}):{charges}",
+        'Unranked native highlights; current unit readiness and activation effects require separate checks.',
+        fragment('City scan: unknown or incomplete.', result.cities_known is not True),
+        fragment('  No matching city confirmed in this observation.', not result.cities),
+        section(None, enumerate(result.cities or [], 1), city_row),
+    )
 
 
 def narrate_religion_status(rs: lq.ReligionStatus) -> str:
@@ -1675,56 +1421,29 @@ def narrate_religion_status(rs: lq.ReligionStatus) -> str:
 
 
 def narrate_trade_routes(status: lq.TradeRouteStatus) -> str:
-    lines = [f"Trade Routes: {status.active_count}/{status.capacity} active"]
-    on_route = [t for t in status.traders if t.on_route]
-    idle = [t for t in status.traders if not t.on_route]
-    if on_route:
-        lines.append(f"\nOn route ({len(on_route)}):")
-        for t in on_route:
-            origin = t.route_origin or "?"
-            dest = t.route_dest or "?"
-            if t.is_domestic:
-                label = "Domestic"
-            elif t.is_city_state:
-                label = "City-State"
-            else:
-                label = t.route_owner or "?"
-            parts = [f"  Trader (id:{t.unit_id}) {origin} -> {dest} ({label})"]
-            yields = []
-            if t.origin_yields:
-                yields.append(t.origin_yields)
-            if t.dest_yields:
-                yields.append(f"-> dest: {t.dest_yields}")
-            if yields:
-                parts.append(" | " + " ".join(yields))
-            flags = []
-            if t.has_quest:
-                flags.append("[QUEST]")
-            if t.pressure_out > 0 and t.religion_out:
-                flags.append(f"{t.religion_out} -> {t.pressure_out}")
-            if t.pressure_in > 0 and t.religion_in:
-                flags.append(f"{t.religion_in} <- {t.pressure_in}")
-            if flags:
-                parts.append(" | " + " ".join(flags))
-            lines.append("".join(parts))
-    if idle:
-        lines.append(f"\nIdle ({len(idle)}):")
-        for t in idle:
-            lines.append(
-                f"  Trader (id:{t.unit_id}) at ({t.x},{t.y}) — needs trade_route or teleport"
-            )
-    if not status.traders:
-        lines.append("\nNo trader units.")
-    free_slots = status.capacity - status.active_count
-    if free_slots > 0:
-        lines.append(f"\n{free_slots} free route slot(s) — build/buy a Trader to fill.")
-    if status.ghost_count > 0:
-        engine_total = status.active_count + status.ghost_count
-        lines.append(
-            f"\nWARNING: {status.ghost_count} ghost route record(s) in engine "
-            f"(engine reports {engine_total}, only {status.active_count} have living traders)."
+    on_route = [trader for trader in status.traders if trader.on_route]
+    idle = [trader for trader in status.traders if not trader.on_route]
+
+    def route_row(trader):
+        label = match(
+            (trader.is_domestic, "Domestic"), (trader.is_city_state, "City-State"),
+            default=trader.route_owner or "?",
         )
-    return "\n".join(lines)
+        return f"  Trader (id:{trader.unit_id}) {trader.route_origin or '?'} -> {trader.route_dest or '?'} ({label}){trade_suffix(trader)}"
+
+    free_slots = status.capacity - status.active_count
+    return render_lines(
+        f"Trade Routes: {status.active_count}/{status.capacity} active",
+        section(f"\nOn route ({len(on_route)}):", on_route, route_row, when=bool(on_route)),
+        section(f"\nIdle ({len(idle)}):", idle, lambda t: f"  Trader (id:{t.unit_id}) at ({t.x},{t.y}) — needs trade_route or teleport", when=bool(idle)),
+        fragment("\nNo trader units.", not status.traders),
+        fragment(f"\n{free_slots} free route slot(s) — build/buy a Trader to fill.", free_slots > 0),
+        fragment(
+            f"\nWARNING: {status.ghost_count} ghost route record(s) in engine "
+            f"(engine reports {status.active_count + status.ghost_count}, only {status.active_count} have living traders).",
+            status.ghost_count > 0,
+        ),
+    )
 
 
 def narrate_trade_destinations(dests: list[lq.TradeDestination]) -> str:
@@ -1736,35 +1455,12 @@ def narrate_trade_destinations(dests: list[lq.TradeDestination]) -> str:
 
     def _fmt_dest(d: lq.TradeDestination, show_owner: bool = False) -> str:
         owner = f" ({d.owner_name})" if show_owner and d.owner_name else ""
-        parts = [f"  {d.city_name}{owner} at ({d.x},{d.y})"]
-        yields = []
-        if d.origin_yields:
-            yields.append(d.origin_yields)
-        if d.dest_yields:
-            yields.append(f"-> dest: {d.dest_yields}")
-        if yields:
-            parts.append(" | " + " ".join(yields))
-        flags = []
-        if d.has_quest:
-            flags.append("[QUEST]")
-        if d.has_trading_post:
-            flags.append("Trading Post")
-        if d.pressure_out > 0 and d.religion_out:
-            flags.append(f"{d.religion_out} -> {d.pressure_out}")
-        if d.pressure_in > 0 and d.religion_in:
-            flags.append(f"{d.religion_in} <- {d.pressure_in}")
-        if flags:
-            parts.append(" | " + " ".join(flags))
-        return "".join(parts)
+        return f"  {d.city_name}{owner} at ({d.x},{d.y}){trade_suffix(d, include_trading_post=True)}"
 
     if domestic:
-        lines.append("\nDomestic (food + production to origin):")
-        for d in domestic:
-            lines.append(_fmt_dest(d))
+        append_section(lines, "\nDomestic (food + production to origin):", domestic, _fmt_dest)
     if foreign:
-        lines.append("\nInternational (gold to origin):")
-        for d in foreign:
-            lines.append(_fmt_dest(d, show_owner=True))
+        append_section(lines, "\nInternational (gold to origin):", foreign, lambda d: _fmt_dest(d, show_owner=True))
     quest_cs = [d.city_name for d in dests if d.has_quest]
     if quest_cs:
         lines.append(
@@ -2129,21 +1825,19 @@ def narrate_notifications(notifs: list[lq.GameNotification]) -> str:
     info_notifs = [n for n in notifs if not n.is_action_required]
 
     lines = []
+
+    def notification_row(notification, marker, hint_label):
+        hint = f"  -> {hint_label}{notification.resolution_hint}" if notification.resolution_hint else ""
+        location = f" at ({notification.x},{notification.y})" if notification.x >= 0 else ""
+        return f"  {marker} {narrate_notification_message(notification)}{location}{hint}"
+
     if action_required:
-        lines.append(f"== Action Required ({len(action_required)}) ==")
-        for n in action_required:
-            hint = f"  -> Use: {n.resolution_hint}" if n.resolution_hint else ""
-            loc = f" at ({n.x},{n.y})" if n.x >= 0 else ""
-            lines.append(f"  * {narrate_notification_message(n)}{loc}{hint}")
+        append_section(lines, f"== Action Required ({len(action_required)}) ==", action_required, lambda n: notification_row(n, "*", "Use: "))
 
     if info_notifs:
         if lines:
             lines.append("")
-        lines.append(f"== Notifications ({len(info_notifs)}) ==")
-        for n in info_notifs:
-            hint = f"  -> {n.resolution_hint}" if n.resolution_hint else ""
-            loc = f" at ({n.x},{n.y})" if n.x >= 0 else ""
-            lines.append(f"  - {narrate_notification_message(n)}{loc}{hint}")
+        append_section(lines, f"== Notifications ({len(info_notifs)}) ==", info_notifs, lambda n: notification_row(n, "-", ""))
 
     return "\n".join(lines)
 
@@ -2173,8 +1867,7 @@ def narrate_move_discoveries(
             parts.append(f"[{res}{marker}]")
             is_notable = True
         if m.get("units"):
-            for u in m["units"]:
-                parts.append(f"**[{u}]**")
+            append_rows(parts, m["units"], lambda unit: f"**[{unit}]**")
             is_notable = True
         if m.get("camp"):
             parts.append("**[Barbarian Camp!]**")

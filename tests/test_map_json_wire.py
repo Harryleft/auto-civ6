@@ -1,0 +1,147 @@
+"""Map-area JSON rows through GameState and an isolated Lua 5.1 runtime."""
+
+import asyncio
+
+import pytest
+from lupa.lua51 import LuaRuntime
+
+from civ_api import GameState
+from civ_api import lua as lq
+
+
+class MapAreaConn:
+    def __init__(self):
+        self.lua = LuaRuntime()
+        self.rows = []
+        self.calls = []
+        self.lua.globals().print = lambda row: self.rows.append(str(row))
+        self.lua.execute(r'''
+plots, plotsByIndex = {}, {}
+local nextIndex = 0
+local function addPlot(x, y, isVisible)
+    local plot = {
+        x=x, y=y, index=nextIndex, visible=isVisible, owner=-1,
+        terrain=0, feature=-1, resource=-1, improvement=-1, district=-1,
+        hills=false, river=false, coastal=false, pillaged=false, route=-1,
+        yields={4.75,2.5,-0.75,0.125,-0.5,0},
+    }
+    nextIndex = nextIndex + 1
+    function plot:GetIndex() return self.index end
+    function plot:GetTerrainType() return self.terrain end
+    function plot:IsHills() return self.hills end
+    function plot:IsRiver() return self.river end
+    function plot:IsCoastalLand() return self.coastal end
+    function plot:GetOwner() return self.owner end
+    function plot:GetFeatureType() return self.feature end
+    function plot:GetResourceType() return self.resource end
+    function plot:GetImprovementType() return self.improvement end
+    function plot:IsImprovementPillaged() return self.pillaged end
+    function plot:IsFreshWater()
+        assert(self.visible, "fogged fresh water must not be read")
+        return true
+    end
+    function plot:GetYield(kind)
+        assert(self.visible, "fogged yields must not be read")
+        return self.yields[kind + 1]
+    end
+    function plot:GetDistrictType() return self.district end
+    function plot:GetRouteType() return self.route end
+    plots[x..","..y], plotsByIndex[nextIndex - 1] = plot, plot
+    return plot
+end
+visiblePlot = addPlot(4, 5, true)
+visiblePlot.owner = 1
+visiblePlot.feature = 1
+visiblePlot.resource = 2
+visiblePlot.improvement = 3
+visiblePlot.district = 4
+visiblePlot.hills = true
+visiblePlot.river = true
+visiblePlot.pillaged = true
+visiblePlot.route = 4
+fogPlot = addPlot(4, 4, false)
+Game = {GetLocalPlayer=function() return 0 end}
+Locale = {Lookup=function(value) return value end}
+GameInfo = {
+    Terrains={[0]={TerrainType="TERRAIN_GRASSLAND"}},
+    Features={[1]={FeatureType="FEATURE_FOREST",MovementChange=2}},
+    Resources={[2]={ResourceType="RESOURCE_IRON",ResourceClassType="RESOURCECLASS_STRATEGIC"}},
+    Improvements={[3]={ImprovementType="IMPROVEMENT_MINE"}},
+    Districts={[4]={DistrictType="DISTRICT_CAMPUS"}},
+    Units={[5]={UnitType="UNIT_WARRIOR"},[6]={UnitType="UNIT_SCOUT"}},
+    Technologies={},
+}
+local ownUnit = {GetX=function() return 4 end,GetY=function() return 5 end,GetType=function() return 5 end}
+local rivalUnit = {GetX=function() return 4 end,GetY=function() return 5 end,GetType=function() return 6 end}
+local function units(rows)
+    return {Members=function() return ipairs(rows) end}
+end
+Players = {
+    [0]={
+        IsAlive=function() return true end,IsMajor=function() return true end,
+        GetTechs=function() return {HasTech=function() return true end} end,
+        GetUnits=function() return units({ownUnit}) end,
+    },
+    [1]={
+        IsAlive=function() return true end,IsMajor=function() return false end,
+        GetUnits=function() return units({rivalUnit}) end,
+    },
+}
+ownerName = "Rome|\"Quoted\"\nRome"
+PlayerConfigurations = {
+    [1]={GetCivilizationShortDescription=function() return ownerName end},
+}
+PlayersVisibility = {[0]={
+    IsRevealed=function(_, index) return plotsByIndex[index] ~= nil end,
+    IsVisible=function(_, index) return plotsByIndex[index].visible end,
+}}
+Map = {GetPlot=function(x, y) return plots[x..","..y] end}
+''')
+
+    async def execute_read(self, source):
+        self.calls.append(source)
+        self.rows.clear()
+        self.lua.execute(source)
+        return [row for row in self.rows if row != lq.SENTINEL]
+
+
+def read_area(conn):
+    return asyncio.run(GameState(conn).get_map_area(4, 5, radius=1))
+
+
+def test_lua51_json_rows_preserve_all_tile_fields_and_escaped_text():
+    conn = MapAreaConn()
+    fog, visible = read_area(conn)
+    assert len(conn.calls) == 1
+    assert conn.rows[-2].startswith("MAP_JSON|")
+    assert (visible.x, visible.y, visible.terrain) == (4, 5, "TERRAIN_GRASSLAND")
+    assert visible.feature == "FEATURE_FOREST"
+    assert visible.resource == "RESOURCE_IRON" and visible.resource_class == "strategic"
+    assert visible.is_hills and visible.is_river and visible.is_fresh_water
+    assert not visible.is_coastal
+    assert visible.improvement == "IMPROVEMENT_MINE" and visible.is_pillaged
+    assert visible.owner_id == 1 and visible.owner_name == 'Rome|"Quoted"\nRome:CS'
+    assert visible.yields == (4.75, 2.5, -0.75, 0.125, -0.5, 0)
+    assert visible.units == ['Rome|"Quoted"\nRome SCOUT']
+    assert visible.own_units == ["WARRIOR"]
+    assert visible.district == "DISTRICT_CAMPUS"
+    assert visible.route_type == 4 and visible.movement_cost == 1
+    assert fog.visibility == "revealed" and fog.yields is None
+    assert fog.units is None and fog.own_units is None
+    assert fog.feature is None and fog.resource is None and fog.improvement is None
+    assert fog.owner_id == -1 and fog.owner_name is None
+    assert not fog.is_fresh_water and fog.route_type == -1 and fog.movement_cost == 1
+
+
+def test_lua51_visible_zero_yields_do_not_become_unknown():
+    conn = MapAreaConn()
+    conn.lua.execute("visiblePlot.yields={0,0,0,0,0,0}")
+    _, visible = read_area(conn)
+    assert visible.yields == (0, 0, 0, 0, 0, 0)
+
+
+def test_lua51_nonfinite_yield_is_rejected_not_silently_unknown():
+    conn = MapAreaConn()
+    conn.lua.execute("visiblePlot.yields[1]=0/0")
+    with pytest.raises(ValueError, match="map yield"):
+        read_area(conn)

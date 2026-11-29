@@ -7,6 +7,7 @@ from civ_mcp.lua._helpers import (
     _LUA_YIELD_LABELS,
     _lua_get_unit,
 )
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua.models import TradeDestination, TraderInfo, TradeRouteStatus
 
 
@@ -28,8 +29,8 @@ print("{SENTINEL}")
 
 
 def build_trade_routes_query() -> str:
-    return (
-        """
+    return (LUA_JSON + _LUA_YIELD_LABELS + "\n" + _LUA_FMT_Y + r"""
+local rows,emit=rowSink()
 local me = Game.GetLocalPlayer()
 local pTrade = Players[me]:GetTrade()
 local cap = pTrade:GetOutgoingRouteCapacity()
@@ -37,11 +38,6 @@ local tm = Game.GetTradeManager()
 local qm = Game.GetQuestsManager()
 local tradeQI = GameInfo.Quests["QUEST_SEND_TRADE_ROUTE"]
 local tradeQIdx = tradeQI and tradeQI.Index or -1
-"""
-        + _LUA_YIELD_LABELS
-        + "\n"
-        + _LUA_FMT_Y
-        + """
 local traderUIDs = {}
 for _, unit in Players[me]:GetUnits():Members() do
     local x = unit:GetX()
@@ -111,7 +107,7 @@ for _, city in Players[me]:GetCities():Members() do
                 end
                 local oy = fmtY(r.OriginYields)
                 local dy = fmtY(r.DestinationYields)
-                print("ROUTE|" .. tid .. "|" .. origName .. "|" .. destName .. "|" .. ownerName .. "|" .. (isDom and "1" or "0") .. "|" .. (isCS and "1" or "0") .. "|" .. (hasQ and "1" or "0") .. "|" .. (hasTP and "1" or "0") .. "|" .. pOut .. "|" .. relOut .. "|" .. pIn .. "|" .. relIn .. "|" .. oy .. "|" .. dy)
+                emit("ROUTE", tid, origName, destName, ownerName, isDom, isCS, hasQ, hasTP, pOut, relOut, pIn, relIn, oy, dy)
             end
         end
     end)
@@ -130,21 +126,22 @@ for _, unit in Players[me]:GetUnits():Members() do
             if uInfo and uInfo.MakeTradeRoute then
                 local uid = unit:GetID()
                 if not routedTraders[uid] then
-                    print("IDLE_TRADER|" .. uid .. "|" .. x .. "," .. unit:GetY())
+                    emit("IDLE_TRADER", uid, x .. "," .. unit:GetY())
                 end
             end
         end
     end
 end
-print("TRADE_STATUS|" .. cap .. "|" .. activeCount .. "|" .. ghostCount)
+emit("TRADE_STATUS", cap, activeCount, ghostCount)
+print("TRADE_ROUTES_JSON|"..encode({schema_version=1,rows=rows}))
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
-    )
+""").replace("{SENTINEL}", SENTINEL)
 
 
 def build_trade_destinations_query(unit_index: int) -> str:
-    return f"""
-local destRows = {{}}
+    return (LUA_JSON + f"""
+local rows,emit=rowSink()
+local destRows,emitDest=rowSink()
 local function nativeBoolean(value)
     if type(value) ~= "boolean" then error("Native boolean is unknown") end
     return value
@@ -227,7 +224,7 @@ local function enrichDest(i, city, cx, cy, isDom)
         local d3 = tm:CalculateDestinationYieldsFromModifiers(me, origCID, i, city:GetID())
         dy = fmtFlat(sumFlat(d1, d2, d3))
     end)
-    table.insert(destRows, "TDEST|" .. Locale.Lookup(city:GetName()) .. "|" .. civ .. "|" .. cx .. "," .. cy .. "|" .. (isDom and "1" or "0") .. "|" .. (isCS and "1" or "0") .. "|" .. (hasQ and "1" or "0") .. "|" .. (hasTP and "1" or "0") .. "|" .. pOut .. "|" .. relName .. "|" .. pIn .. "|" .. relIn .. "|" .. oy .. "|" .. dy)
+    emitDest("TDEST", Locale.Lookup(city:GetName()), civ, cx .. "," .. cy, isDom, isCS, hasQ, hasTP, pOut, relName, pIn, relIn, oy, dy)
 end
 local diplo = Players[me]:GetDiplomacy()
 local visibility = PlayersVisibility[me]
@@ -257,13 +254,14 @@ return #destRows > 0 and "AVAILABLE" or "EMPTY", ""
 end
 local ok, status, reason = pcall(collectDestinations)
 if not ok then
-    print("TDEST_STATUS|UNKNOWN|Native candidate facts could not be read; no destinations returned")
+    emit("TDEST_STATUS", "UNKNOWN", "Native candidate facts could not be read; no destinations returned")
 else
-    print("TDEST_STATUS|" .. status .. "|" .. reason)
-    for _, row in ipairs(destRows) do print(row) end
+    emit("TDEST_STATUS", status, reason)
+    for _, row in ipairs(destRows) do rows[#rows+1]=row end
 end
-print("{SENTINEL}")
-"""
+print("TRADE_DESTINATIONS_JSON|"..encode({{schema_version=1,rows=rows}}))
+print("{{SENTINEL}}")
+""").replace("{SENTINEL}", SENTINEL)
 
 
 def _parse_compact_yields(s: str) -> str:
@@ -299,114 +297,93 @@ def _parse_compact_yields(s: str) -> str:
     return " ".join(parts)
 
 
+def _records(lines: list[str], prefix: str) -> list[list]:
+    if any(line.startswith(prefix + "|") for line in lines):
+        return decode_rows(lines, prefix)
+    return [line.split("|") for line in lines]
+
+
+def _flag(value) -> bool:
+    return value is True or value == "1"
+
+
+def _pressure(value) -> float:
+    return float(value) if value not in ("", None) else 0.0
+
+
+def _xy(value: str) -> tuple[int, int]:
+    parts = value.split(",")
+    return int(parts[0]), int(parts[1])
+
+
+def _trade_facts(parts: list, start: int) -> dict:
+    return {
+        "is_domestic": _flag(parts[start]),
+        "is_city_state": _flag(parts[start + 1]),
+        "has_quest": _flag(parts[start + 2]),
+        "pressure_out": _pressure(parts[start + 4]),
+        "religion_out": parts[start + 5],
+        "pressure_in": _pressure(parts[start + 6]),
+        "religion_in": parts[start + 7],
+        "origin_yields": _parse_compact_yields(parts[start + 8]),
+        "dest_yields": _parse_compact_yields(parts[start + 9]),
+    }
+
+
+def _destination(parts: list) -> TradeDestination:
+    if len(parts) < 5 or len(parts[3].split(",")) != 2:
+        raise ValueError("Malformed destination row")
+    x, y = _xy(parts[3])
+    base = {"city_name": parts[1], "owner_name": parts[2], "x": x, "y": y}
+    if len(parts) < 14:
+        return TradeDestination(**base, is_domestic=_flag(parts[4]))
+    return TradeDestination(
+        **base, has_trading_post=_flag(parts[7]), **_trade_facts(parts, 4)
+    )
+
+
 def parse_trade_routes_response(lines: list[str]) -> TradeRouteStatus:
-    capacity = 0
-    active = 0
-    ghost = 0
+    capacity = active = ghost = 0
     traders: list[TraderInfo] = []
-    for line in lines:
-        if line.startswith("TRADE_STATUS|"):
-            parts = line.split("|")
-            if len(parts) >= 4:
-                capacity = int(parts[1])
-                active = int(parts[2])
-                ghost = int(parts[3])
-        elif line.startswith("ROUTE|"):
-            parts = line.split("|")
-            if len(parts) >= 15:
-                uid = int(parts[1])
-                traders.append(
-                    TraderInfo(
-                        unit_id=uid,
-                        x=0,
-                        y=0,
-                        has_moves=False,
-                        on_route=True,
-                        route_origin=parts[2],
-                        route_dest=parts[3],
-                        route_owner=parts[4],
-                        is_domestic=parts[5] == "1",
-                        is_city_state=parts[6] == "1",
-                        has_quest=parts[7] == "1",
-                        origin_yields=_parse_compact_yields(parts[13]),
-                        dest_yields=_parse_compact_yields(parts[14]),
-                        pressure_out=float(parts[9]) if parts[9] else 0.0,
-                        religion_out=parts[10],
-                        pressure_in=float(parts[11]) if parts[11] else 0.0,
-                        religion_in=parts[12],
-                    )
-                )
-        elif line.startswith("IDLE_TRADER|"):
-            parts = line.split("|")
-            if len(parts) >= 3:
-                uid = int(parts[1])
-                xy = parts[2].split(",")
-                traders.append(
-                    TraderInfo(
-                        unit_id=uid,
-                        x=int(xy[0]),
-                        y=int(xy[1]),
-                        has_moves=True,
-                        on_route=False,
-                    )
-                )
+    for parts in _records(lines, "TRADE_ROUTES_JSON"):
+        tag = parts[0]
+        if tag == "TRADE_STATUS" and len(parts) >= 4:
+            capacity, active, ghost = int(parts[1]), int(parts[2]), int(parts[3])
+        elif tag == "ROUTE" and len(parts) >= 15:
+            traders.append(TraderInfo(
+                unit_id=int(parts[1]), x=0, y=0, has_moves=False, on_route=True,
+                route_origin=parts[2], route_dest=parts[3], route_owner=parts[4],
+                **_trade_facts(parts, 5),
+            ))
+        elif tag == "IDLE_TRADER" and len(parts) >= 3:
+            x, y = _xy(parts[2])
+            traders.append(TraderInfo(
+                unit_id=int(parts[1]), x=x, y=y, has_moves=True, on_route=False
+            ))
     return TradeRouteStatus(
         capacity=capacity, active_count=active, traders=traders, ghost_count=ghost
     )
 
 
 def parse_trade_destinations_response(lines: list[str]) -> list[TradeDestination]:
-    receipts = [line for line in lines if line.startswith("TDEST_STATUS|")]
+    records = _records(lines, "TRADE_DESTINATIONS_JSON")
+    receipts = [parts for parts in records if parts[0] == "TDEST_STATUS"]
     if len(receipts) > 1:
         raise ValueError("TRADE_DESTINATIONS_UNKNOWN|Conflicting native query receipts")
     status = None
     if receipts:
-        parts = receipts[0].split("|", 2)
-        status = parts[1]
-        reason = parts[2] if len(parts) > 2 else "Native candidate facts are unknown"
+        parts = receipts[0]
+        status = parts[1] if len(parts) > 1 else ""
+        reason = ("|".join(str(value) for value in parts[2:]) if len(parts) > 2
+                  else "Native candidate facts are unknown")
         if status == "UNAVAILABLE":
             raise ValueError("TRADE_DESTINATIONS_UNAVAILABLE|" + reason)
         if status not in {"AVAILABLE", "EMPTY"}:
             raise ValueError("TRADE_DESTINATIONS_UNKNOWN|" + reason)
     results: list[TradeDestination] = []
     try:
-        for line in lines:
-            if line.startswith("TDEST|"):
-                parts = line.split("|")
-                if len(parts) < 5 or len(parts[3].split(",")) != 2:
-                    raise ValueError("Malformed destination row")
-                if len(parts) >= 14:
-                    coords = parts[3].split(",")
-                    results.append(
-                        TradeDestination(
-                            city_name=parts[1],
-                            owner_name=parts[2],
-                            x=int(coords[0]),
-                            y=int(coords[1]),
-                            is_domestic=parts[4] == "1",
-                            is_city_state=parts[5] == "1",
-                            has_quest=parts[6] == "1",
-                            has_trading_post=parts[7] == "1",
-                            origin_yields=_parse_compact_yields(parts[12]),
-                            dest_yields=_parse_compact_yields(parts[13]),
-                            pressure_out=float(parts[8]) if parts[8] else 0.0,
-                            religion_out=parts[9],
-                            pressure_in=float(parts[10]) if parts[10] else 0.0,
-                            religion_in=parts[11],
-                        )
-                    )
-                elif len(parts) >= 5:
-                    coords = parts[3].split(",")
-                    results.append(
-                        TradeDestination(
-                            city_name=parts[1],
-                            owner_name=parts[2],
-                            x=int(coords[0]),
-                            y=int(coords[1]),
-                            is_domestic=parts[4] == "1",
-                        )
-                    )
-    except (ValueError, IndexError) as exc:
+        results = [_destination(parts) for parts in records if parts[0] == "TDEST"]
+    except (ValueError, IndexError, TypeError) as exc:
         raise ValueError("TRADE_DESTINATIONS_UNKNOWN|Malformed native destination row") from exc
     if status == "EMPTY" and results:
         raise ValueError("TRADE_DESTINATIONS_UNKNOWN|Empty receipt contains destinations")

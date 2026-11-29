@@ -112,9 +112,6 @@ class HelpRequested(Exception):
 _SIMPLE_COMMANDS: dict[str, tuple[tuple[str, str, str], ...]] = {
     "unit": (
         ("list", "get_units", "List current units and native IDs."),
-        ("skip-remaining", "skip_remaining_units", "Skip current ready units; preserve standing orders and inspect each native outcome."),
-        ("tasks", "get_builder_tasks", "Read builder tasks and current improvements."),
-        ("artifact-choices", "get_artifact_choices", "Read the next native artifact choice; no automatic selection or pending confirmation."),
     ),
     "city": (("list", "get_cities", "Read owned city IDs/status and each city's native majority religion; pressure is separate."),),
     "research": (("show", "get_tech_civics", "Read available and current technologies/civics."),),
@@ -188,6 +185,19 @@ _SIMPLE_REPORTS: dict[str, tuple[tuple[str, str, str, dict], ...]] = {
 }
 
 
+def argument(*names, **kwargs):
+    return names, kwargs
+
+
+def add_arguments(parser, *specs):
+    for names, kwargs in specs:
+        parser.add_argument(*names, **kwargs)
+
+
+def entity_argument(name):
+    return argument(name, type=int, help="Native ID from this session's current state query")
+
+
 def domain_parser(group: str):
     from civ_mcp.cli import Parser
 
@@ -203,7 +213,7 @@ def domain_parser(group: str):
         epilog="Foreground session command; retains the same MCP process. Use help TOPIC COMMAND or TOPIC COMMAND --help; docs/cli.md is the short guide index.")
     commands = root.add_subparsers(required=True)
 
-    def command(name, tool, description):
+    def command(name, tool, description, *arguments):
         mutation = not operation(tool).readonly
         basic_notes = ("Query current state first. Preview with --dry-run; actual execution sends once through Runtime. "
                        "Unknown outcomes require inspection of pending, never automatic replay." if mutation else
@@ -215,14 +225,16 @@ def domain_parser(group: str):
             mode = child.add_mutually_exclusive_group()
             mode.add_argument("--dry-run", action="store_true", help="Validate schema and emit a plan; never send the target tool")
             mode.add_argument("--execute", action="store_true", help="Explicitly authorize static preview followed by one call; Runtime still checks pending and game rules, never retries")
+        add_arguments(child, *arguments)
         return child
 
     def coordinates(child):
-        child.add_argument("--x", dest="target_x", type=int, default=argparse.SUPPRESS, help="Target X; requires --y")
-        child.add_argument("--y", dest="target_y", type=int, default=argparse.SUPPRESS, help="Target Y; requires --x")
+        add_arguments(child,
+            argument("--x", dest="target_x", type=int, default=argparse.SUPPRESS, help="Target X; requires --y"),
+            argument("--y", dest="target_y", type=int, default=argparse.SUPPRESS, help="Target Y; requires --x"))
 
     def entity(child, name):
-        child.add_argument(name, type=int, help="Native ID from this session's current state query")
+        add_arguments(child, entity_argument(name))
 
     def action_arguments(child, tool, action):
         spec = (UNIT_ACTIONS if tool == "unit_action" else CITY_ACTIONS)[action]
@@ -235,7 +247,7 @@ def domain_parser(group: str):
                 child.add_argument(field, type=int, nargs="?", default=argparse.SUPPRESS,
                                    help="Expected visible city coordinate; supply both coordinates")
 
-    def report(name, section, description, *, pagination=True, since=False, player=False):
+    def report(name, section, description, *arguments, pagination=True, since=False, player=False):
         child = command(name, "get_public_report", description)
         child.set_defaults(section=section)
         if pagination:
@@ -245,11 +257,11 @@ def domain_parser(group: str):
             child.add_argument("--since-turn", dest="since_turn", type=int, default=0)
         if player:
             child.add_argument("--player", dest="target_player", type=int, default=-1)
+        add_arguments(child, *arguments)
         return child
 
     def unit_act(name, description, action_name=None):
-        child = command(name, "unit_action", description)
-        entity(child, "unit_id")
+        child = command(name, "unit_action", description, entity_argument("unit_id"))
         act = action_name or name.replace("-", "_")
         child.set_defaults(action=act)
         action_arguments(child, "unit_action", act)
@@ -261,14 +273,17 @@ def domain_parser(group: str):
         report(name, section, desc, **kw)
 
     if group == "unit":
-        preview = command("combat-preview", "get_combat_preview", "Read native strength/damage estimates and Runtime current-turn preflight; never attack or confirm pending.")
-        entity(preview, "unit_id")
-        preview.add_argument("target_x", type=int)
-        preview.add_argument("target_y", type=int)
-        preview.add_argument("--dry-run", action="store_true", help="Validate schema only; do not query native eligibility or simulate combat")
+        command("combat-preview", "get_combat_preview", "Read native strength/damage estimates and Runtime current-turn preflight; never attack or confirm pending.",
+            entity_argument("unit_id"), argument("target_x", type=int), argument("target_y", type=int),
+            argument("--dry-run", action="store_true", help="Validate schema only; do not query native eligibility or simulate combat"))
+        for name in ("move", "rebase"):
+            unit_act(name, "Move one unit to a queried coordinate." if name == "move"
+                     else "Rebase one aircraft to a native eligible city, airfield or carrier.", name)
+        action = command("action", "unit_action", "Issue one explicit native unit action; prefer a specific unit subcommand when available.",
+            entity_argument("unit_id"), argument("action", help="Native action name; specific unit subcommands cover the common supported actions"))
+        coordinates(action)
+        action.add_argument("--improvement", default=argparse.SUPPRESS, help="Improvement ID for construction")
         for name, desc in (
-            ("move", "Move one unit to a queried coordinate."),
-            ("rebase", "Rebase one aircraft to a native eligible city, airfield or carrier."),
             ("attack", "Attack a visible hostile unit or city; city combat confirms defense damage or capture."),
             ("skip", "Skip one unit."),
             ("fortify", "Fortify one unit."),
@@ -276,208 +291,187 @@ def domain_parser(group: str):
             ("improve", "Build on the unit's tile, or supply --x and --y for adjacent construction such as a mountain tunnel."),
         ):
             unit_act(name, desc, name)
-        action = command("action", "unit_action", "Issue one explicit native unit action; prefer a specific unit subcommand when available.")
-        entity(action, "unit_id")
-        action.add_argument("action", help="Native action name; specific unit subcommands cover the common supported actions")
-        coordinates(action)
-        action.add_argument("--improvement", default=argparse.SUPPRESS, help="Improvement ID for construction")
+        command("skip-remaining", "skip_remaining_units", "Skip current ready units; preserve standing orders and inspect each native outcome.")
         for name, tool, desc in (
             ("promotions", "get_unit_promotions", "Read this unit's native promotion options."),
             ("promote", "promote_unit", "Choose one promotion returned by unit promotions."),
             ("upgrade", "upgrade_unit", "Upgrade this unit; costs gold/resources and movement."),
             ("path", "get_pathing_estimate", "Estimate a path to a queried coordinate; does not move the unit."),
         ):
-            child = command(name, tool, desc)
-            entity(child, "unit_id")
+            child = command(name, tool, desc, entity_argument("unit_id"))
             if name == "promote":
                 child.add_argument("promotion_type", help="Native promotion type from unit promotions")
             elif name == "path":
                 child.add_argument("target_x", type=int)
                 child.add_argument("target_y", type=int)
+        command("tasks", "get_builder_tasks", "Read builder tasks and current improvements.")
         for name in ("cancel-move", "pillage", "excavate", "found-city", "repair", "remove-improvement",
                      "remove-feature", "build-route", "automate", "alert", "sleep", "delete",
                      "activate", "sacrifice-charges", "spread-religion", "launch-inquisition",
                      "condemn-heretic", "remove-heresy", "trade-route", "teleport", "religious-attack"):
             unit_act(name, "Permanently disband this unit; native removal must be confirmed." if name == "delete"
                      else f"Explicitly {name} with one unit through the existing Runtime.")
-        artifact = command("choose-artifact", "choose_artifact", "Explicitly choose a player for the exact pending artifact; confirms its new owned slot.")
-        entity(artifact, "unit_id")
-        artifact.add_argument("artifact_index", type=int)
-        artifact.add_argument("player_id", type=int)
-        entity(command("formations", "get_unit_formations", "Read escort/military formation state and native eligible target IDs."), "unit_id")
+        command("artifact-choices", "get_artifact_choices", "Read the next native artifact choice; no automatic selection or pending confirmation.")
+        command("choose-artifact", "choose_artifact", "Explicitly choose a player for the exact pending artifact; confirms its new owned slot.",
+            entity_argument("unit_id"), argument("artifact_index", type=int), argument("player_id", type=int))
+        command("formations", "get_unit_formations", "Read escort/military formation state and native eligible target IDs.", entity_argument("unit_id"))
         for name in ("link", "unlink", "corps", "army"):
             child = command(name, "set_unit_formation",
                             "Merge two eligible units into a corps/army; consumes one unit." if name in {"corps", "army"}
-                            else "Link or unlink an escort formation; preserves the units.")
-            entity(child, "unit_id")
+                            else "Link or unlink an escort formation; preserves the units.", entity_argument("unit_id"))
             child.set_defaults(action=name)
             if name != "unlink":
                 entity(child, "target_unit_id")
     elif group == "city":
-        workforce = command("workforce", "get_city_workforce", "Read native working/locked citizens, plot capacity and yields for one city; no assignments.")
-        entity(workforce, "city_id")
-        workforce.add_argument("--view", choices=("brief", "structured", "evidence"), default=argparse.SUPPRESS)
+        command("workforce", "get_city_workforce", "Read native working/locked citizens, plot capacity and yields for one city; no assignments.",
+            entity_argument("city_id"), argument("--view", choices=("brief", "structured", "evidence"), default=argparse.SUPPRESS))
         for name, tool, desc in (
             ("growth", "get_city_growth", "Explain native growth turns, housing/amenities and modifier units; no city ID reads all owned cities."),
             ("yields", "get_city_yields", "Read built-district native yields and current Rationalism conditions; no city ID reads all owned cities."),
         ):
-            c = command(name, tool, desc)
-            c.add_argument("city_id", nargs="?", type=int, default=argparse.SUPPRESS)
-            c.add_argument("--view", choices=("brief", "structured", "evidence"), default=argparse.SUPPRESS)
-        production = command("production", "get_city_production", "Read production and currency-specific purchase prices, eligibility and reasons.")
-        entity(production, "city_id")
-        production.add_argument("--item-type", choices=("UNIT", "BUILDING"), default=argparse.SUPPRESS)
-        production.add_argument("--item", dest="item_name", default=argparse.SUPPRESS,
-                                help="Inspect this exact item, including currently unavailable items; pair with --item-type")
-        production.add_argument("--view", choices=("brief", "structured"), default=argparse.SUPPRESS)
-        set_prod = command("set-production", "set_city_production", "Choose one production item.")
-        entity(set_prod, "city_id")
-        set_prod.add_argument("item_type", choices=("UNIT", "BUILDING", "DISTRICT", "PROJECT"))
-        set_prod.add_argument("item_name", help="Native item ID from city production")
+            command(name, tool, desc, argument("city_id", nargs="?", type=int, default=argparse.SUPPRESS),
+                        argument("--view", choices=("brief", "structured", "evidence"), default=argparse.SUPPRESS))
+        command("production", "get_city_production", "Read production and currency-specific purchase prices, eligibility and reasons.",
+            entity_argument("city_id"), argument("--item-type", choices=("UNIT", "BUILDING"), default=argparse.SUPPRESS),
+            argument("--item", dest="item_name", default=argparse.SUPPRESS,
+                     help="Inspect this exact item, including currently unavailable items; pair with --item-type"),
+            argument("--view", choices=("brief", "structured"), default=argparse.SUPPRESS))
+        set_prod = command("set-production", "set_city_production", "Choose one production item.", entity_argument("city_id"),
+            argument("item_type", choices=("UNIT", "BUILDING", "DISTRICT", "PROJECT")),
+            argument("item_name", help="Native item ID from city production"))
         coordinates(set_prod)
-        attack = command("attack", "city_action", "Fire once at a visible target; requires eligible city defenses.")
-        entity(attack, "city_id")
+        attack = command("attack", "city_action", "Fire once at a visible target; requires eligible city defenses.", entity_argument("city_id"))
         action_arguments(attack, "city_action", "attack")
         attack.set_defaults(action="attack")
-        decision = command("decision", "city_action", "Explicitly keep, reject, raze or liberate a city with a current native decision.")
-        entity(decision, "city_id")
-        decision.add_argument("action", choices=tuple(n for n in CITY_ACTIONS if n != "attack"))
-        district = command("district", "get_district_advisor", "Read native district placement candidates and adjacency.")
-        entity(district, "city_id")
-        district.add_argument("district_type", help="Native district type, for example DISTRICT_CAMPUS")
-        focus = command("focus", "set_city_focus", "Change citizen yield priority; default clears focus.")
-        entity(focus, "city_id")
-        focus.add_argument("focus", choices=("food", "production", "gold", "science", "culture", "faith", "default"))
-        buy = command("buy", "purchase_item", "Purchase an item immediately; spends gold or faith.")
-        entity(buy, "city_id")
-        buy.add_argument("item_type", choices=("UNIT", "BUILDING"))
-        buy.add_argument("item_name", help="Native item ID from city production")
-        buy.add_argument("--yield", dest="yield_type", choices=("YIELD_GOLD", "YIELD_FAITH"), default="YIELD_GOLD")
-        wonder = command("wonder", "get_wonder_advisor", "Read native placement candidates for one wonder.")
-        entity(wonder, "city_id")
-        wonder.add_argument("wonder_name")
-        entity(command("tiles", "get_purchasable_tiles", "Read purchasable tiles and native gold costs."), "city_id")
-        tile = command("buy-tile", "purchase_tile", "Buy a currently purchasable tile with gold.")
-        entity(tile, "city_id")
-        tile.add_argument("x", type=int)
-        tile.add_argument("y", type=int)
+        command("decision", "city_action", "Explicitly keep, reject, raze or liberate a city with a current native decision.",
+            entity_argument("city_id"), argument("action", choices=tuple(n for n in CITY_ACTIONS if n != "attack")))
+        command("district", "get_district_advisor", "Read native district placement candidates and adjacency.",
+            entity_argument("city_id"), argument("district_type", help="Native district type, for example DISTRICT_CAMPUS"))
+        command("focus", "set_city_focus", "Change citizen yield priority; default clears focus.", entity_argument("city_id"),
+            argument("focus", choices=("food", "production", "gold", "science", "culture", "faith", "default")))
+        command("buy", "purchase_item", "Purchase an item immediately; spends gold or faith.", entity_argument("city_id"),
+            argument("item_type", choices=("UNIT", "BUILDING")), argument("item_name", help="Native item ID from city production"),
+            argument("--yield", dest="yield_type", choices=("YIELD_GOLD", "YIELD_FAITH"), default="YIELD_GOLD"))
+        command("wonder", "get_wonder_advisor", "Read native placement candidates for one wonder.",
+            entity_argument("city_id"), argument("wonder_name"))
+        command("tiles", "get_purchasable_tiles", "Read purchasable tiles and native gold costs.", entity_argument("city_id"))
+        command("buy-tile", "purchase_tile", "Buy a currently purchasable tile with gold.",
+            entity_argument("city_id"), argument("x", type=int), argument("y", type=int))
     elif group == "research":
-        choose = command("set", "set_research", "Choose a technology or civic.")
-        choose.add_argument("tech_or_civic", help="Native technology/civic ID from research show")
-        choose.add_argument("--category", choices=("tech", "civic"), default="tech")
+        command("set", "set_research", "Choose a technology or civic.",
+            argument("tech_or_civic", help="Native technology/civic ID from research show"),
+            argument("--category", choices=("tech", "civic"), default="tech"))
     elif group == "save":
         for name, tool, desc in (
             ("create", "save_game", "Save to an independent name; existing ordinary files may be overwritten."),
             ("reload", "reload_game_save", "Return to menu and load a verified save; discards unsaved changes."),
             ("load", "load_game_save", "Load a verified save from the main menu; does not exit an active game."),
         ):
-            child = command(name, tool, desc)
-            child.add_argument("save_name", help="Exact save name; keep baselines and retained checkpoints unchanged")
+            child = command(name, tool, desc,
+                argument("save_name", help="Exact save name; keep baselines and retained checkpoints unchanged"))
             if name == "load":
                 child.add_argument("--source-run", dest="source_run_id", default=argparse.SUPPRESS,
                                    help="Explicit authorized historical test: original registered run ID; requires --sha256")
                 child.add_argument("--sha256", dest="expected_sha256", default=argparse.SUPPRESS,
                                    help="Exact historical checkpoint fingerprint; requires --source-run; starts a new test run")
-        command("load-index", "load_save", "Load a confirmed checkpoint from the latest save listing.").add_argument("save_index", type=int)
-        command("menu-load", "load_save_from_menu", "Load an explicit confirmed checkpoint through native FrontEnd.").add_argument("save_name")
+        command("load-index", "load_save", "Load a confirmed checkpoint from the latest save listing.", argument("save_index", type=int))
+        command("menu-load", "load_save_from_menu", "Load an explicit confirmed checkpoint through native FrontEnd.", argument("save_name"))
     elif group == "knowledge":
-        search = command("search", "search_knowledge", "Search rules by name or native ID; quote queries containing spaces.")
-        search.add_argument("query")
-        search.add_argument("--topic", default=argparse.SUPPRESS, help="Knowledge topic; validated against the real tool schema")
-        search.add_argument("--limit", type=int, default=5, help="Maximum results (1..20); default 5")
-        search.add_argument("--view", choices=("brief", "evidence"), default="brief",
-                            help="brief retains results and references environment catalogs; evidence expands the full profile")
-        show = command("show", "get_knowledge", "Read one static entry; does not establish game eligibility.")
-        show.add_argument("entry_id")
-        show.add_argument("--level", choices=("summary", "brief", "rule", "evidence"), default="summary")
+        command("search", "search_knowledge", "Search rules by name or native ID; quote queries containing spaces.",
+            argument("query"), argument("--topic", default=argparse.SUPPRESS, help="Knowledge topic; validated against the real tool schema"),
+            argument("--limit", type=int, default=5, help="Maximum results (1..20); default 5"),
+            argument("--view", choices=("brief", "evidence"), default="brief",
+                     help="brief retains results and references environment catalogs; evidence expands the full profile"))
+        command("show", "get_knowledge", "Read one static entry; does not establish game eligibility.", argument("entry_id"),
+            argument("--level", choices=("summary", "brief", "rule", "evidence"), default="summary"))
     elif group == "map":
-        area = command("area", "get_map_area", "Read known terrain and GameCore plot yields; decimals/unknown stay distinct. Radius 1..4.")
-        area.add_argument("center_x", type=int)
-        area.add_argument("center_y", type=int)
-        area.add_argument("--radius", type=int, choices=range(1, 5), default=2)
-        entity(command("settle", "get_settle_advisor", "Read settlement candidates for a currently queried settler."), "unit_id")
-        gs = command("settle-global", "get_global_settle_advisor", "Read unranked settlement terrain candidates with explicit pages and optional region.")
-        for flag in ("--limit", "--offset", "--center-x", "--center-y", "--radius"):
-            gs.add_argument(flag, type=int, default=argparse.SUPPRESS)
+        command("area", "get_map_area", "Read known terrain and GameCore plot yields; decimals/unknown stay distinct. Radius 1..4.",
+            argument("center_x", type=int), argument("center_y", type=int),
+            argument("--radius", type=int, choices=range(1, 5), default=2))
+        command("settle", "get_settle_advisor", "Read settlement candidates for a currently queried settler.", entity_argument("unit_id"))
+        command("settle-global", "get_global_settle_advisor", "Read unranked settlement terrain candidates with explicit pages and optional region.",
+            *(argument(flag, type=int, default=argparse.SUPPRESS)
+              for flag in ("--limit", "--offset", "--center-x", "--center-y", "--radius")))
         from civ_mcp.lua.public_reports import MAP_KINDS
-        search = report("search", "map-search", "Locate visible villages and revealed, resource-visible deposits/sites.")
-        search.add_argument("search_kind", choices=sorted(MAP_KINDS))
-        search.add_argument("--query", default="", help="Localized name or native resource type fragment")
-        search.add_argument("--view", choices=("brief", "structured"), default="brief", help="brief shares repeated scope once; structured retains the full native report")
+        report("search", "map-search", "Locate visible villages and revealed, resource-visible deposits/sites.",
+            argument("search_kind", choices=sorted(MAP_KINDS)),
+            argument("--query", default="", help="Localized name or native resource type fragment"),
+            argument("--view", choices=("brief", "structured"), default="brief", help="brief shares repeated scope once; structured retains the full native report"))
     elif group == "policy":
-        command("show", "get_policies", "Read policy change restrictions and current candidates; inspect one unavailable card with --policy.").add_argument("--policy", dest="policy_type", default=argparse.SUPPRESS)
-        command("set", "set_policies", "Assign explicit SLOT=POLICY_ID pairs; a changed plan must fill every final slot. Omitted slots stay unchanged.").add_argument(
-            "assignments", nargs="+", help="Pairs separated by spaces or commas; for example 0=POLICY_DISCIPLINE 1=POLICY_URBAN_PLANNING. NONE may not leave an empty changed plan.")
+        command("show", "get_policies", "Read policy change restrictions and current candidates; inspect one unavailable card with --policy.",
+            argument("--policy", dest="policy_type", default=argparse.SUPPRESS))
+        command("set", "set_policies", "Assign explicit SLOT=POLICY_ID pairs; a changed plan must fill every final slot. Omitted slots stay unchanged.",
+            argument("assignments", nargs="+", help="Pairs separated by spaces or commas; for example 0=POLICY_DISCIPLINE 1=POLICY_URBAN_PLANNING. NONE may not leave an empty changed plan."))
     elif group == "city-state":
-        command("envoy", "send_envoy", "Send one envoy; consumes one available token when confirmed.").add_argument("player_id", type=int, help="City-state player ID from city-state list")
+        command("envoy", "send_envoy", "Send one envoy; consumes one available token when confirmed.",
+            argument("player_id", type=int, help="City-state player ID from city-state list"))
     elif group == "governor":
-        command("list", "get_governors", "Read native eligible governor appointments/promotions; expand blocked choices explicitly.").add_argument("--include-ineligible", action="store_true", default=argparse.SUPPRESS)
+        command("list", "get_governors", "Read native eligible governor appointments/promotions; expand blocked choices explicitly.",
+            argument("--include-ineligible", action="store_true", default=argparse.SUPPRESS))
         for name, tool, desc in (
             ("appoint", "appoint_governor", "Appoint one governor; spends an available title."),
             ("assign", "assign_governor", "Reassign one appointed governor to an identified city."),
             ("promote", "promote_governor", "Choose one promotion; spends an available title."),
         ):
-            child = command(name, tool, desc)
-            child.add_argument("governor_type", help="Native governor type from governor list")
+            child = command(name, tool, desc, argument("governor_type", help="Native governor type from governor list"))
             if name == "assign":
                 entity(child, "city_id")
                 child.add_argument("--owner", dest="target_owner", type=int, default=argparse.SUPPRESS, help="Destination player ID (0..63); omit for the local player")
             elif name == "promote":
                 child.add_argument("promotion_type", help="Native governor promotion from governor list")
     elif group == "congress":
-        command("votes", "queue_wc_votes", "Register or submit a complete explicit JSON vote plan; unknown never replays.").add_argument("votes", help="One quoted JSON array; inspect congress show for native identifiers and costs")
+        command("votes", "queue_wc_votes", "Register or submit a complete explicit JSON vote plan; unknown never replays.",
+            argument("votes", help="One quoted JSON array; inspect congress show for native identifiers and costs"))
     elif group == "government":
-        command("change", "change_government", "Choose an unlocked government explicitly.").add_argument("government_type")
+        command("change", "change_government", "Choose an unlocked government explicitly.", argument("government_type"))
     elif group == "religion":
-        command("choose-pantheon", "choose_pantheon", "Choose one available pantheon bonus; native eligibility required.").add_argument("belief_type")
-        found = command("found", "found_religion", "Found a religion using explicitly selected native religion and belief IDs.")
-        for name in ("religion_type", "follower_belief", "founder_belief"):
-            found.add_argument(name)
+        command("choose-pantheon", "choose_pantheon", "Choose one available pantheon bonus; native eligibility required.", argument("belief_type"))
+        command("found", "found_religion", "Found a religion using explicitly selected native religion and belief IDs.",
+            *(argument(name) for name in ("religion_type", "follower_belief", "founder_belief")))
     elif group == "great-person":
-        gp = command("list", "get_great_people", "Read current Great People; optionally inspect one individual/class with complete timeline coverage.")
-        gp.add_argument("--individual", dest="individual_id", type=int, default=argparse.SUPPRESS)
-        gp.add_argument("--class", dest="class_type", default=argparse.SUPPRESS)
-        entity(command("advisor", "get_gp_advisor", "Read native activation-city suggestions for a Great Person unit."), "unit_index")
+        command("list", "get_great_people", "Read current Great People; optionally inspect one individual/class with complete timeline coverage.",
+            argument("--individual", dest="individual_id", type=int, default=argparse.SUPPRESS),
+            argument("--class", dest="class_type", default=argparse.SUPPRESS))
+        command("advisor", "get_gp_advisor", "Read native activation-city suggestions for a Great Person unit.", entity_argument("unit_index"))
         for name, tool in (("recruit", "recruit_great_person"), ("buy", "patronize_great_person"), ("reject", "reject_great_person")):
-            child = command(name, tool, "Explicitly select one current Great Person; Runtime retains unknown outcomes.")
-            entity(child, "individual_id")
+            child = command(name, tool, "Explicitly select one current Great Person; Runtime retains unknown outcomes.",
+                entity_argument("individual_id"))
             if name == "buy":
                 child.add_argument("--currency", choices=("gold", "faith"), default="gold")
     elif group == "era":
-        command("choose", "choose_dedication", "Choose an index returned by era dedications.").add_argument("dedication_index", type=int)
+        command("choose", "choose_dedication", "Choose an index returned by era dedications.", argument("dedication_index", type=int))
     elif group == "civilization":
-        ability = command("abilities", "get_knowledge", "Read a cached civilization/leader rule; current activation remains unverified.")
-        ability.add_argument("entry_id", help="Civilization/leader ID from current civilization list and knowledge search")
-        ability.add_argument("--level", choices=("summary", "brief", "rule", "evidence"), default="brief")
-        show = report("show", "encountered", "Read an encountered civilization/leader with cached ability rules.", pagination=False)
-        entity(show, "target_player")
+        command("abilities", "get_knowledge", "Read a cached civilization/leader rule; current activation remains unverified.",
+            argument("entry_id", help="Civilization/leader ID from current civilization list and knowledge search"),
+            argument("--level", choices=("summary", "brief", "rule", "evidence"), default="brief"))
+        show = report("show", "encountered", "Read an encountered civilization/leader with cached ability rules.",
+            entity_argument("target_player"), pagination=False)
         show.set_defaults(include_rules=True)
     elif group in {"technology", "civic"}:
         from civ_mcp.research_catalog import FILTERS, ALIASES
-        select = command("set", "set_research", "Select one currently available research target.")
-        select.add_argument("tech_or_civic")
+        select = command("set", "set_research", "Select one currently available research target.", argument("tech_or_civic"))
         select.set_defaults(category="tech" if group == "technology" else "civic")
-        search = command("search", "search_research", "Search cached names, unlocks and positive effect associations; no live eligibility claim.")
-        search.add_argument("query", nargs="?", default="")
+        search = command("search", "search_research", "Search cached names, unlocks and positive effect associations; no live eligibility claim.",
+            argument("query", nargs="?", default=""),
+            argument("--filter", dest="filters", choices=tuple(FILTERS) + tuple(ALIASES), action="append", default=None),
+            argument("--match", choices=("any", "all"), default="any"),
+            argument("--limit", type=int, default=20), argument("--offset", type=int, default=0))
         search.set_defaults(kind=group)
-        search.add_argument("--filter", dest="filters", choices=tuple(FILTERS) + tuple(ALIASES), action="append", default=None)
-        search.add_argument("--match", choices=("any", "all"), default="any")
-        search.add_argument("--limit", type=int, default=20)
-        search.add_argument("--offset", type=int, default=0)
     elif group == "game":
-        decision = command("decision", "get_decision_context", "Read current decision facts in one request; refuses pending and never chooses actions.")
-        decision.add_argument("--include", nargs="+", choices=("research", "diplomacy", "trade"), default=argparse.SUPPRESS)
-        decision.add_argument("--city", dest="city_ids", nargs="+", type=int, default=argparse.SUPPRESS, help="Native owned city IDs whose production choices to include")
-        decision.add_argument("--view", choices=("brief", "compact", "structured", "changes"), default=argparse.SUPPRESS,
-                              help="brief: existing reports; compact: shared headings; structured: parsed data; changes: freshly read compact facts with explicit lossless display baseline")
-        decision.add_argument("--since", default=argparse.SUPPRESS, help="With --view changes only: exact token from the previous decoded display; omitted/mismatched tokens return full current facts")
-        command("recover", "restart_and_load", "Explicit fault recovery: restart Civ6 and load a confirmed checkpoint.").add_argument("save_name")
-        command("restart-run", "restart_run", "Start a new run on an original baseline and abandon the old run, including unresolved intents.").add_argument("baseline", help="Exact original baseline authorized by the user for this task")
+        command("decision", "get_decision_context", "Read current decision facts in one request; refuses pending and never chooses actions.",
+            argument("--include", nargs="+", choices=("research", "diplomacy", "trade"), default=argparse.SUPPRESS),
+            argument("--city", dest="city_ids", nargs="+", type=int, default=argparse.SUPPRESS, help="Native owned city IDs whose production choices to include"),
+            argument("--view", choices=("brief", "compact", "structured", "changes"), default=argparse.SUPPRESS,
+                     help="brief: existing reports; compact: shared headings; structured: parsed data; changes: freshly read compact facts with explicit lossless display baseline"),
+            argument("--since", default=argparse.SUPPRESS, help="With --view changes only: exact token from the previous decoded display; omitted/mismatched tokens return full current facts"))
+        command("recover", "restart_and_load", "Explicit fault recovery: restart Civ6 and load a confirmed checkpoint.", argument("save_name"))
+        command("restart-run", "restart_run", "Start a new run on an original baseline and abandon the old run, including unresolved intents.",
+            argument("baseline", help="Exact original baseline authorized by the user for this task"))
     elif group == "diplomacy":
         for name, tool in (("respond", "respond_to_diplomacy"), ("close", "close_diplomacy_session"),
                            ("action", "send_diplomatic_action"), ("peace", "propose_peace"), ("alliance", "form_alliance")):
-            child = command(name, tool, "Explicit native diplomacy; inspect current options, then retain any unknown request.")
-            entity(child, "other_player_id")
+            child = command(name, tool, "Explicit native diplomacy; inspect current options, then retain any unknown request.",
+                entity_argument("other_player_id"))
             if name == "respond":
                 child.add_argument("response", help="Exact current native choice from diplomacy pending")
             elif name == "action":
@@ -485,23 +479,21 @@ def domain_parser(group: str):
             elif name == "alliance":
                 child.add_argument("--type", dest="alliance_type", choices=("MILITARY", "RESEARCH", "CULTURAL", "ECONOMIC", "RELIGIOUS"), default="MILITARY")
     elif group == "trade":
-        entity(command("destinations", "get_trade_destinations", "Read this trader's currently valid destination coordinates."), "unit_id")
-        entity(command("options", "get_trade_options", "Read native deal/relationship options for an encountered civilization."), "other_player_id")
-        response = command("respond", "respond_to_trade", "Explicitly accept or reject current verified terms; unknown retains the original terms.")
-        entity(response, "other_player_id")
+        command("destinations", "get_trade_destinations", "Read this trader's currently valid destination coordinates.", entity_argument("unit_id"))
+        command("options", "get_trade_options", "Read native deal/relationship options for an encountered civilization.", entity_argument("other_player_id"))
+        response = command("respond", "respond_to_trade", "Explicitly accept or reject current verified terms; unknown retains the original terms.",
+            entity_argument("other_player_id"))
         choice = response.add_mutually_exclusive_group(required=True)
         choice.add_argument("--accept", dest="accept", action="store_true")
         choice.add_argument("--reject", dest="accept", action="store_false")
         response.add_argument("--fingerprint", dest="expected_fingerprint", default=argparse.SUPPRESS, help="Reviewed fingerprint from trade pending, required with --accept")
-        negotiate = command("negotiate", "negotiate_incoming_trade", "Evaluate/edit existing incoming gold entries; never concludes a deal.")
-        entity(negotiate, "other_player_id")
-        negotiate.add_argument("--fingerprint", dest="expected_fingerprint", required=True)
-        negotiate.add_argument("--mode", choices=("inspect", "equalize"), default="inspect")
+        negotiate = command("negotiate", "negotiate_incoming_trade", "Evaluate/edit existing incoming gold entries; never concludes a deal.",
+            entity_argument("other_player_id"), argument("--fingerprint", dest="expected_fingerprint", required=True),
+            argument("--mode", choices=("inspect", "equalize"), default="inspect"))
         for name in ("our_gold", "their_gold", "our_gpt", "their_gpt"):
             negotiate.add_argument("--" + name.replace("_", "-"), dest=name, type=int, default=argparse.SUPPRESS)
-        propose = command("propose", "propose_trade", "Explicitly preview or send a complete AI-country deal; human seats are unsupported.")
-        entity(propose, "other_player_id")
-        propose.add_argument("--mode", choices=("test", "send"), default="send")
+        propose = command("propose", "propose_trade", "Explicitly preview or send a complete AI-country deal; human seats are unsupported.",
+            entity_argument("other_player_id"), argument("--mode", choices=("test", "send"), default="send"))
         for side in ("offer", "request"):
             for field in ("gold", "gold_per_turn", "favor"):
                 name = side + "_" + field
@@ -511,17 +503,14 @@ def domain_parser(group: str):
         propose.add_argument("--joint-war-target", type=int, default=0)
         propose.add_argument("--joint-war-type", type=int, default=argparse.SUPPRESS)
     elif group == "spy":
-        action = command("action", "spy_action", "Explicitly assign a native spy action and destination.")
-        entity(action, "unit_id")
-        action.add_argument("action", help="Native mission/action from spy list")
-        action.add_argument("target_x", type=int)
-        action.add_argument("target_y", type=int)
+        command("action", "spy_action", "Explicitly assign a native spy action and destination.",
+            entity_argument("unit_id"), argument("action", help="Native mission/action from spy list"),
+            argument("target_x", type=int), argument("target_y", type=int))
     elif group == "developer":
-        lua = command("lua", "run_lua", "Run arbitrary diagnostic Lua only in an explicitly enabled developer session.")
-        lua.add_argument("code")
-        lua.add_argument("--context", choices=("gamecore", "ingame"), default="gamecore")
+        command("lua", "run_lua", "Run arbitrary diagnostic Lua only in an explicitly enabled developer session.", argument("code"),
+            argument("--context", choices=("gamecore", "ingame"), default="gamecore"))
     elif group == "hotseat":
-        command("actions", "hotseat_actions", "Execute a quoted JSON list of independent explicit actions; inspect every receipt.").add_argument("actions_json")
+        command("actions", "hotseat_actions", "Execute a quoted JSON list of independent explicit actions; inspect every receipt.", argument("actions_json"))
     return root
 
 

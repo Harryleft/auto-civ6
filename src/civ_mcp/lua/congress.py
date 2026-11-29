@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from civ_mcp.lua._helpers import SENTINEL, _bail
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua.congress_review import BALLOT_REVIEW_LUA, parse_ballot_review, parse_review_facts
 from civ_mcp.lua.congress_metrics import CONGRESS_METRICS_LUA, parse_numeric_review
 from civ_mcp.lua.models import CongressProposal, CongressResolution, WorldCongressStatus
@@ -324,7 +325,8 @@ print("{SENTINEL}")
 
 
 def build_world_congress_query() -> str:
-    return f"""
+    return LUA_JSON + f"""
+local rows,emit=rowSink()
 {_proposal_eligibility_lua()}
 local me = Game.GetLocalPlayer()
 local pDiplo = Players[me]:GetDiplomacy()
@@ -337,13 +339,10 @@ local turnsLeft = meeting and meeting.TurnsLeft or -1
 local favor = Players[me]:GetFavor()
 local costs = nativeVoteCosts(wc, me)
 local maxVotes = costs and costs.MaxVotes or 0
-local costStr = ""
-for i = 0, maxVotes - 1 do
-    if i > 0 then costStr = costStr .. "," end
-    costStr = costStr .. tostring(costs[i])
-end
-print("WC_COST_STATUS|" .. (costs and "KNOWN" or "UNKNOWN"))
-print("WC_STATUS|" .. tostring(inSession) .. "|" .. turnsLeft .. "|" .. favor .. "|" .. maxVotes .. "|" .. costStr)
+local costRows = {{}}
+for i = 0, maxVotes - 1 do costRows[#costRows+1] = costs[i] end
+emit("WC_COST_STATUS", costs and "KNOWN" or "UNKNOWN")
+emit("WC_STATUS", tostring(inSession), turnsLeft, favor, maxVotes, A(costRows))
 local ress = wc:GetResolutions(me)
 if ress and (not inSession or congressStage(Game.GetCurrentTurnSegment(), inSession) == "STAGE1") then
     for _, res in ipairs(ress) do
@@ -379,11 +378,10 @@ if ress and (not inSession or congressStage(Game.GetCurrentTurnSegment(), inSess
                 end
             end
         end
-        local targets = ""
+        local targets = {{}}
         if res.PossibleTargets then
             local isPlayerType = (res.TargetType == "PlayerType")
             for ti, tgt in ipairs(res.PossibleTargets) do
-                if ti > 1 then targets = targets .. "~" end
                 local tName = ""
                 local tId = tostring(ti - 1)  -- 0-based index as fallback ID
                 if isPlayerType then
@@ -399,23 +397,23 @@ if ress and (not inSession or congressStage(Game.GetCurrentTurnSegment(), inSess
                     if ok and resolved then tName = resolved
                     else tName = tostring(tgt) end
                 end
-                targets = targets .. tId .. ":" .. tName
+                targets[#targets+1] = tId .. ":" .. tName
             end
         end
         effectA = effectA:gsub("|", "/"):gsub("~", "-")
         effectB = effectB:gsub("|", "/"):gsub("~", "-")
         name = name:gsub("|", "/"):gsub("~", "-")
         chosen = chosen:gsub("|", "/"):gsub("~", "-")
-        print("WC_RES|" .. rType .. "|" .. typeName .. "|" .. name .. "|" .. targetKind .. "|" .. effectA .. "|" .. effectB .. "|" .. isPassed .. "|" .. winner .. "|" .. chosen .. "|" .. targets .. "|" .. chosenLabel)
+        emit("WC_RES", rType, typeName, name, targetKind, effectA, effectB, isPassed, winner, chosen, A(targets), chosenLabel)
     end
 end
 if inSession then
     local eligible, proposalError, proposals
     local ok = pcall(function() eligible, proposalError, proposals = hasEligibleProposals(wc:GetProposals(me)) end)
     local status = ok and eligible ~= nil and (eligible and "CHOICES" or "EMPTY") or "UNKNOWN"
-    print("WC_PROPOSAL_STATUS|" .. status)
+    emit("WC_PROPOSAL_STATUS", status)
     local function clean(value) return tostring(value or ""):gsub("[|%z\\1-\\31\\127]", " ") end
-    print("WC_PROPOSAL_ERROR|" .. clean(proposalError or (not ok and "Native proposal read failed" or "")))
+    emit("WC_PROPOSAL_ERROR", (clean(proposalError or (not ok and "Native proposal read failed" or ""))))
     local function playerName(player)
         if player == nil then return "NONE" end
         local cfg = PlayerConfigurations[player]
@@ -426,20 +424,19 @@ if inSession then
     for _, row in ipairs(proposals or {{}}) do
         local p = row.data
         local costs = {{}}
-        for i = 0, row.costs.MaxVotes-1 do costs[#costs+1]=tostring(row.costs[i]) end
+        for i = 0, row.costs.MaxVotes-1 do costs[#costs+1]=row.costs[i] end
         local targetName = playerName(p.Target)
         local displayName = Locale.Lookup(p.Name, targetName)
         local description = Locale.Lookup(p.Description, targetName)
-        print("WC_PROP|" .. row.key .. "|" .. clean(row.category) .. "|" .. p.TypeName .. "|" .. (p.Type ~= nil and p.Type or "NONE")
-            .. "|" .. (p.Sender ~= nil and p.Sender or "NONE") .. "|" .. clean(playerName(p.Sender))
-            .. "|" .. p.Target .. "|" .. clean(targetName) .. "|" .. clean(displayName) .. "|" .. clean(description)
-            .. "|" .. clean(p.EmergencyType) .. "|" .. (p.Disabled and "1" or "0")
-            .. "|" .. (row.eligible and "1" or "0") .. "|" .. (row.up and "1" or "0") .. "|" .. (row.down and "1" or "0")
-            .. "|" .. clean(p.VotingRestriction) .. "|" .. clean(Locale.Lookup(row.reason))
-            .. "|" .. row.costs.MaxVotes .. "|" .. table.concat(costs, ",") .. "|" .. clean(row.category_name)
-            .. "|" .. clean(p.ProposalBlockerType))
+        emit("WC_PROP", row.key, clean(row.category), p.TypeName, p.Type ~= nil and p.Type or "NONE",
+            p.Sender ~= nil and p.Sender or "NONE", clean(playerName(p.Sender)), p.Target, clean(targetName),
+            clean(displayName), clean(description), clean(p.EmergencyType), p.Disabled and "1" or "0",
+            row.eligible and "1" or "0", row.up and "1" or "0", row.down and "1" or "0",
+            clean(p.VotingRestriction), clean(Locale.Lookup(row.reason)), row.costs.MaxVotes, A(costs),
+            clean(row.category_name), (clean(p.ProposalBlockerType)))
     end
 end
+print("WC_STATUS|"..encode({{schema_version=1,rows=rows}}))
 {_congress_phase_rows_lua(sentinel=False)}
 {CONGRESS_METRICS_LUA}
 {BALLOT_REVIEW_LUA}
@@ -448,71 +445,67 @@ print("{SENTINEL}")
 """
 
 
+def _congress_list(value, separator: str) -> list:
+    if isinstance(value, list):
+        return value
+    return value.split(separator) if value else []
+
+
+def _world_congress_records(lines: list[str]) -> list[list]:
+    frames = [line for line in lines if line.startswith("WC_STATUS|{")]
+    if frames:
+        records = decode_rows(frames, "WC_STATUS")
+        records.extend(line.split("|") for line in lines if line.startswith("WC_ALLOCATION|"))
+        return records
+    return [line.split("|") for line in lines]
+
+
 def parse_world_congress_response(lines: list[str], *, vote_tokens: set[str] | None = None) -> WorldCongressStatus:
-    status = WorldCongressStatus(
-        is_in_session=False,
-        turns_until_next=-1,
-        favor=0,
-        max_votes=5,
-        favor_costs=[],
-        resolutions=[],
-        proposals=[],
-    )
+    status = WorldCongressStatus(False, -1, 0, 5, [], [], [])
     if any(line.startswith("WC_PHASE|") for line in lines):
         _, status.native_stage, _, status.local_request = parse_congress_phase(lines)
-    for line in lines:
-        if line.startswith("WC_PROPOSAL_STATUS|"):
-            status.proposal_status = line.split("|", 1)[1]
-        elif line.startswith("WC_PROPOSAL_ERROR|"):
-            status.proposal_error = line.split("|", 1)[1]
-        elif line.startswith("WC_COST_STATUS|"):
-            status.vote_cost_status = line.split("|", 1)[1]
-        elif line.startswith("WC_ALLOCATION|"):
-            status.vote_allocation = line.split("|", 1)[1]
-        if line.startswith("WC_STATUS|"):
-            parts = line.split("|")
+    for parts in _world_congress_records(lines):
+        tag = parts[0]
+        if tag == "WC_PROPOSAL_STATUS":
+            status.proposal_status = "|".join(parts[1:])
+        elif tag == "WC_PROPOSAL_ERROR":
+            status.proposal_error = "|".join(parts[1:])
+        elif tag == "WC_COST_STATUS":
+            status.vote_cost_status = "|".join(parts[1:])
+        elif tag == "WC_ALLOCATION":
+            status.vote_allocation = "|".join(parts[1:])
+        elif tag == "WC_STATUS":
             status.is_in_session = parts[1] == "true"
             status.turns_until_next = int(parts[2])
             status.favor = int(parts[3])
             status.max_votes = int(parts[4])
-            if len(parts) > 5 and parts[5]:
-                status.favor_costs = [int(x) for x in parts[5].split(",")]
-        elif line.startswith("WC_RES|"):
-            parts = line.split("|")
-            targets = parts[10].split("~") if len(parts) > 10 and parts[10] else []
-            status.resolutions.append(
-                CongressResolution(
-                    resolution_type=parts[2],
-                    resolution_hash=int(parts[1]),
-                    name=parts[3],
-                    target_kind=parts[4],
-                    effect_a=parts[5],
-                    effect_b=parts[6],
-                    possible_targets=targets,
-                    is_passed=parts[7] == "1",
-                    winner=int(parts[8]),
-                    chosen_thing=parts[9],
-                    chosen_label=parts[11] if len(parts) > 11 and parts[11] in ("A", "B") else "",
-                )
-            )
-        elif line.startswith("WC_PROP|"):
-            parts = line.split("|")
+            if len(parts) > 5:
+                status.favor_costs = [int(value) for value in _congress_list(parts[5], ",")]
+        elif tag == "WC_RES":
+            status.resolutions.append(CongressResolution(
+                resolution_type=parts[2], resolution_hash=int(parts[1]), name=parts[3],
+                target_kind=parts[4], effect_a=parts[5], effect_b=parts[6],
+                possible_targets=_congress_list(parts[10], "~") if len(parts) > 10 else [],
+                is_passed=parts[7] == "1", winner=int(parts[8]), chosen_thing=parts[9],
+                chosen_label=parts[11] if len(parts) > 11 and parts[11] in ("A", "B") else "",
+            ))
+        elif tag == "WC_PROP":
             if len(parts) != 22:
                 status.proposal_status = "UNKNOWN"
                 status.proposal_error = "Malformed proposal row"
                 continue
-            status.proposals.append(
-                CongressProposal(
-                    proposal_key=parts[1], category=parts[2], type_name=parts[3],
-                    proposal_type=None if parts[4] == "NONE" else int(parts[4]), sender_id=None if parts[5] == "NONE" else int(parts[5]),
-                    sender_name=parts[6], target_id=int(parts[7]), target_name=parts[8],
-                    name=parts[9], description=parts[10], emergency_type=parts[11], disabled=parts[12]=="1",
-                    eligible=parts[13]=="1", can_upvote=parts[14]=="1", can_downvote=parts[15]=="1",
-                    voting_restriction=parts[16], restriction_reason=parts[17], max_votes=int(parts[18]),
-                    favor_costs=[int(value) for value in parts[19].split(",")],
-                    category_name=parts[20], proposal_blocker_type=parts[21],
-                )
-            )
+            status.proposals.append(CongressProposal(
+                proposal_key=parts[1], category=parts[2], type_name=parts[3],
+                proposal_type=None if parts[4] == "NONE" else int(parts[4]),
+                sender_id=None if parts[5] == "NONE" else int(parts[5]),
+                sender_name=parts[6], target_id=int(parts[7]), target_name=parts[8],
+                name=parts[9], description=parts[10], emergency_type=parts[11],
+                disabled=parts[12] == "1", eligible=parts[13] == "1",
+                can_upvote=parts[14] == "1", can_downvote=parts[15] == "1",
+                voting_restriction=parts[16], restriction_reason=parts[17], max_votes=int(parts[18]),
+                favor_costs=[int(value) for value in (parts[19] if isinstance(parts[19], list) else parts[19].split(","))],
+                category_name=parts[20], proposal_blocker_type=parts[21],
+            ))
     if vote_tokens:
         status.vote_review = parse_ballot_review(lines, vote_tokens)
         status.review_facts = parse_review_facts(lines, vote_tokens)

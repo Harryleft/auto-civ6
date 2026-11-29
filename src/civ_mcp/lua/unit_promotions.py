@@ -8,9 +8,12 @@ from civ_mcp.lua._helpers import SENTINEL
 from civ_mcp.lua.models import PromotionOption, UnitPromotionStatus
 
 
+_INVALID_ID = "Expected the current unit's full native ID"
+
+
 def build(unit_id: int) -> str:
     if type(unit_id) is not int or unit_id < 0:
-        raise ValueError("Expected the current unit's full native ID")
+        raise ValueError(_INVALID_ID)
     return r'''
 local NULL={}
 local function array(t)t=t or {};t.__array=true;return t end
@@ -135,6 +138,8 @@ print("UNIT_PROMOTIONS|"..encode(result))
 
 
 def unavailable(unit_id: int | None, reason: str) -> UnitPromotionStatus:
+    if (type(unit_id) is not int or unit_id < 0) and reason == _INVALID_ID:
+        raise ValueError(reason)
     requested = unit_id if type(unit_id) is int and unit_id >= 0 else -1
     return UnitPromotionStatus(requested, requested % 65536 if requested >= 0 else -1,
                                "UNKNOWN", status="unknown", error=reason,

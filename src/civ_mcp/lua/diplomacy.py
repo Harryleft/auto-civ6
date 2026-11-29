@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 
 from civ_mcp.lua._helpers import SENTINEL, _bail, _bail_lua
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua.models import (
     AgendaInfo,
     CivInfo,
@@ -17,6 +18,9 @@ from civ_mcp.lua.models import (
     TradeableCity,
     VisibleCity,
 )
+
+
+_LUA_READ = LUA_JSON + "local rows,emit=rowSink()\n"
 
 
 _LUA_ALLIANCE_ELIGIBILITY = '''
@@ -57,7 +61,7 @@ end
 
 
 def build_diplomacy_query() -> str:
-    return _native_relationship_lua() + _LUA_ALLIANCE_ELIGIBILITY + """
+    return _native_relationship_lua() + _LUA_ALLIANCE_ELIGIBILITY + _LUA_READ + """
 local me = Game.GetLocalPlayer()
 local pDiplo = Players[me]:GetDiplomacy()
 local pVis = PlayersVisibility[me]
@@ -80,7 +84,7 @@ for i = 0, 62 do
                 local value = cfg:GetLeaderTypeName()
                 if type(value) == "string" and value:match("^LEADER_[A-Z0-9_]+$") then leaderType = value end
             end)
-            print("IDENTITY|" .. i .. "|" .. civilizationType .. "|" .. leaderType)
+            emit("IDENTITY", i, civilizationType, leaderType)
             local ai = Players[i]:GetDiplomaticAI()
             local stateIdx = ai:GetDiplomaticStateIndex(me)
             local stateName = states[stateIdx + 1] or tostring(stateIdx)
@@ -90,10 +94,10 @@ for i = 0, 62 do
             local hasEmb = pDiplo:HasEmbassyAt(i) and "1" or "0"
             local theyDel = Players[i]:GetDiplomacy():HasDelegationAt(me) and "1" or "0"
             local theyEmb = Players[i]:GetDiplomacy():HasEmbassyAt(me) and "1" or "0"
-            print("CIV|" .. i .. "|" .. civName .. "|" .. leaderName .. "|" .. met .. "|" .. war .. "|" .. stateName .. "|" .. grievances .. "|" .. vis .. "|" .. hasDel .. "|" .. hasEmb .. "|" .. theyDel .. "|" .. theyEmb)
+            emit("CIV", i, civName, leaderName, met, war, stateName, grievances, vis, hasDel, hasEmb, theyDel, theyEmb)
             local okMil, milStr = pcall(function() return Players[i]:GetStats():GetMilitaryStrength() end)
             local okMyMil, myMilStr = pcall(function() return Players[me]:GetStats():GetMilitaryStrength() end)
-            if okMil and okMyMil then print("MILITARY|" .. i .. "|" .. (milStr or 0) .. "|" .. (myMilStr or 0)) end
+            if okMil and okMyMil then emit("MILITARY", i, milStr or 0, myMilStr or 0) end
             local nCivCities = 0
             for _, ec in Players[i]:GetCities():Members() do
                 nCivCities = nCivCities + 1
@@ -115,15 +119,15 @@ for i = 0, 62 do
                             end
                         end
                     end)
-                    print("ECITY|" .. i .. "|" .. ecName:gsub("|","/") .. "|" .. ecx .. "," .. ecy .. "|" .. ecPop .. "|" .. string.format("%.0f|%.1f", ecLoy, ecLoyPT) .. "|" .. ecWalls .. "|" .. ecDef)
+                    emit("ECITY", i, ecName:gsub("|","/"), ecx .. "," .. ecy, ecPop, string.format("%.0f|%.1f", ecLoy, ecLoyPT), ecWalls, ecDef)
                 end
             end
-            print("CIVCITIES|" .. i .. "|" .. nCivCities)
+            emit("CIVCITIES", i, nCivCities)
             local mods = ai:GetDiplomaticModifiers(me)
             if mods then
                 for _, mod in ipairs(mods) do
                     local txt = tostring(mod.Text):gsub("|", "/")
-                    print("MOD|" .. i .. "|" .. mod.Score .. "|" .. txt)
+                    emit("MOD", i, mod.Score, txt)
                 end
             end
             if stateIdx == 0 then
@@ -132,7 +136,7 @@ for i = 0, 62 do
                     local aNames = {"RESEARCH","CULTURAL","ECONOMIC","MILITARY","RELIGIOUS"}
                     local aLevel = 1
                     pcall(function() aLevel = pDiplo:GetAllianceLevel(i) or 1 end)
-                    print("ALLIANCE|" .. i .. "|" .. (aNames[aType+1] or tostring(aType)) .. "|" .. aLevel)
+                    emit("ALLIANCE", i, aNames[aType+1] or tostring(aType), aLevel)
                 end
             end
             local avail = {}
@@ -150,7 +154,7 @@ for i = 0, 62 do
                 pcall(function() canWar = pDiplo:CanDeclareWarOn(i) end)
                 if canWar then table.insert(avail, "DECLARE_WAR") end
             end
-            if #avail > 0 then print("ACTIONS|" .. i .. "|" .. table.concat(avail, ",")) end
+            if #avail > 0 then emit("ACTIONS", i, table.concat(avail, ",")) end
             local okAg, agendas = pcall(function() return Players[i]:GetAgendaTypes() end)
             if okAg and agendas then
                 local histSet = {}
@@ -166,19 +170,19 @@ for i = 0, 62 do
                     if aDef then
                         local isHist = histSet[agIdx] or false
                         if isHist then
-                            print("AGENDA|" .. i .. "|HISTORICAL|" .. Locale.Lookup(aDef.Name) .. "|" .. Locale.Lookup(aDef.Description))
+                            emit("AGENDA", i, "HISTORICAL", Locale.Lookup(aDef.Name), Locale.Lookup(aDef.Description))
                         elseif vis >= 3 then
-                            print("AGENDA|" .. i .. "|HIDDEN|" .. Locale.Lookup(aDef.Name) .. "|" .. Locale.Lookup(aDef.Description))
+                            emit("AGENDA", i, "HIDDEN", Locale.Lookup(aDef.Name), Locale.Lookup(aDef.Description))
                         else
-                            print("AGENDA|" .. i .. "|HIDDEN|???|Requires Secret diplomatic visibility (spy or alliance)")
+                            emit("AGENDA", i, "HIDDEN", "???", "Requires Secret diplomatic visibility (spy or alliance)")
                         end
                     end
                 end
             end
             local okPact, hasPact = pcall(function() return Players[i]:GetDiplomacy():HasDefensivePact(me) end)
-            if okPact and hasPact then print("PACT|" .. i .. "|DEFENSIVE") end
+            if okPact and hasPact then emit("PACT", i, "DEFENSIVE") end
         else
-            print("CIV|" .. i .. "|Unmet Civilization|Unknown Leader|" .. met .. "|" .. war .. "|UNKNOWN|0|0|0|0|0|0")
+            emit("CIV", i, "Unmet Civilization", "Unknown Leader", met, war, "UNKNOWN", 0, 0, 0, 0, 0, 0)
         end
     end
 end
@@ -187,11 +191,12 @@ for i = 0, 62 do
         for j = i+1, 62 do
             if j ~= me and Players[j] and Players[j]:IsAlive() and Players[j]:IsMajor() and pDiplo:HasMet(j) then
                 local okP, hp = pcall(function() return Players[i]:GetDiplomacy():HasDefensivePact(j) end)
-                if okP and hp then print("PACT|" .. i .. "|" .. j .. "|DEFENSIVE") end
+                if okP and hp then emit("PACT", i, j, "DEFENSIVE") end
             end
         end
     end
 end
+print("DIPLOMACY_JSON|"..encode({schema_version=1,rows=rows}))
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
@@ -293,7 +298,7 @@ local context = readDiplomacyContext()
 
 
 def build_diplomacy_session_query() -> str:
-    return _LUA_DIPLOMACY_CONTEXT + r"""
+    return _LUA_DIPLOMACY_CONTEXT + _LUA_READ + r"""
 local function text(path)
     local ok, value = pcall(function()
         local control = ContextPtr:LookUpControl(path)
@@ -342,15 +347,15 @@ if context.status == "DIALOGUE" then
 elseif context.status == "INCOMING" then
     dialogue = text("/InGame/DiplomacyDealView/LeaderResponseText")
 end
-print("CONTEXT|" .. context.status .. "|" .. context.reason)
+emit("CONTEXT", context.status, context.reason)
 for _, session in ipairs(context.sessions) do
     local cfg = PlayerConfigurations[session.other]
     local civName = Locale.Lookup(cfg:GetCivilizationShortDescription()):gsub("[|\r\n]", " ")
     local leaderName = Locale.Lookup(cfg:GetLeaderName()):gsub("[|\r\n]", " ")
     local atWar = Players[me]:GetDiplomacy():IsAtWarWith(session.other) and "1" or "0"
-    print("SESSION|" .. session.sid .. "|" .. session.other .. "|" .. civName .. "|" .. leaderName .. "|" .. dialogue .. "|" .. reason .. "|" .. table.concat(buttons, ";") .. "|" .. atWar)
+    emit("SESSION", session.sid, session.other, civName, leaderName, dialogue, reason, table.concat(buttons, ";"), atWar)
     if context.status == "INCOMING" then
-        print("DEAL|" .. session.other .. "|" .. civName .. "|" .. leaderName)
+        emit("DEAL", session.other, civName, leaderName)
         for item in context.deal:Items() do
             local fromTag = item:GetFromPlayerID() == me and "US" or "THEM"
             local itemType, subType = item:GetType(), item:GetSubType()
@@ -369,11 +374,13 @@ for _, session in ipairs(context.sessions) do
             elseif itemType == DealItemTypes.CITIES then typeName="CITY"; itemName="City"
             elseif itemType == DealItemTypes.GREATWORK then typeName="GREAT_WORK"; itemName="Great Work"
             end
-            print("ITEM|" .. session.other .. "|" .. fromTag .. "|" .. typeName .. "|" .. itemName:gsub("[|\r\n]", " ") .. "|" .. amount .. "|" .. duration)
+            emit("ITEM", session.other, fromTag, typeName, itemName:gsub("[|\r\n]", " "), amount, duration)
         end
     end
 end
+emit("CONTEXT_COMPLETE")
 print("CONTEXT_COMPLETE")
+print("DIPLOMACY_SESSION_JSON|"..encode({schema_version=1,rows=rows}))
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
@@ -655,14 +662,14 @@ print("{SENTINEL}")
 
 
 def build_deal_options_query(other_player_id: int) -> str:
-    return _native_relationship_lua() + _LUA_ALLIANCE_ELIGIBILITY + f"""
+    return _native_relationship_lua() + _LUA_ALLIANCE_ELIGIBILITY + _LUA_READ + f"""
 local me = Game.GetLocalPlayer()
 local target = {other_player_id}
 local pDiplo = Players[me]:GetDiplomacy()
 if not Players[target] or not Players[target]:IsAlive() then {_bail(f"ERR:INVALID_PLAYER|Player {other_player_id} not found")} end
 if not pDiplo:HasMet(target) then {_bail(f"ERR:NOT_MET|Have not met player {other_player_id}")} end
 local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
-print("CIV|" .. target .. "|" .. name:gsub("|","/"))
+emit("CIV", target, (name:gsub("|","/")))
 local ourGold = math.floor(Players[me]:GetTreasury():GetGoldBalance())
 local ourGPT = math.floor(Players[me]:GetTreasury():GetGoldYield() - Players[me]:GetTreasury():GetTotalMaintenance())
 local ourFavor = 0
@@ -671,20 +678,20 @@ local theirGold = math.floor(Players[target]:GetTreasury():GetGoldBalance())
 local theirGPT = math.floor(Players[target]:GetTreasury():GetGoldYield() - Players[target]:GetTreasury():GetTotalMaintenance())
 local theirFavor = 0
 pcall(function() theirFavor = math.floor(Players[target]:GetFavor() or 0) end)
-print("ECON|" .. ourGold .. "|" .. ourGPT .. "|" .. ourFavor .. "|" .. theirGold .. "|" .. theirGPT .. "|" .. theirFavor)
+emit("ECON", ourGold, ourGPT, ourFavor, theirGold, theirGPT, theirFavor)
 for row in GameInfo.Resources() do
     local ourAmt = Players[me]:GetResources():GetResourceAmount(row.Index)
     local theirAmt = Players[target]:GetResources():GetResourceAmount(row.Index)
     if ourAmt > 0 or theirAmt > 0 then
         local rClass = row.ResourceClassType or ""
         local rName = Locale.Lookup(row.Name)
-        print("RES|" .. rName:gsub("|","/") .. "|" .. row.ResourceType .. "|" .. rClass .. "|" .. ourAmt .. "|" .. theirAmt)
+        emit("RES", rName:gsub("|","/"), row.ResourceType, rClass, ourAmt, theirAmt)
     end
 end
 local hasOB = false
 pcall(function() hasOB = pDiplo:HasOpenBordersFrom(target) end)
 if not hasOB then pcall(function() hasOB = pDiplo:GetVisibilityOn(target) >= 2 end) end
-print("OB|" .. (hasOB and "1" or "0"))
+emit("OB", hasOB)
 local ai = Players[target]:GetDiplomaticAI()
 local stateIdx = ai:GetDiplomaticStateIndex(me)
 local allianceEligible = anyNativeAllianceEligible(pDiplo,me,target)
@@ -696,85 +703,72 @@ if stateIdx == 0 then
         currentAlliance = aNames[aType+1] or ""
     end
 end
-print("ALLIANCE|" .. (allianceEligible and "1" or "0") .. "|" .. currentAlliance)
+emit("ALLIANCE", allianceEligible, currentAlliance)
 for _, city in Players[me]:GetCities():Members() do
     local cName = Locale.Lookup(city:GetName()):gsub("|", "/")
     local cid = city:GetID()
     local pop = city:GetPopulation()
     local isCapital = city:IsCapital() and "1" or "0"
-    print("CITY|OURS|" .. cid .. "|" .. cName .. "|" .. pop .. "|" .. isCapital)
+    emit("CITY", "OURS", cid, cName, pop, isCapital)
 end
 for _, city in Players[target]:GetCities():Members() do
     local cName = Locale.Lookup(city:GetName()):gsub("|", "/")
     local cid = city:GetID()
     local pop = city:GetPopulation()
     local isCapital = city:IsCapital() and "1" or "0"
-    print("CITY|THEIRS|" .. cid .. "|" .. cName .. "|" .. pop .. "|" .. isCapital)
+    emit("CITY", "THEIRS", cid, cName, pop, isCapital)
 end
+print("DEAL_OPTIONS_JSON|"..encode({{schema_version=1,rows=rows}}))
 print("{SENTINEL}")
 """
 
 
+def _rows(lines, prefix):
+    if any(isinstance(line, str) and line.startswith(prefix + "|") for line in lines):
+        if prefix == "DIPLOMACY_SESSION_JSON":
+            lines = [line for line in lines if line != "CONTEXT_COMPLETE"]
+        return decode_rows(lines, prefix)
+    return [line.split("|") for line in lines]
+
+
+def _flag(value):
+    return value is True or value == "1"
+
+
 def parse_deal_options_response(lines: list[str]) -> DealOptions:
     opts = DealOptions(other_player_id=0, other_civ_name="")
-    for line in lines:
-        if line.startswith("CIV|"):
-            parts = line.split("|")
-            if len(parts) >= 3:
-                opts.other_player_id = int(parts[1])
-                opts.other_civ_name = parts[2]
-        elif line.startswith("ECON|"):
-            parts = line.split("|")
-            if len(parts) >= 7:
-                opts.our_gold = int(parts[1])
-                opts.our_gpt = int(parts[2])
-                opts.our_favor = int(parts[3])
-                opts.their_gold = int(parts[4])
-                opts.their_gpt = int(parts[5])
-                opts.their_favor = int(parts[6])
-        elif line.startswith("RES|"):
-            parts = line.split("|")
-            if len(parts) >= 6:
-                name = parts[1]
-                res_type = parts[2]
-                res_class = parts[3]
-                our_amt = int(parts[4])
-                their_amt = int(parts[5])
-                is_luxury = "LUXURY" in res_class
-                is_strategic = "STRATEGIC" in res_class
-                if our_amt > 0:
-                    label = f"{name} x{our_amt}" if our_amt > 1 else name
-                    if is_luxury:
-                        opts.our_luxuries.append(label)
-                    elif is_strategic:
-                        opts.our_strategics.append(label)
-                if their_amt > 0:
-                    label = f"{name} x{their_amt}" if their_amt > 1 else name
-                    if is_luxury:
-                        opts.their_luxuries.append(label)
-                    elif is_strategic:
-                        opts.their_strategics.append(label)
-        elif line.startswith("OB|"):
-            opts.has_open_borders = line.split("|")[1] == "1"
-        elif line.startswith("ALLIANCE|"):
-            parts = line.split("|")
-            if len(parts) >= 3:
-                opts.alliance_eligible = parts[1] == "1"
-                if parts[2]:
-                    opts.current_alliance = parts[2]
-        elif line.startswith("CITY|"):
-            parts = line.split("|")
-            if len(parts) >= 6:
-                city = TradeableCity(
-                    city_id=int(parts[2]),
-                    name=parts[3],
-                    population=int(parts[4]),
-                    is_capital=parts[5] == "1",
-                )
-                if parts[1] == "OURS":
-                    opts.our_cities.append(city)
-                else:
-                    opts.their_cities.append(city)
+    for parts in _rows(lines, "DEAL_OPTIONS_JSON"):
+        tag = parts[0]
+        if tag == "CIV" and len(parts) >= 3:
+            opts.other_player_id, opts.other_civ_name = int(parts[1]), parts[2]
+        elif tag == "ECON" and len(parts) >= 7:
+            (opts.our_gold, opts.our_gpt, opts.our_favor,
+             opts.their_gold, opts.their_gpt, opts.their_favor) = map(int, parts[1:7])
+        elif tag == "RES" and len(parts) >= 6:
+            name, res_class = parts[1], parts[3]
+            our_amt, their_amt = int(parts[4]), int(parts[5])
+            is_luxury, is_strategic = "LUXURY" in res_class, "STRATEGIC" in res_class
+            if our_amt > 0:
+                label = f"{name} x{our_amt}" if our_amt > 1 else name
+                if is_luxury:
+                    opts.our_luxuries.append(label)
+                elif is_strategic:
+                    opts.our_strategics.append(label)
+            if their_amt > 0:
+                label = f"{name} x{their_amt}" if their_amt > 1 else name
+                if is_luxury:
+                    opts.their_luxuries.append(label)
+                elif is_strategic:
+                    opts.their_strategics.append(label)
+        elif tag == "OB" and len(parts) >= 2:
+            opts.has_open_borders = _flag(parts[1])
+        elif tag == "ALLIANCE" and len(parts) >= 3:
+            opts.alliance_eligible = _flag(parts[1])
+            if parts[2]:
+                opts.current_alliance = parts[2]
+        elif tag == "CITY" and len(parts) >= 6:
+            city = TradeableCity(int(parts[2]), parts[3], int(parts[4]), _flag(parts[5]))
+            (opts.our_cities if parts[1] == "OURS" else opts.their_cities).append(city)
     return opts
 
 
@@ -947,121 +941,63 @@ print("{SENTINEL}")
 def parse_diplomacy_response(lines: list[str]) -> list[CivInfo]:
     civs: dict[int, CivInfo] = {}
     identities: dict[int, tuple[str | None, str | None]] = {}
-    for line in lines:
-        if line.startswith("IDENTITY|"):
-            identity = line.split("|")
-            if len(identity) == 4 and re.fullmatch(r"[0-9]+", identity[1]):
-                pid = int(identity[1])
-                identities[pid] = (None, None) if pid in identities else (
-                    identity[2] if re.fullmatch(r"CIVILIZATION_[A-Z0-9_]+", identity[2]) else None,
-                    identity[3] if re.fullmatch(r"LEADER_[A-Z0-9_]+", identity[3]) else None,
-                )
-        elif line.startswith("CIV|"):
-            parts = line.split("|")
-            if len(parts) < 13:
-                continue
+    for parts in _rows(lines, "DIPLOMACY_JSON"):
+        tag = parts[0]
+        if tag == "IDENTITY" and len(parts) == 4 and (
+                type(parts[1]) is int and parts[1] >= 0
+                or isinstance(parts[1], str) and re.fullmatch(r"[0-9]+", parts[1])):
             pid = int(parts[1])
-            total_score = 0
-            civs[pid] = CivInfo(
-                player_id=pid,
-                civ_name=parts[2],
-                leader_name=parts[3],
-                has_met=parts[4] == "1",
-                is_at_war=parts[5] == "1",
-                diplomatic_state=parts[6],
-                grievances=int(parts[7]),
-                access_level=int(parts[8]),
-                has_delegation=parts[9] == "1",
-                has_embassy=parts[10] == "1",
-                they_have_delegation=parts[11] == "1",
-                they_have_embassy=parts[12] == "1",
-                modifiers=[],
-                available_actions=[],
+            identities[pid] = (None, None) if pid in identities else (
+                parts[2] if isinstance(parts[2], str) and re.fullmatch(r"CIVILIZATION_[A-Z0-9_]+", parts[2]) else None,
+                parts[3] if isinstance(parts[3], str) and re.fullmatch(r"LEADER_[A-Z0-9_]+", parts[3]) else None,
             )
-        elif line.startswith("MOD|"):
-            parts = line.split("|")
+        elif tag == "CIV" and len(parts) >= 13:
+            pid = int(parts[1])
+            civs[pid] = CivInfo(
+                player_id=pid, civ_name=parts[2], leader_name=parts[3],
+                has_met=_flag(parts[4]), is_at_war=_flag(parts[5]), diplomatic_state=parts[6],
+                grievances=int(parts[7]), access_level=int(parts[8]),
+                has_delegation=_flag(parts[9]), has_embassy=_flag(parts[10]),
+                they_have_delegation=_flag(parts[11]), they_have_embassy=_flag(parts[12]),
+                modifiers=[], available_actions=[],
+            )
+        elif tag == "MOD" and len(parts) >= 4 and int(parts[1]) in civs:
+            civ = civs[int(parts[1])]
+            civ.modifiers.append(DiplomacyModifier(score=int(parts[2]), text=parts[3]))
+            civ.relationship_score += int(parts[2])
+        elif tag == "ALLIANCE" and len(parts) >= 3 and int(parts[1]) in civs:
+            civ = civs[int(parts[1])]
+            civ.alliance_type = parts[2]
             if len(parts) >= 4:
-                pid = int(parts[1])
-                if pid in civs:
-                    civs[pid].modifiers.append(
-                        DiplomacyModifier(
-                            score=int(parts[2]),
-                            text=parts[3],
-                        )
-                    )
-                    civs[pid].relationship_score += int(parts[2])
-        elif line.startswith("ALLIANCE|"):
-            parts = line.split("|")
-            if len(parts) >= 3:
-                pid = int(parts[1])
-                if pid in civs:
-                    civs[pid].alliance_type = parts[2]
-                    if len(parts) >= 4:
-                        try:
-                            civs[pid].alliance_level = int(parts[3])
-                        except ValueError:
-                            pass
-        elif line.startswith("MILITARY|"):
-            parts = line.split("|")
-            if len(parts) >= 4:
-                pid = int(parts[1])
-                if pid in civs:
-                    try:
-                        civs[pid].military_strength = int(parts[2])
-                        civs[pid]._our_military = int(parts[3])  # type: ignore[attr-defined]
-                    except ValueError:
-                        pass
-        elif line.startswith("ECITY|"):
-            parts = line.split("|")
-            if len(parts) >= 9:
-                pid = int(parts[1])
-                if pid in civs:
-                    xy = parts[3].split(",")
-                    try:
-                        vc = VisibleCity(
-                            name=parts[2],
-                            x=int(xy[0]),
-                            y=int(xy[1]),
-                            population=int(parts[4]),
-                            loyalty=float(parts[5]),
-                            loyalty_per_turn=float(parts[6]),
-                            has_walls=int(parts[7]) > 0,
-                            defense_strength=int(parts[8]),
-                        )
-                        civs[pid].visible_cities.append(vc)
-                    except (ValueError, IndexError):
-                        pass
-        elif line.startswith("CIVCITIES|"):
-            parts = line.split("|")
-            if len(parts) >= 3:
-                pid = int(parts[1])
-                if pid in civs:
-                    civs[pid].num_cities = int(parts[2])
-        elif line.startswith("ACTIONS|"):
-            parts = line.split("|")
-            if len(parts) >= 3:
-                pid = int(parts[1])
-                if pid in civs:
-                    civs[pid].available_actions = parts[2].split(",")
-        elif line.startswith("AGENDA|"):
-            parts = line.split("|")
-            if len(parts) >= 5:
-                pid = int(parts[1])
-                if pid in civs:
-                    civs[pid].agendas.append(
-                        AgendaInfo(
-                            category=parts[2],
-                            name=parts[3],
-                            description=parts[4],
-                        )
-                    )
-        elif line.startswith("PACT|"):
-            parts = line.split("|")
-            if len(parts) == 3:
-                pid = int(parts[1])
-                if pid in civs:
+                try:
+                    civ.alliance_level = int(parts[3])
+                except (ValueError, TypeError):
                     pass
-            elif len(parts) == 4:
+        elif tag == "MILITARY" and len(parts) >= 4 and int(parts[1]) in civs:
+            try:
+                civ = civs[int(parts[1])]
+                civ.military_strength = int(parts[2])
+                civ._our_military = int(parts[3])  # type: ignore[attr-defined]
+            except (ValueError, TypeError):
+                pass
+        elif tag == "ECITY" and len(parts) >= 9 and int(parts[1]) in civs:
+            xy = parts[3].split(",")
+            try:
+                civs[int(parts[1])].visible_cities.append(VisibleCity(
+                    name=parts[2], x=int(xy[0]), y=int(xy[1]), population=int(parts[4]),
+                    loyalty=float(parts[5]), loyalty_per_turn=float(parts[6]),
+                    has_walls=int(parts[7]) > 0, defense_strength=int(parts[8]),
+                ))
+            except (ValueError, TypeError, IndexError):
+                pass
+        elif tag == "CIVCITIES" and len(parts) >= 3 and int(parts[1]) in civs:
+            civs[int(parts[1])].num_cities = int(parts[2])
+        elif tag == "ACTIONS" and len(parts) >= 3 and int(parts[1]) in civs:
+            civs[int(parts[1])].available_actions = parts[2].split(",")
+        elif tag == "AGENDA" and len(parts) >= 5 and int(parts[1]) in civs:
+            civs[int(parts[1])].agendas.append(AgendaInfo(parts[2], parts[3], parts[4]))
+        elif tag == "PACT":
+            if len(parts) == 4:
                 pid1, pid2 = int(parts[1]), int(parts[2])
                 if pid1 in civs:
                     civs[pid1].defensive_pacts.append(pid2)
@@ -1075,8 +1011,12 @@ def parse_diplomacy_response(lines: list[str]) -> list[CivInfo]:
 
 def parse_diplomacy_sessions(lines: list[str]) -> DiplomacyContext:
     result = DiplomacyContext(reason="INCOMPLETE_RESPONSE")
-    statuses = [line.split("|", 2) for line in lines if line.startswith("CONTEXT|")]
-    if "CONTEXT_COMPLETE" not in lines or len(statuses) != 1:
+    try:
+        records = _rows(lines, "DIPLOMACY_SESSION_JSON")
+    except (ValueError, TypeError):
+        return result
+    statuses = [parts for parts in records if parts[0] == "CONTEXT"]
+    if ["CONTEXT_COMPLETE"] not in records or len(statuses) != 1:
         return result
     row = statuses[0]
     if len(row) != 3 or row[1] not in {"NONE", "DIALOGUE", "INCOMING", "UNKNOWN"}:
@@ -1085,15 +1025,14 @@ def parse_diplomacy_sessions(lines: list[str]) -> DiplomacyContext:
     sessions: dict[int, DiplomacySession] = {}
     deals: dict[int, PendingDeal] = {}
     try:
-        for line in lines:
-            parts = line.split("|")
+        for parts in records:
             if parts[0] == "SESSION" and len(parts) == 9:
                 pid = int(parts[2])
                 sessions[pid] = DiplomacySession(
                     session_id=int(parts[1]), other_player_id=pid,
                     other_civ_name=parts[3], other_leader_name=parts[4], choices=[],
                     dialogue_text=parts[5], reason_text=parts[6], buttons=parts[7],
-                    is_at_war=parts[8] == "1",
+                    is_at_war=_flag(parts[8]),
                 )
             elif parts[0] == "DEAL" and len(parts) == 4:
                 pid = int(parts[1])
@@ -1117,7 +1056,7 @@ def parse_diplomacy_sessions(lines: list[str]) -> DiplomacyContext:
                 sessions[pid].deal_summary = f"{summary}; {entry}" if summary else entry
             elif parts[0] in {"SESSION", "DEAL", "ITEM"}:
                 return DiplomacyContext(reason="MALFORMED_RESPONSE")
-    except (ValueError, IndexError):
+    except (ValueError, TypeError, IndexError):
         return DiplomacyContext(reason="MALFORMED_RESPONSE")
     if (result.status == "NONE" and (sessions or deals)) or (
         result.status in {"DIALOGUE", "INCOMING"} and len(sessions) != 1

@@ -5,6 +5,7 @@ import json
 import math
 from urllib.parse import unquote
 
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua._helpers import (
     _ITEM_PARAM_MAP,
     _LUA_KNOWN_RESOURCE,
@@ -23,26 +24,24 @@ from civ_mcp.observation import Observation
 _LUA_CITY_MAJORITY = r'''
 local majorityNames = {}
 local majorityGameRead, majorityGame = false, nil
-local function majorityNameJSON(id)
-    if id == nil or id < 0 then return "null" end
-    if majorityNames[id] then return majorityNames[id] end
-    local encoded = "null"
+local function majorityName(id)
+    if id == nil or id < 0 then return nil end
+    if majorityNames[id] ~= nil then return majorityNames[id] or nil end
+    local value = nil
     pcall(function()
         if not majorityGameRead then majorityGameRead = true; majorityGame = Game.GetReligion() end
-        local value = majorityGame:GetName(id)
-        if type(value) == "string" and #value > 0 then
-            value = value:gsub("\\", "\\\\"):gsub('"', '\\"'):gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t")
-            encoded = '"' .. value:gsub("[%z\1-\31]", function(c) return string.format("\\u%04x", string.byte(c)) end) .. '"'
-        end
+        local name = majorityGame:GetName(id)
+        if type(name) == "string" and #name > 0 then value = name end
     end)
-    majorityNames[id] = encoded
-    return encoded
+    majorityNames[id] = value or false
+    return value
 end
 '''
 
 
 def build_cities_query() -> str:
-    return _LUA_KNOWN_RESOURCE + LUA_RESOURCE_FACTS + _LUA_CITY_MAJORITY + """
+    return LUA_JSON + _LUA_KNOWN_RESOURCE + LUA_RESOURCE_FACTS + _LUA_CITY_MAJORITY + """
+local rows,emit=rowSink()
 local me = Game.GetLocalPlayer()
 local hashName = {}
 for u in GameInfo.Units() do hashName[u.Hash] = u.UnitType end
@@ -204,16 +203,18 @@ for i, c in Players[me]:GetCities():Members() do
             end
         end
     end
-    print(c:GetID() .. "|" .. nm .. "|" .. c:GetX() .. "," .. c:GetY() .. "|" .. c:GetPopulation() .. "|" .. string.format("%.1f|%.1f|%.1f|%.1f|%.1f|%.1f", c:GetYield(0), c:GetYield(1), c:GetYield(2), c:GetYield(3), c:GetYield(4), c:GetYield(5)) .. "|" .. string.format("%.1f", g:GetHousing()) .. "|" .. amTotal .. "|" .. g:GetTurnsUntilGrowth() .. "|" .. producing .. "|" .. turnsLeft .. "|" .. defStr .. "|" .. garHP .. "/" .. garMax .. "|" .. wallHP .. "/" .. wallMax .. "|" .. table.concat(cityTargets, ";") .. "|" .. table.concat(pillDistricts, ";") .. "|" .. table.concat(distLocs, ";") .. "|" .. string.format("%.1f|%.1f|%.1f|%d", loy, loyMax, loyPT, loyFlip) .. "|" .. string.format("%.1f|%.1f|%d", g:GetFoodSurplus(), g:GetFood(), g:GetGrowthThreshold()) .. "|" .. table.concat(pillBuildings, ";") .. "|" .. garrisonUnit)
-    print("CITYATTACKS|" .. c:GetID() .. "|" .. tostring(cityTargetsKnown))
-    print("CITYRESOURCES|" .. c:GetID() .. "|" .. tostring(resourceVisibilityKnown))
-    if #archaeology>0 then print('CITYSITES|'..c:GetID()..'|'..table.concat(archaeology,';'))end
-    if #unimproved > 0 or #pillImprov > 0 then
-        print("CITYTILES|" .. c:GetID() .. "|" .. table.concat(unimproved, ";") .. "|" .. table.concat(pillImprov, ";"))
-    end
-    if #allBuildings > 0 then
-        print("CITYBLDG|" .. c:GetID() .. "|" .. table.concat(allBuildings, ","))
-    end
+    local function rounded(value) return tonumber(string.format("%.1f", value)) end
+    emit("CITY", c:GetID(), nm, c:GetX(), c:GetY(), c:GetPopulation(),
+        rounded(c:GetYield(0)), rounded(c:GetYield(1)), rounded(c:GetYield(2)),
+        rounded(c:GetYield(3)), rounded(c:GetYield(4)), rounded(c:GetYield(5)), rounded(g:GetHousing()),
+        amTotal, g:GetTurnsUntilGrowth(), producing, turnsLeft, defStr, garHP, garMax, wallHP, wallMax,
+        A(cityTargets), A(pillDistricts), A(distLocs), rounded(loy), rounded(loyMax), rounded(loyPT), loyFlip,
+        rounded(g:GetFoodSurplus()), rounded(g:GetFood()), g:GetGrowthThreshold(), A(pillBuildings), garrisonUnit)
+    emit("CITYATTACKS", c:GetID(), cityTargetsKnown)
+    emit("CITYRESOURCES", c:GetID(), resourceVisibilityKnown)
+    if #archaeology>0 then emit("CITYSITES",c:GetID(),A(archaeology))end
+    if #unimproved > 0 or #pillImprov > 0 then emit("CITYTILES",c:GetID(),A(unimproved),A(pillImprov)) end
+    if #allBuildings > 0 then emit("CITYBLDG",c:GetID(),A(allBuildings)) end
     pcall(function()
         local completed = {}
         for _, d in c:GetDistricts():Members() do
@@ -225,7 +226,7 @@ for i, c in Players[me]:GetCities():Members() do
         local civ = PlayerConfigurations[me]:GetCivilizationTypeName()
         local seed = GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")
         local cityId, cityOwner = c:GetID(), c:GetOwner()
-        print("CITYFACTS|" .. cityId .. "|" .. cityOwner .. "|" .. civ .. "|" .. tostring(seed) .. "|" .. table.concat(completed, ";"))
+        emit("CITYFACTS", cityId, cityOwner, civ, seed, A(completed))
         local majority = nil
         if cityOwner == me then
             pcall(function()
@@ -234,15 +235,15 @@ for i, c in Players[me]:GetCities():Members() do
                     and value == math.floor(value) and value >= -1 then majority = value end
             end)
         end
-        print("CITYRELIGION|" .. cityId .. "|" .. cityOwner .. "|" .. me .. "|" .. civ .. "|" .. tostring(seed)
-            .. "|" .. (majority == nil and "unknown" or string.format("%.0f", majority)) .. "|" .. majorityNameJSON(majority))
+        emit("CITYRELIGION", cityId, cityOwner, me, civ, seed, majority, majorityName(majority))
     end)
 end
 for i = 1, #cityCoords do for j = i + 1, #cityCoords do
     local d = Map.GetPlotDistance(cityCoords[i].x, cityCoords[i].y, cityCoords[j].x, cityCoords[j].y)
-    print("DIST|" .. cityCoords[i].name .. "|" .. cityCoords[j].name .. "|" .. d)
+    emit("DIST", cityCoords[i].name, cityCoords[j].name, d)
 end end
-print("CITY_COUNT|" .. cityCount)
+emit("CITY_COUNT", cityCount)
+print("CITY_JSON|"..encode({schema_version=1,rows=rows}))
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
@@ -791,54 +792,150 @@ def _parse_tile_hints(value: str) -> list[str]:
     return re.findall(r"(?:^|[;,])([A-Z][A-Z0-9_]*@-?\d+,-?\d+)(?=$|[;,])", value)
 
 
-def _attach_city_majorities(lines: list[str], cities: list[CityInfo]) -> None:
-    records: dict[int, list[list[str]]] = {}
+def _record_id(parts: list) -> int | None:
+    if len(parts) < 2:
+        return None
+    value = parts[1]
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
+
+
+def _record_bool(value) -> bool | None:
+    if type(value) is bool:
+        return value
+    if isinstance(value, str):
+        return {"true": True, "false": False}.get(value)
+    return None
+
+
+def _record_list(value, separator: str) -> list[str]:
+    if type(value) is list:
+        if any(type(item) is not str for item in value):
+            raise ValueError("Native JSON list must contain strings")
+        return list(value)
+    if type(value) is str:
+        return [item for item in value.split(separator) if item]
+    raise ValueError("Expected a native string list")
+
+
+def _tile_hints(value) -> list[str]:
+    if type(value) is str:
+        return _parse_tile_hints(value)
+    return [item for item in _record_list(value, ";")
+            if re.fullmatch(r"[A-Z][A-Z0-9_]*@-?\d+,-?\d+", item)]
+
+
+def _json_int(value) -> int:
+    if type(value) is bool:
+        raise ValueError("Boolean is not an integer")
+    number = float(value)
+    if not math.isfinite(number) or number != math.floor(number):
+        raise ValueError("Expected a finite integer")
+    return int(number)
+
+
+def _json_number(value) -> float:
+    if type(value) is bool:
+        raise ValueError("Boolean is not a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Expected a finite number")
+    return number
+
+
+def _json_city_parts(row: list) -> list:
+    if len(row) != 34 or row[0] != "CITY":
+        raise ValueError("Truncated city JSON row")
+    values = list(row)
+    for index in (1, 3, 4, 5, 13, 14, 16, 17, 18, 19, 20, 21, 28, 31):
+        values[index] = str(_json_int(values[index]))
+    for index in (6, 7, 8, 9, 10, 11, 12, 25, 26, 27, 29, 30):
+        values[index] = str(_json_number(values[index]))
+    for index in (2, 15, 33):
+        if type(values[index]) is not str:
+            raise ValueError("City JSON text field is invalid")
+    for index in (22, 23, 24, 32):
+        if type(values[index]) is not list:
+            raise ValueError("City JSON list field is invalid")
+        values[index] = ";".join(_record_list(values[index], ";"))
+    return [
+        values[1], values[2], values[3] + "," + values[4], *values[5:18],
+        values[18] + "/" + values[19], values[20] + "/" + values[21],
+        values[22], values[23], values[24], *values[25:32], values[32], values[33],
+    ]
+
+
+def _city_records(lines: list[str]) -> tuple[list[list], bool]:
+    if any(line.startswith("CITY_JSON|") for line in lines):
+        return decode_rows(lines, "CITY_JSON"), True
+    return [line.split("|", 7) if line.startswith("CITYRELIGION|") else line.split("|")
+            for line in lines], False
+
+
+def _attach_city_majorities(records: list[list], cities: list[CityInfo], *, encoded: bool = False) -> None:
+    records_by_city: dict[int, list[list]] = {}
     facts: dict[int, int] = {}
     counts: dict[int, int] = {}
     for city in cities:
         counts[city.city_id] = counts.get(city.city_id, 0) + 1
-    for line in lines:
-        if line.startswith(("ERR:", "Error:", "DECISION_ERROR|")):
+    for parts in records:
+        tag = parts[0]
+        if tag.startswith(("ERR:", "Error:", "DECISION_ERROR")):
             return
-        if not line.startswith(("CITYRELIGION|", "CITYFACTS|")):
+        if tag not in ("CITYRELIGION", "CITYFACTS"):
             continue
-        parts = line.split("|", 7)
-        if len(parts) < 2 or not parts[1].isdigit():
+        cid = _record_id(parts)
+        if cid is None:
             return
-        cid = int(parts[1])
-        if line.startswith("CITYFACTS|"):
+        if tag == "CITYFACTS":
             facts[cid] = facts.get(cid, 0) + 1
         else:
-            records.setdefault(cid, []).append(parts)
-    if records.keys() - counts.keys():
+            records_by_city.setdefault(cid, []).append(parts)
+    if records_by_city.keys() - counts.keys():
         return
     for city in cities:
-        entries = records.get(city.city_id, [])
+        entries = records_by_city.get(city.city_id, [])
         if len(entries) != 1 or facts.get(city.city_id) != 1 or counts[city.city_id] != 1:
             continue
         parts = entries[0]
         try:
-            if len(parts) != 8 or any(not re.fullmatch(r"-?\d+", parts[i]) for i in (2, 3, 5)):
+            if len(parts) != 8:
                 continue
-            owner, observer, seed = int(parts[2]), int(parts[3]), int(parts[5])
+            if encoded:
+                owner, observer, seed = (_json_int(parts[i]) for i in (2, 3, 5))
+            else:
+                if any(not re.fullmatch(r"-?\d+", parts[i]) for i in (2, 3, 5)):
+                    continue
+                owner, observer, seed = int(parts[2]), int(parts[3]), int(parts[5])
             identity = (parts[4].removeprefix("CIVILIZATION_").lower(), seed)
             if (not 0 <= owner <= 63 or owner != observer or owner != city.owner_id
                     or not parts[4].startswith("CIVILIZATION_") or identity != city.game_identity):
                 continue
-            religion = None
-            if parts[6] != "unknown":
-                if not re.fullmatch(r"-?\d+", parts[6]):
-                    continue
-                religion = int(parts[6])
-                if religion < -1:
-                    continue
-            name = json.loads(parts[7])
+            if encoded:
+                religion = parts[6]
+                if religion is not None:
+                    religion = _json_int(religion)
+                    if religion < -1:
+                        continue
+                name = parts[7]
+            else:
+                religion = None
+                if parts[6] != "unknown":
+                    if not re.fullmatch(r"-?\d+", parts[6]):
+                        continue
+                    religion = int(parts[6])
+                    if religion < -1:
+                        continue
+                name = json.loads(parts[7])
             if name is not None and (type(name) is not str or not name or religion is None or religion < 0):
                 continue
             city.religion_majority_id = religion
             city.religion_majority_name = name
             city.religion_majority_source = "InGame"
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, AttributeError):
             continue
 
 
@@ -847,71 +944,98 @@ def parse_cities_response(lines: list[str]) -> tuple[list[CityInfo], list[str]]:
 
 
 def observe_cities_response(lines: list[str], *, require_count: bool = False) -> Observation[tuple[list[CityInfo], list[str]]]:
+    try:
+        records, encoded = _city_records(lines)
+    except (ValueError, TypeError, OverflowError):
+        return Observation(([], []), ("City response contains an invalid JSON frame",))
     cities = []
     distances: list[str] = []
     problems: list[str] = []
     city_by_id: dict[int, CityInfo] = {}
     counts: list[int] = []
-    for line in lines:
-        if line.startswith("CITY_COUNT|"):
-            count = line.removeprefix("CITY_COUNT|")
-            if count.isascii() and count.isdigit():
-                counts.append(int(count))
-            else:
+    for parts in records:
+        tag = parts[0]
+        if tag == "CITY_COUNT":
+            try:
+                if len(parts) != 2:
+                    raise ValueError("Invalid city count")
+                if encoded:
+                    count = _json_int(parts[1])
+                    if count < 0:
+                        raise ValueError("Negative city count")
+                else:
+                    raw = parts[1]
+                    if not raw.isascii() or not raw.isdigit():
+                        raise ValueError("Invalid city count")
+                    count = int(raw)
+                counts.append(count)
+            except (ValueError, TypeError, OverflowError):
                 problems.append("City count is invalid")
             continue
-        if line.startswith("CITYRELIGION|"):
+        if tag == "CITYRELIGION":
             continue
-        if line.startswith("DIST|"):
-            p = line.split("|")
-            if len(p) >= 4:
-                distances.append(f"{p[1]} <-> {p[2]}: {p[3]} tiles")
+        if tag == "DIST":
+            if len(parts) >= 4:
+                distances.append(f"{parts[1]} <-> {parts[2]}: {parts[3]} tiles")
             continue
-        if line.startswith("CITYATTACKS|"):
-            p = line.split("|")
-            if len(p) == 3 and p[1].isdigit() and int(p[1]) in city_by_id:
-                city_by_id[int(p[1])].attack_targets_known = {"true": True, "false": False}.get(p[2])
+        if tag == "CITYATTACKS":
+            cid = _record_id(parts)
+            if len(parts) == 3 and cid in city_by_id:
+                city_by_id[cid].attack_targets_known = _record_bool(parts[2])
             continue
-        if line.startswith("CITYRESOURCES|"):
-            parts = line.split("|")
-            if len(parts) == 3 and parts[1].isdigit():
-                city = city_by_id.get(int(parts[1]))
-                if city and parts[2] in ("true", "false"):
-                    city.resource_visibility_known = parts[2] == "true"
+        if tag == "CITYRESOURCES":
+            cid = _record_id(parts)
+            if len(parts) == 3 and cid in city_by_id:
+                known = _record_bool(parts[2])
+                if known is not None:
+                    city_by_id[cid].resource_visibility_known = known
             continue
-        if line.startswith('CITYSITES|'):
-            parts=line.split('|')
-            if len(parts)==3 and parts[1].isdigit() and int(parts[1])in city_by_id:
-                city_by_id[int(parts[1])].archaeology_sites=_parse_tile_hints(parts[2])
+        if tag == "CITYSITES":
+            cid = _record_id(parts)
+            if len(parts) == 3 and cid in city_by_id:
+                try:
+                    city_by_id[cid].archaeology_sites = _tile_hints(parts[2])
+                except ValueError:
+                    pass
             continue
-        if line.startswith("CITYTILES|"):
-            p = line.split("|")
-            if len(p) >= 4:
-                cid = int(p[1]) if p[1].isascii() and p[1].isdigit() else None
-                if cid in city_by_id:
-                    city_by_id[cid].unimproved_resources = _parse_tile_hints(p[2])
-                    city_by_id[cid].pillaged_improvements = _parse_tile_hints(p[3])
+        if tag == "CITYTILES":
+            cid = _record_id(parts)
+            if len(parts) >= 4 and cid in city_by_id:
+                try:
+                    city_by_id[cid].unimproved_resources = _tile_hints(parts[2])
+                    city_by_id[cid].pillaged_improvements = _tile_hints(parts[3])
+                except ValueError:
+                    pass
             continue
-        if line.startswith("CITYFACTS|"):
-            p = line.split("|")
+        if tag == "CITYFACTS":
             try:
-                cid, owner, seed = int(p[1]), int(p[2]), int(p[4])
-                if len(p) == 6 and p[3].startswith("CIVILIZATION_") and cid in city_by_id:
+                convert = _json_int if encoded else int
+                cid, owner, seed = convert(parts[1]), convert(parts[2]), convert(parts[4])
+                if len(parts) == 6 and parts[3].startswith("CIVILIZATION_") and cid in city_by_id:
                     city = city_by_id[cid]
                     city.owner_id = owner
-                    city.game_identity = (p[3].removeprefix("CIVILIZATION_").lower(), seed)
-                    city.completed_districts = [d for d in p[5].split(";") if d]
-            except (IndexError, ValueError):
+                    city.game_identity = (parts[3].removeprefix("CIVILIZATION_").lower(), seed)
+                    city.completed_districts = _record_list(parts[5], ";")
+            except (IndexError, ValueError, TypeError, AttributeError):
                 pass
             continue
-        if line.startswith("CITYBLDG|"):
-            p = line.split("|")
-            if len(p) >= 3:
-                cid = int(p[1]) if p[1].isascii() and p[1].isdigit() else None
-                if cid in city_by_id:
-                    city_by_id[cid].buildings = [b for b in p[2].split(",") if b]
+        if tag == "CITYBLDG":
+            cid = _record_id(parts)
+            if len(parts) >= 3 and cid in city_by_id:
+                try:
+                    city_by_id[cid].buildings = _record_list(parts[2], ",")
+                except ValueError:
+                    pass
             continue
-        parts = line.split("|")
+        if encoded:
+            if tag != "CITY":
+                problems.append("City response contains a truncated or unrecognized row")
+                continue
+            try:
+                parts = _json_city_parts(parts)
+            except (ValueError, TypeError, OverflowError):
+                problems.append("City response contains invalid city fields")
+                continue
         if len(parts) < 14 or (require_count and len(parts) != 30):
             problems.append("City response contains a truncated or unrecognized row")
             continue
@@ -949,15 +1073,9 @@ def observe_cities_response(lines: list[str], *, require_count: bool = False) ->
                 garrison_max_hp=gar_max,
                 wall_hp=wall_hp,
                 wall_max_hp=wall_max,
-                attack_targets=[
-                    t for t in (parts[18].split(";") if len(parts) > 18 else []) if t
-                ],
-                pillaged_districts=[
-                    d for d in (parts[19].split(";") if len(parts) > 19 else []) if d
-                ],
-                districts=[
-                    d for d in (parts[20].split(";") if len(parts) > 20 else []) if d
-                ],
+                attack_targets=[t for t in (parts[18].split(";") if len(parts) > 18 else []) if t],
+                pillaged_districts=[d for d in (parts[19].split(";") if len(parts) > 19 else []) if d],
+                districts=[d for d in (parts[20].split(";") if len(parts) > 20 else []) if d],
                 loyalty=float(parts[21]) if len(parts) > 21 else 100.0,
                 loyalty_max=float(parts[22]) if len(parts) > 22 else 100.0,
                 loyalty_per_turn=float(parts[23]) if len(parts) > 23 else 0.0,
@@ -965,9 +1083,7 @@ def observe_cities_response(lines: list[str], *, require_count: bool = False) ->
                 food_surplus=float(parts[25]) if len(parts) > 25 else 0.0,
                 food_stored=float(parts[26]) if len(parts) > 26 else 0.0,
                 growth_threshold=int(parts[27]) if len(parts) > 27 else 0,
-                pillaged_buildings=[
-                    b for b in (parts[28].split(";") if len(parts) > 28 else []) if b
-                ],
+                pillaged_buildings=[b for b in (parts[28].split(";") if len(parts) > 28 else []) if b],
                 garrison_unit=parts[29] if len(parts) > 29 else "",
             )
             if any(isinstance(value, float) and not math.isfinite(value) for value in vars(city).values()):
@@ -983,7 +1099,7 @@ def observe_cities_response(lines: list[str], *, require_count: bool = False) ->
         cities.append(city)
     if (require_count or counts) and counts != [len(cities)]:
         problems.append("City count missing, duplicated or inconsistent with the observed cities")
-    _attach_city_majorities(lines, cities)
+    _attach_city_majorities(records, cities, encoded=encoded)
     return Observation((cities, distances), tuple(problems))
 
 

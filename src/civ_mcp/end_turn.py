@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import sqlite3
 import time
 import uuid
@@ -11,9 +10,11 @@ from dataclasses import dataclass, field
 import civ_mcp.narrate as nr
 from civ_mcp import lua as lq
 from civ_mcp.connection import GameConnection, LuaError
+from civ_mcp.pending import ObserverTiming, WorldIdentity, latch_scope_invalidation, world_conflict, world_identity
 from civ_mcp.results import ResultText
 from civ_mcp.submission import complete_submission, enter_submission, observe_submission
 from civ_mcp.game_lifecycle import visible_information_popups
+from civ_mcp.lua._helpers import native_integer
 from civ_mcp.lua.congress import build_congress_phase_query, parse_congress_phase
 from civ_mcp.lua.turn_readiness import build_turn_readiness_query
 from civ_mcp.lua.notifications import LUA_TURN_WORLD, build_turn_reopened_query, observe_end_turn_blocking
@@ -84,19 +85,15 @@ async def read_local_readiness(gs: TurnContext, expected_turn: int) -> LocalTurn
                               [row.split("|", 1)[1] for row in rows if row.startswith("TURN_LOCAL_DETAIL|")])
 
 
-WorldIdentity = tuple[str, int, int]
-
-
 def _world_observation(rows: list[str]) -> tuple[WorldIdentity, int]:
     records = [row.split("|") for row in rows if row.startswith("TURN_WORLD|")]
     if len(records) != 1 or len(records[0]) != 5:
         raise ValueError("Native world identity unavailable")
     _, civ, seed, player, turn = records[0]
-    if not re.fullmatch(r"CIVILIZATION_[A-Z0-9_]+", civ) or any(not re.fullmatch(r"-?\d+", value) for value in (seed, player, turn)):
-        raise ValueError("Malformed native world identity")
-    if not 0 <= int(player) <= 63 or int(turn) < 0:
-        raise ValueError("Invalid native world identity")
-    return (civ, int(seed), int(player)), int(turn)
+    try:
+        return world_identity(civ, seed, player), native_integer(turn, minimum=0)
+    except ValueError as exc:
+        raise ValueError("Malformed native world identity") from exc
 
 
 def _world_evidence(rows: list[str]) -> list[WorldIdentity]:
@@ -390,7 +387,7 @@ class TurnProgress:
         self.read_failures = 0
 
     def _observe_worlds(self, worlds: list[WorldIdentity]) -> None:
-        if self.pending and self.world is not None and any(world != self.world for world in worlds):
+        if any(world_conflict(self.world, world) for world in worlds):
             self.invalidate_scope()
 
     def observe(self, status: TurnStatus) -> None:
@@ -498,7 +495,7 @@ class TurnProgress:
             civ, seed, _ = self.world
             if identity == (civ.removeprefix("CIVILIZATION_").lower(), seed):
                 return
-        self._scope_invalid = True
+        self._scope_invalid = latch_scope_invalidation(self._scope_invalid, self.pending)
 
     def _scope_error(self) -> str:
         return self._outcome("ERR:OUTCOME_UNKNOWN|Pending end-turn belongs to a changed game. "
@@ -630,21 +627,15 @@ class TurnProgress:
         if self.world is None:
             return self._outcome("ERR:OUTCOME_UNKNOWN|Pending end-turn has no original world identity; use explicit recovery. No request was resent.", status="unknown", code="OUTCOME_UNKNOWN")
 
-        started = time.monotonic()
-        deadline = started + END_TURN_TIMEOUT_SECONDS
-        next_diplomacy_probe = started
-        next_information_probe = started
-        next_congress_probe = started
+        timing = ObserverTiming(END_TURN_TIMEOUT_SECONDS)
         turn_after = None
         ready = None
         advance_confirmed = False
         reads_failed = False
-        next_game_over_check = started
         try:
             async with asyncio.timeout(END_TURN_TIMEOUT_SECONDS):
-                while time.monotonic() < deadline:
-                    if time.monotonic() >= next_game_over_check:
-                        next_game_over_check = time.monotonic() + 10.0
+                while timing.remaining > 0:
+                    if timing.due("game_over", 10.0):
                         try:
                             status = await gs.conn.execute_read(LUA_TURN_WORLD + "\nlocal worldBefore = turnWorld()\nlocal function outcome()\n"
                                 + lq.build_gameover_check_gamecore() + "\nend\noutcome()\nprintTurnWorld(worldBefore)")
@@ -706,8 +697,7 @@ class TurnProgress:
                         return (self._outcome("Turn paused — local action required while native turn completion remains unconfirmed. "
                                 + self.describe(status)
                                 + "\nThe existing request is preserved and was not resent. Run turn status; use explicit recovery if completion cannot be confirmed.", status="pending"))
-                    if not advance_ready and time.monotonic() >= next_congress_probe:
-                        next_congress_probe = time.monotonic() + CONGRESS_PROBE_SECONDS
+                    if not advance_ready and timing.due("congress", CONGRESS_PROBE_SECONDS):
                         try:
                             congress = await _check_congress_phase(gs, pending=True)
                             if congress:
@@ -719,9 +709,8 @@ class TurnProgress:
                             reads_failed = True
                             self.read_failures += 1
                     diplomacy_checked = False
-                    if not advance_ready and time.monotonic() >= next_diplomacy_probe:
+                    if not advance_ready and timing.due("diplomacy", DIPLOMACY_PROBE_SECONDS):
                         diplomacy_checked = True
-                        next_diplomacy_probe = time.monotonic() + DIPLOMACY_PROBE_SECONDS
                         try:
                             message, _ = await _check_mid_turn_diplomacy(gs, "", turn_before)
                             if message:
@@ -729,8 +718,8 @@ class TurnProgress:
                         except (OSError, TimeoutError, LuaError, ValueError):
                             reads_failed = True
                             self.read_failures += 1
-                    if advance_ready or time.monotonic() >= next_information_probe:
-                        next_information_probe = time.monotonic() + INFORMATION_PROBE_SECONDS
+                    information_due = timing.due("information", INFORMATION_PROBE_SECONDS)
+                    if advance_ready or information_due:
                         try:
                             popups = await visible_information_popups(gs.conn)
                             if popups:
@@ -753,7 +742,7 @@ class TurnProgress:
                         except (OSError, TimeoutError, LuaError, ValueError):
                             reads_failed = True
                             self.read_failures += 1
-                    remaining = deadline - time.monotonic()
+                    remaining = timing.remaining
                     if remaining > 0:
                         await asyncio.sleep(min(POLL_INTERVAL_SECONDS, remaining))
         except TimeoutError:

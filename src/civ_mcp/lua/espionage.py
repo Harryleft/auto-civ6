@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _int
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua.models import SpyInfo
 from civ_mcp.lua.spy_roster import SPY_ROSTER
 from civ_mcp.operations import SPY_ESCAPE_DISTRICTS
@@ -94,7 +95,8 @@ def build_get_spies_query() -> str:
         f"{name}={hash_val}" for name, hash_val in _SPY_OP_HASHES.items()
     )
     sentinel = SENTINEL
-    return _spy_escape_context() + SPY_ROSTER + f"""
+    return LUA_JSON + _spy_escape_context() + SPY_ROSTER + f"""
+local rows,emit=rowSink()
 if escapeGate.status=="UNKNOWN" then print("SPY_ESCAPE_QUERY_UNKNOWN") end
 local escapeMatched=false
 local SPY_OPS = {{{op_entries}}}
@@ -117,7 +119,7 @@ for i, u in Players[me]:GetUnits():Members() do
             local moves = u:GetMovesRemaining()
             local cityName = "none"
             local cityOwner = -1
-            local opStr = ""
+            local availOps = {{}}
             local currentOp = "none"
             local status = "idle"
             if x == -9999 then
@@ -130,14 +132,12 @@ for i, u in Players[me]:GetUnits():Members() do
                 end
                 if not (escapeGate.status=="ACTIVE" and uid==escapeGate.id) then
                     local params = {{[UnitOperationTypes.PARAM_X0]=x, [UnitOperationTypes.PARAM_Y0]=y}}
-                    local availOps = {{}}
                     for opName, opHash in pairs(SPY_OPS) do
                         local ok, can = pcall(function() return UnitManager.CanStartOperation(u, opHash, nil, params) end)
                         if ok and can then
                             table.insert(availOps, opName)
                         end
                     end
-                    opStr = table.concat(availOps, ",")
                     local ok_op, opIdx = pcall(function() return u:GetSpyOperation() end)
                     if ok_op and opIdx and opIdx >= 0 then
                         local row = GameInfo.UnitOperations[opIdx]
@@ -148,18 +148,18 @@ for i, u in Players[me]:GetUnits():Members() do
                     end
                 end
             end
-            local routeStr=""
+            local routeList={{}}
             if escapeGate.status=="ACTIVE" and uid==escapeGate.id then
                 verifiedSpy(uid)
                 escapeMatched=true
-                routeStr=table.concat(escapeRoutes(u),",")
-                status="escaping";currentOp="none";opStr=""
+                routeList=escapeRoutes(u)
+                status="escaping";currentOp="none";availOps={{}}
             end
-            print(uid.."|"..name.."|"..x.."|"..y.."|"..rank.."|"..xp.."|"..moves.."|"..cityName.."|"..cityOwner.."|"..opStr.."|"..currentOp.."|"..status.."|"..routeStr)
+            emit("SPY", uid, name, x, y, rank, xp, moves, cityName, cityOwner, A(availOps), currentOp, status, A(routeList))
         end)
         if not ok_spy then
             if escapeGate.status=="ACTIVE" then print("SPY_ESCAPE_QUERY_UNKNOWN") end
-            print("0|ERROR_SPY|0|0|1|0|0|none|-1||none|idle")
+            emit("SPY", 0, "ERROR_SPY", 0, 0, 1, 0, 0, "none", -1, A(), "none", "idle")
         end
     end
 end
@@ -173,21 +173,38 @@ else
    local plot=Map.GetPlot(row.x,row.y)
    local city=plot and Cities.GetPlotPurchaseCity(plot)
    if city then cityName=Locale.Lookup(city:GetName());cityOwner=city:GetOwner() end
-   print("OFFMAP_SPY|"..Locale.Lookup(row.name).."|"..row.x.."|"..row.y.."|"..row.level
-    .."|"..row.finish.."|"..cityName.."|"..cityOwner)
+   emit("OFFMAP_SPY", Locale.Lookup(row.name), row.x, row.y, row.level, row.finish, cityName, cityOwner)
   end
  end
 end
+print("SPY_JSON|"..encode({{schema_version=1,rows=rows}}))
 print("{sentinel}")
 """
 
 
+_SPY_UNKNOWN_MARKERS = {"SPY_ESCAPE_QUERY_UNKNOWN", "SPY_TRAVEL_QUERY_UNKNOWN"}
+
+
+def _spy_records(lines: list[str]):
+    if lines and isinstance(lines[0], list):
+        return lines, True
+    if any(isinstance(line, str) and line.startswith("SPY_JSON|") for line in lines):
+        return decode_rows([line for line in lines if line not in _SPY_UNKNOWN_MARKERS], "SPY_JSON"), True
+    return [line.split("|") for line in lines if line and line != SENTINEL], False
+
+
+def _string_list(value):
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ValueError("Malformed spy string array")
+    return value
+
+
 def parse_spies_response(lines: list[str]) -> list[SpyInfo]:
     spies = []
-    for line in lines:
-        if not line or line == SENTINEL:
+    records, native = _spy_records(lines)
+    for parts in records:
+        if not parts:
             continue
-        parts = line.split("|")
         if parts[0] == "OFFMAP_SPY":
             try:
                 if len(parts) != 8:
@@ -197,46 +214,30 @@ def parse_spies_response(lines: list[str]) -> list[SpyInfo]:
                     rank=int(parts[4]), xp=None, moves=None, city_name=parts[6], city_owner=int(parts[7]),
                     available_ops=[], current_mission="TRAVEL", status="in_transit", return_turn=int(parts[5]),
                 ))
-            except (ValueError, IndexError):
+            except (ValueError, TypeError, IndexError):
                 continue
             continue
+        if native:
+            if parts[0] != "SPY":
+                continue
+            parts = parts[1:]
         if len(parts) < 10:
             continue
         try:
             uid = int(parts[0])
-            name = parts[1]
-            x = int(parts[2])
-            y = int(parts[3])
-            rank = int(parts[4])
-            xp = int(parts[5])
-            moves = _int(parts[6])
-            city_name = parts[7]
-            city_owner = int(parts[8])
-            ops_str = parts[9].strip()
-            available_ops = [op for op in ops_str.split(",") if op]
+            available_ops = (_string_list(parts[9]) if native else
+                             [op for op in parts[9].strip().split(",") if op])
             current_mission = parts[10].strip() if len(parts) > 10 else "none"
             status_str = parts[11].strip() if len(parts) > 11 else "idle"
-            is_escaping = status_str == "escaping"
-            spies.append(
-                SpyInfo(
-                    unit_id=uid,
-                    unit_index=uid % 65536,
-                    name=name,
-                    x=x,
-                    y=y,
-                    rank=rank,
-                    xp=xp,
-                    moves=moves,
-                    city_name=city_name,
-                    city_owner=city_owner,
-                    available_ops=available_ops,
-                    current_mission=current_mission,
-                    is_escaping=is_escaping,
-                    status=status_str,
-                    escape_routes=(parts[12].split(",") if len(parts) > 12 and parts[12] else []),
-                )
-            )
-        except (ValueError, IndexError):
+            escape_routes = (_string_list(parts[12]) if native and len(parts) > 12 else
+                             [] if native or len(parts) <= 12 or not parts[12] else parts[12].split(","))
+            spies.append(SpyInfo(
+                unit_id=uid, unit_index=uid % 65536, name=parts[1], x=int(parts[2]), y=int(parts[3]),
+                rank=int(parts[4]), xp=int(parts[5]), moves=_int(parts[6]), city_name=parts[7],
+                city_owner=int(parts[8]), available_ops=available_ops, current_mission=current_mission,
+                is_escaping=status_str == "escaping", status=status_str, escape_routes=escape_routes,
+            ))
+        except (ValueError, TypeError, IndexError, AttributeError):
             continue
     return spies
 

@@ -12,6 +12,7 @@ from civ_mcp.lua._helpers import (
     _lua_get_city,
     _lua_get_unit,
 )
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua.models import (
     DistrictPlacement,
     FogBoundary,
@@ -141,11 +142,12 @@ print("{SENTINEL}")
 
 
 def build_map_area_query(center_x: int, center_y: int, radius: int = 2) -> str:
-    return f"""
+    return LUA_JSON + f"""
 local cx, cy, r = {center_x}, {center_y}, {radius}
 local me = Game.GetLocalPlayer()
 local vis = PlayersVisibility[me]
 local pTech = Players[me]:GetTechs()
+local rows,emit=rowSink()
 {_LUA_RES_VISIBLE}
 for dy = -r, r do
     for dx = -r, r do
@@ -157,9 +159,9 @@ for dy = -r, r do
             local visible = vis:IsVisible(plotIdx)
             if revealed then
                 local terrain = GameInfo.Terrains[plot:GetTerrainType()].TerrainType
-                local hills = plot:IsHills() and "1" or "0"
-                local river = plot:IsRiver() and "1" or "0"
-                local coastal = plot:IsCoastalLand() and "1" or "0"
+                local hills = plot:IsHills() and true or false
+                local river = plot:IsRiver() and true or false
+                local coastal = plot:IsCoastalLand() and true or false
                 local owner = plot:GetOwner()
                 local ownerName = ""
                 if owner >= 0 then
@@ -173,30 +175,38 @@ for dy = -r, r do
                     end
                 end
                 local featureIdx = plot:GetFeatureType()
-                local feature = "none"
+                local feature = nil
                 if featureIdx >= 0 then feature = GameInfo.Features[featureIdx].FeatureType end
-                local resource = "none"
+                local resource = nil
+                local resourceClass = nil
                 local resIdx = plot:GetResourceType()
                 if resIdx >= 0 then
                     local resEntry = GameInfo.Resources[resIdx]
                     if resVisible(resEntry) then
-                        resource = resEntry.ResourceType .. ":" .. (resEntry.ResourceClassType or "")
+                        resource = resEntry.ResourceType
+                        resourceClass = resEntry.ResourceClassType
                     end
                 end
-                local imp = "none"
+                local imp = nil
+                local pillaged = false
                 local impIdx = plot:GetImprovementType()
                 if impIdx >= 0 then
                     imp = GameInfo.Improvements[impIdx].ImprovementType
-                    if plot:IsImprovementPillaged() then imp = imp .. ":PILLAGED" end
+                    pillaged = plot:IsImprovementPillaged() and true or false
                 end
-                local freshWater = "0"
-                local yields = "0,0,0,0,0,0"
-                local unitStr = "none"
+                local freshWater = false
+                local yields = nil
+                local unitList = nil
                 local visTag = "revealed"
                 if visible then
                     visTag = "visible"
-                    freshWater = plot:IsFreshWater() and "1" or "0"
-                    yields = plot:GetYield(0) .. "," .. plot:GetYield(1) .. "," .. plot:GetYield(2) .. "," .. plot:GetYield(3) .. "," .. plot:GetYield(4) .. "," .. plot:GetYield(5)
+                    freshWater = plot:IsFreshWater() and true or false
+                    yields = A({{}})
+                    for yieldIndex = 0, 5 do
+                        local value = plot:GetYield(yieldIndex)
+                        assert(value ~= nil)
+                        yields[yieldIndex + 1] = value
+                    end
                     local uParts = {{}}
                     for i = 0, 63 do
                         if i ~= me and Players[i] and Players[i]:IsAlive() then
@@ -218,9 +228,9 @@ for dy = -r, r do
                             end
                         end
                     end
-                    if #uParts > 0 then unitStr = table.concat(uParts, ";") end
+                    if #uParts > 0 then unitList = A(uParts) end
                 end
-                local myUnitStr = "none"
+                local myUnitList = nil
                 local myParts = {{}}
                 local myPlayerUnits = Players[me]:GetUnits()
                 if myPlayerUnits then
@@ -232,8 +242,8 @@ for dy = -r, r do
                         end
                     end
                 end
-                if #myParts > 0 then myUnitStr = table.concat(myParts, ";") end
-                local distName = "none"
+                if #myParts > 0 then myUnitList = A(myParts) end
+                local distName = nil
                 local distIdx = plot:GetDistrictType()
                 if distIdx >= 0 then
                     local dInfo = GameInfo.Districts[distIdx]
@@ -252,22 +262,25 @@ for dy = -r, r do
                     end
                     if routeType >= 0 then moveCost = 1 end
                 end
-                print(x .. "," .. y .. "|" .. terrain .. "|" .. feature .. "|" .. resource .. "|" .. hills .. "|" .. river .. "|" .. coastal .. "|" .. imp .. "|" .. owner .. "|" .. unitStr .. "|" .. visTag .. "|" .. freshWater .. "|" .. yields .. "|" .. distName .. "|" .. ownerName .. "|" .. myUnitStr .. "|" .. routeType .. "|" .. moveCost)
+                emit("TILE", x, y, terrain, feature, resource, hills, river, coastal, imp, owner,
+                    visTag, freshWater, yields, unitList, myUnitList, resourceClass, pillaged, distName,
+                    ownerName ~= "" and ownerName or nil, routeType, moveCost)
             end
         end
     end
 end
+print("MAP_JSON|"..encode({{schema_version=1,rows=rows}}))
 print("{SENTINEL}")
 """
 
 
 def build_strategic_map_query() -> str:
-    return """
+    return LUA_JSON + """
 local me = Game.GetLocalPlayer()
 local vis = PlayersVisibility[me]
 local pTech = Players[me]:GetTechs()
+local rows,emit=rowSink()
 local w, h = Map.GetGridSize()
-local dirs = {{0,-1},{1,0},{0,1},{-1,1},{-1,0},{0,-1}}
 for _, c in Players[me]:GetCities():Members() do
     local cx, cy = c:GetX(), c:GetY()
     local nm = Locale.Lookup(c:GetName())
@@ -291,7 +304,7 @@ for _, c in Players[me]:GetCities():Members() do
         end
         table.insert(fogDists, fogDist)
     end
-    print("FOG|" .. nm .. "|" .. cx .. "," .. cy .. "|" .. table.concat(fogDists, ","))
+    emit("FOG", nm, cx, cy, A(fogDists))
 end
 for y = 0, h - 1 do
     for x = 0, w - 1 do
@@ -307,51 +320,36 @@ for y = 0, h - 1 do
                         if t and not pTech:HasTech(t.Index) then visible = false end
                     end
                     if visible then
-                        print("UNCLAIMED|" .. res.ResourceType .. "|" .. x .. "," .. y .. "|" .. res.ResourceClassType)
+                        emit("UNCLAIMED", res.ResourceType, x, y, res.ResourceClassType)
                     end
                 end
             end
         end
     end
 end
+print("STRATEGIC_JSON|"..encode({schema_version=1,rows=rows}))
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
 
 def parse_strategic_map_response(lines: list[str]) -> StrategicMapData:
+    rows = _json_rows(lines, "STRATEGIC_JSON")
+    native = rows is not None
+    records = rows if native else [line.split("|") for line in lines]
     fog_boundaries: list[FogBoundary] = []
     unclaimed: list[UnclaimedResource] = []
-
-    for line in lines:
-        if line.startswith("FOG|"):
-            parts = line.split("|")
-            if len(parts) >= 4:
-                cx, cy = parts[2].split(",")
-                dists = [int(d) for d in parts[3].split(",")]
-                fog_boundaries.append(
-                    FogBoundary(
-                        city_name=parts[1],
-                        city_x=int(cx),
-                        city_y=int(cy),
-                        fog_distances=dists,
-                    )
-                )
-        elif line.startswith("UNCLAIMED|"):
-            parts = line.split("|")
-            if len(parts) >= 4:
-                rx, ry = parts[2].split(",")
-                unclaimed.append(
-                    UnclaimedResource(
-                        resource_type=parts[1],
-                        x=int(rx),
-                        y=int(ry),
-                        resource_class=parts[3],
-                    )
-                )
-
-    return StrategicMapData(
-        fog_boundaries=fog_boundaries, unclaimed_resources=unclaimed
-    )
+    for parts in records:
+        tag = parts[0]
+        if tag == "FOG" and len(parts) >= (5 if native else 4):
+            if not native:
+                parts = [tag, parts[1], *map(int, parts[2].split(",")),
+                         list(map(int, parts[3].split(",")))]
+            fog_boundaries.append(FogBoundary(*parts[1:5]))
+        elif tag == "UNCLAIMED" and len(parts) >= (5 if native else 4):
+            if not native:
+                parts = [tag, parts[1], *map(int, parts[2].split(",")), parts[3]]
+            unclaimed.append(UnclaimedResource(*parts[1:5]))
+    return StrategicMapData(fog_boundaries, unclaimed)
 
 
 def build_found_city(unit_index: int) -> str:
@@ -467,11 +465,16 @@ end
 
 
 def build_empire_resources_query() -> str:
-    return _LUA_KNOWN_RESOURCE + LUA_RESOURCE_FACTS + """
+    return LUA_JSON + _LUA_KNOWN_RESOURCE + LUA_RESOURCE_FACTS + """
 local me = Game.GetLocalPlayer()
 local vis = PlayersVisibility[me]
 local pRes = Players[me]:GetResources()
 local resourceObservationKnown=true
+local rows,emit=rowSink()
+local function emitResourceFacts(scope,plot,facts)
+ emit("RESOURCE_DETAIL",scope,plot:GetX(),plot:GetY(),facts.owner_id,facts.visible_now,
+  facts.improvement_type,facts.pillaged,facts.work_unit)
+end
 local classMap = {RESOURCECLASS_STRATEGIC="strategic", RESOURCECLASS_LUXURY="luxury", RESOURCECLASS_BONUS="bonus",RESOURCECLASS_ARTIFACT="artifact"}
 for row in GameInfo.Resources() do
     local visibilityOK,visible=pcall(function()return pRes:IsResourceVisible(row.Index)end)
@@ -487,12 +490,12 @@ for row in GameInfo.Resources() do
             accum = accum + imported + pRes:GetBonusResourcePerTurn(row.Index)
             demand = demand + pRes:GetPowerResourceDemandPerTurn(row.Index)
             local rName = row.ResourceType:gsub("RESOURCE_", "")
-            print("STOCKPILE|" .. rName .. "|" .. amt .. "|" .. cap .. "|" .. accum .. "|" .. demand .. "|" .. imported)
+            emit("STOCKPILE", rName, amt, cap, accum, demand, imported)
         elseif cls == "luxury" then
             local amt = pRes:GetResourceAmount(row.Index)
             if amt > 0 then
                 local rName = row.ResourceType:gsub("RESOURCE_", "")
-                print("LUXURY_OWNED|" .. rName .. "|" .. amt)
+                emit("LUXURY_OWNED", rName, amt)
             end
         end
     end
@@ -514,9 +517,10 @@ for x = 0, mapW - 1 do
                 local rName = resEntry.ResourceType:gsub("RESOURCE_", "")
                 local rClass = classMap[resEntry.ResourceClassType] or "unknown"
                 local facts=resourcePlotFacts(me,plot,resEntry)
-                local improved=facts.improvement_type==nil and '?'or(facts.improvement_type=='NONE'and '0'or '1')
-                print("OWNED|" .. rName .. "|" .. rClass .. "|" .. improved .. "|" .. x .. "," .. y)
-                printResourceFacts('owned',me,plot,resEntry,facts)
+                local improved=nil
+                if facts.improvement_type~=nil then improved=facts.improvement_type~='NONE' end
+                emit("OWNED",rName,rClass,improved,x,y)
+                emitResourceFacts('owned',plot,facts)
                 seen[x .. "," .. y] = true
             end
         end
@@ -541,8 +545,8 @@ for _, city in ipairs(myCities) do
                         local nearest,dist=nil,math.huge
                         for _,c in ipairs(myCities)do local d=Map.GetPlotDistance(c.x,c.y,tx,ty);if d<dist then nearest=c;dist=d end end
                         if dist<=5 then
-                         print("NEARBY|" .. rName .. "|" .. rClass .. "|" .. tx .. "," .. ty .. "|" .. nearest.name .. "|" .. dist)
-                         printResourceFacts('nearby',me,tPlot,resEntry)
+                         emit("NEARBY",rName,rClass,tx,ty,nearest.name,dist)
+                         emitResourceFacts('nearby',tPlot,resourcePlotFacts(me,tPlot,resEntry))
                          seen[key] = true
                         end
                         end
@@ -552,6 +556,7 @@ for _, city in ipairs(myCities) do
         end
     end
 end
+print("EMPIRE_JSON|"..encode({schema_version=1,rows=rows}))
 print('RESOURCE_SCAN|true|'..tostring(resourceObservationKnown))
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
@@ -706,95 +711,100 @@ print("{SENTINEL}")
 """
 
 
+def _json_rows(lines: list[str], prefix: str, ignore=()) -> list[list] | None:
+    if not any(line.startswith(prefix + "|") for line in lines):
+        return None
+    return decode_rows([line for line in lines if not line.startswith(ignore)], prefix)
+
+
+_RESOURCE_CLASSES = {
+    "RESOURCECLASS_STRATEGIC": "strategic",
+    "RESOURCECLASS_LUXURY": "luxury",
+    "RESOURCECLASS_BONUS": "bonus",
+}
+
+
+def _map_tile(values: list) -> TileInfo:
+    if len(values) != 21:
+        raise ValueError("Malformed native map tile row")
+    values = list(values)
+    if values[12] is not None:
+        try:
+            if len(values[12]) != 6:
+                raise ValueError("Malformed native map yields")
+            values[12] = tuple(float(value) for value in values[12])
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Invalid native map yields") from exc
+        if not all(math.isfinite(value) for value in values[12]):
+            raise ValueError("Nonfinite native map yield")
+    values[15] = _RESOURCE_CLASSES.get(values[15])
+    return TileInfo(*values)
+
+
+def _legacy_map_tile(parts: list[str]) -> TileInfo:
+    x_str, y_str = parts[0].split(",")
+    unit_list = parts[9].split(";") if len(parts) > 9 and parts[9] != "none" else None
+    visibility = parts[10] if len(parts) > 10 else "visible"
+    is_fresh_water = len(parts) > 11 and parts[11] == "1"
+    yields = None
+    if len(parts) > 12 and parts[12] != "0,0,0,0,0,0":
+        yield_parts = parts[12].split(",")
+        if len(yield_parts) == 6:
+            yields = yield_parts
+    elif len(parts) > 12 and visibility == "visible":
+        yields = ["0"] * 6
+    resource_name = None
+    resource_class = None
+    if parts[3] != "none":
+        res_parts = parts[3].split(":", 1)
+        resource_name = res_parts[0]
+        if len(res_parts) > 1:
+            resource_class = res_parts[1]
+    imp_raw = parts[7]
+    imp_name = None
+    imp_pillaged = False
+    if imp_raw != "none":
+        if imp_raw.endswith(":PILLAGED"):
+            imp_name = imp_raw[:-9]
+            imp_pillaged = True
+        else:
+            imp_name = imp_raw
+    owner_name = parts[14] if len(parts) > 14 and parts[14] else None
+    own_unit_list = ([part for part in parts[15].split(";") if part]
+                     if len(parts) > 15 and parts[15] != "none" else None)
+    route_type = -1
+    if len(parts) > 16:
+        try:
+            route_type = int(parts[16])
+        except ValueError:
+            pass
+    movement_cost = 1
+    if len(parts) > 17:
+        try:
+            movement_cost = int(parts[17])
+        except ValueError:
+            pass
+    return _map_tile([
+        int(x_str), int(y_str), parts[1],
+        None if parts[2] == "none" else parts[2], resource_name,
+        parts[4] == "1", parts[5] == "1", parts[6] == "1", imp_name,
+        int(parts[8]), visibility, is_fresh_water, yields, unit_list, own_unit_list,
+        resource_class, imp_pillaged,
+        None if len(parts) <= 13 or parts[13] == "none" else parts[13],
+        owner_name, route_type, movement_cost,
+    ])
+
+
 def parse_map_response(lines: list[str]) -> list[TileInfo]:
+    if (rows := _json_rows(lines, "MAP_JSON")) is not None:
+        return [_map_tile(row[1:22]) for row in rows
+                if row[0] == "TILE" and len(row) >= 22]
     tiles = []
     for line in lines:
         parts = line.split("|")
         if len(parts) < 9:
             continue
-        x_str, y_str = parts[0].split(",")
-        unit_list = None
-        if len(parts) > 9 and parts[9] != "none":
-            unit_list = parts[9].split(";")
-        visibility = "visible"
-        if len(parts) > 10:
-            visibility = parts[10]
-        is_fresh_water = False
-        if len(parts) > 11:
-            is_fresh_water = parts[11] == "1"
-        yields = None
-        if len(parts) > 12 and parts[12] != "0,0,0,0,0,0":
-            yield_parts = parts[12].split(",")
-            if len(yield_parts) == 6:
-                yields = tuple(float(y) for y in yield_parts)
-                if not all(math.isfinite(y) for y in yields):
-                    raise ValueError("Nonfinite native map yield")
-        elif len(parts) > 12 and visibility == "visible":
-            yields = (0, 0, 0, 0, 0, 0)
-        resource_name = None
-        resource_class = None
-        if parts[3] != "none":
-            res_parts = parts[3].split(":", 1)
-            resource_name = res_parts[0]
-            if len(res_parts) > 1:
-                _CLASS_MAP = {
-                    "RESOURCECLASS_STRATEGIC": "strategic",
-                    "RESOURCECLASS_LUXURY": "luxury",
-                    "RESOURCECLASS_BONUS": "bonus",
-                }
-                resource_class = _CLASS_MAP.get(res_parts[1])
-        imp_raw = parts[7]
-        imp_name = None
-        imp_pillaged = False
-        if imp_raw != "none":
-            if imp_raw.endswith(":PILLAGED"):
-                imp_name = imp_raw[:-9]
-                imp_pillaged = True
-            else:
-                imp_name = imp_raw
-        owner_name = parts[14] if len(parts) > 14 and parts[14] else None
-        own_unit_list = None
-        if len(parts) > 15 and parts[15] != "none":
-            own_unit_list = [p for p in parts[15].split(";") if p]
-        route_type = -1
-        if len(parts) > 16:
-            try:
-                route_type = int(parts[16])
-            except ValueError:
-                pass
-        movement_cost = 1
-        if len(parts) > 17:
-            try:
-                movement_cost = int(parts[17])
-            except ValueError:
-                pass
-        tiles.append(
-            TileInfo(
-                x=int(x_str),
-                y=int(y_str),
-                terrain=parts[1],
-                feature=None if parts[2] == "none" else parts[2],
-                resource=resource_name,
-                is_hills=parts[4] == "1",
-                is_river=parts[5] == "1",
-                is_coastal=parts[6] == "1",
-                improvement=imp_name,
-                owner_id=int(parts[8]),
-                visibility=visibility,
-                is_fresh_water=is_fresh_water,
-                yields=yields,
-                units=unit_list,
-                resource_class=resource_class,
-                is_pillaged=imp_pillaged,
-                district=None
-                if (len(parts) <= 13 or parts[13] == "none")
-                else parts[13],
-                owner_name=owner_name,
-                own_units=own_unit_list,
-                route_type=route_type,
-                movement_cost=movement_cost,
-            )
-        )
+        tiles.append(_legacy_map_tile(parts))
     return tiles
 
 
@@ -867,24 +877,34 @@ print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
 
+def _stockpile(parts: list) -> ResourceStockpile:
+    return ResourceStockpile(parts[1], *map(int, parts[2:7]))
+
+
 def parse_stockpile_response(lines: list[str]) -> list[ResourceStockpile]:
+    if any(line.startswith("EMPIRE_JSON|") for line in lines):
+        return parse_empire_resources_response(lines)[0]
     stockpiles = []
     for line in lines:
         if line.startswith("STOCKPILE|"):
             parts = line.split("|")
-            if len(parts) < 7:
-                continue
-            stockpiles.append(
-                ResourceStockpile(
-                    name=parts[1],
-                    amount=int(parts[2]),
-                    cap=int(parts[3]),
-                    per_turn=int(parts[4]),
-                    demand=int(parts[5]),
-                    imported=int(parts[6]),
-                )
-            )
+            if len(parts) >= 7:
+                stockpiles.append(_stockpile(parts))
     return stockpiles
+
+
+def _owner(value):
+    if type(value) is int:
+        return value
+    return int(value) if isinstance(value, str) and re.fullmatch(r"-?\d+", value) else None
+
+
+def _boolean(value):
+    return value if type(value) is bool else {"true": True, "false": False}.get(value)
+
+
+def _optional(value):
+    return None if value is None or value == "?" else value
 
 
 def parse_empire_resources_response(
@@ -892,73 +912,49 @@ def parse_empire_resources_response(
 ) -> tuple[
     list[ResourceStockpile], list[OwnedResource], list[NearbyResource], dict[str, int]
 ]:
-    stockpiles = []
-    owned = []
-    nearby = []
+    rows = _json_rows(lines, "EMPIRE_JSON", ignore=("RESOURCE_SCAN|",))
+    native = rows is not None
+    records = rows if native else [line.split("|") for line in lines]
+    stockpiles, owned, nearby = [], [], []
     luxuries: dict[str, int] = {}
-    for line in lines:
-        if line.startswith("STOCKPILE|"):
-            parts = line.split("|")
-            if len(parts) < 7:
-                continue
-            stockpiles.append(
-                ResourceStockpile(
-                    name=parts[1],
-                    amount=int(parts[2]),
-                    cap=int(parts[3]),
-                    per_turn=int(parts[4]),
-                    demand=int(parts[5]),
-                    imported=int(parts[6]),
-                )
-            )
-        elif line.startswith("LUXURY_OWNED|"):
-            parts = line.split("|")
-            if len(parts) >= 3:
-                luxuries[parts[1]] = int(parts[2])
-        elif line.startswith("OWNED|"):
-            parts = line.split("|")
-            if len(parts) < 5:
-                continue
-            x_str, y_str = parts[4].split(",")
-            owned.append(
-                OwnedResource(
-                    name=parts[1],
-                    resource_class=parts[2],
-                    improved=parts[3] == "1",
-                    x=int(x_str),
-                    y=int(y_str),
-                )
-            )
-        elif line.startswith("NEARBY|"):
-            parts = line.split("|")
-            if len(parts) < 6:
-                continue
-            x_str, y_str = parts[3].split(",")
-            nearby.append(
-                NearbyResource(
-                    name=parts[1],
-                    resource_class=parts[2],
-                    x=int(x_str),
-                    y=int(y_str),
-                    nearest_city=parts[4],
-                    distance=int(parts[5]),
-                )
-            )
-    details={}
-    for line in lines:
-        if line.startswith('RESOURCE_DETAIL|'):
-            parts=line.split('|')
-            if len(parts)==8:
-                def boolean(v): return {'true':True,'false':False}.get(v)
-                details[(parts[1],parts[2])]=dict(owner_id=int(parts[3]) if re.fullmatch(r'-?\d+',parts[3]) else None,
-                    visible_now=boolean(parts[4]),improvement_type=None if parts[5]=='?'else parts[5],
-                    pillaged=boolean(parts[6]),work_unit=None if parts[7]=='?'else parts[7])
-    for scope,items in (('owned',owned),('nearby',nearby)):
+    details = {}
+    for parts in records:
+        tag = parts[0]
+        if tag == "STOCKPILE" and len(parts) >= 7:
+            stockpiles.append(_stockpile(parts))
+        elif tag == "LUXURY_OWNED" and len(parts) >= 3:
+            luxuries[parts[1]] = int(parts[2])
+        elif tag == "OWNED" and len(parts) >= (6 if native else 5):
+            if native:
+                owned.append(OwnedResource(*parts[1:6]))
+            else:
+                x, y = map(int, parts[4].split(","))
+                owned.append(OwnedResource(parts[1], parts[2], parts[3] == "1", x, y))
+        elif tag == "NEARBY" and len(parts) >= (7 if native else 6):
+            if native:
+                nearby.append(NearbyResource(*parts[1:7]))
+            else:
+                x, y = map(int, parts[3].split(","))
+                nearby.append(NearbyResource(parts[1], parts[2], x, y, parts[4], int(parts[5])))
+        elif tag == "RESOURCE_DETAIL" and len(parts) == (9 if native else 8):
+            if native:
+                scope, x, y, values = parts[1], parts[2], parts[3], parts[4:]
+            else:
+                scope = parts[1]
+                x, y = parts[2].split(",")
+                values = parts[3:]
+            details[(scope, int(x), int(y))] = dict(zip(
+                ("owner_id", "visible_now", "improvement_type", "pillaged", "work_unit"),
+                (_owner(values[0]), _boolean(values[1]), _optional(values[2]),
+                 _boolean(values[3]), _optional(values[4])),
+            ))
+    for scope, items in (("owned", owned), ("nearby", nearby)):
         for item in items:
-            detail=details.get((scope,f'{item.x},{item.y}'),{})
-            for key,value in detail.items():setattr(item,key,value)
-            if scope=='owned' and detail:
-                item.improved=None if item.improvement_type is None else item.improvement_type!='NONE'
+            detail = details.get((scope, item.x, item.y), {})
+            for key, value in detail.items():
+                setattr(item, key, value)
+            if scope == "owned" and detail:
+                item.improved = None if item.improvement_type is None else item.improvement_type != "NONE"
     return stockpiles, owned, nearby, luxuries
 
 

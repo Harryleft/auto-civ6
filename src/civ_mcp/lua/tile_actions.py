@@ -1,16 +1,14 @@
-import json
-
-from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE, _LUA_ASSERT_NONNEG_INT
+from civ_mcp.lua._witness import SENTINEL, W_CORE, emit, j, one_row
 
 
 _OPERATIONS = {'improve': ('BUILD_IMPROVEMENT', 'IMPROVED'), 'repair': ('REPAIR', 'REPAIRED'),
     'remove_feature': ('REMOVE_FEATURE', 'REMOVED_FEATURE'),
     'remove_improvement': ('REMOVE_IMPROVEMENT', 'REMOVED_IMPROVEMENT'),
     'build_route': ('BUILD_ROUTE', 'ROUTE_BUILT')}
-_CONTEXT = _LUA_ACTION_SCOPE + _LUA_ASSERT_NONNEG_INT + '''
+_CONTEXT = W_CORE + '''
+local function integer(v) return wInt(v,0) end
 local function unitFor(owner,id)
- local unit=UnitManager.GetUnit(owner,id%65536)
- assert(unit and unit:GetOwner()==owner,"UNIT_ID_CHANGED")
+ local unit=wUnit(owner,id,"UNIT_ID_CHANGED")
  local fullId=integer(unit:GetID())
  assert(id<65536 or fullId==id,"UNIT_ID_CHANGED")
  return unit
@@ -50,9 +48,6 @@ local function routeCosts(owner,unit)
  end
  return costs
 end
-local function retireTile(r)
- for name,handler in pairs(r and r.handlers or {}) do pcall(function() Events[name].Remove(handler) end) end
-end
 '''
 
 
@@ -63,7 +58,7 @@ def build_tile_action(
     if coordinates is not None:
         operation = "BUILD_IMPROVEMENT_ADJACENT"
     plot_coordinates = f"{coordinates[0]},{coordinates[1]}" if coordinates is not None else "actorX,actorY"
-    return _CONTEXT + f'''
+    return emit(f'''
 local ok,r=pcall(function()
  assert(UI.IsGameCoreBusy()==false,"CORE_BUSY_OR_UNKNOWN")
  local owner=Game.GetLocalPlayer()
@@ -84,7 +79,7 @@ local ok,r=pcall(function()
  local target,cost,routes,noop=nil,nil,nil,false
  local before=plot:GetImprovementType()
  if "{kind}"=="improve" then
-  target=GameInfo.Improvements[{json.dumps(improvement)}]
+  target=GameInfo.Improvements[{j(improvement)}]
   assert(target and type(target.Index)=="number" and type(target.Hash)=="number","IMPROVEMENT_NOT_FOUND")
   if adjacent then
    assert(buildsAdjacent(target),"IMPROVEMENT_NOT_ADJACENT")
@@ -147,21 +142,19 @@ local ok,r=pcall(function()
   assert(cost~=nil and charges>=cost,"BUILD_COST_UNAVAILABLE_OR_INSUFFICIENT_CHARGES")
  end
  if noop then cost=0 end
- for _,name in ipairs({{"UnitOperationStarted","UnitOperationAdded","UnitOperationDeactivated","UnitChargesChanged","UnitRemovedFromMap"}}) do
-  assert(Events[name] and type(Events[name].Add)=="function" and type(Events[name].Remove)=="function","OPERATION_OBSERVER_UNAVAILABLE")
- end
- return {{token={json.dumps(token)},requested={unit_id},kind={json.dumps(kind)},improvement={json.dumps(improvement)},label={json.dumps(label)},
+ wCheckEv({{"UnitOperationStarted","UnitOperationAdded","UnitOperationDeactivated","UnitChargesChanged","UnitRemovedFromMap"}},"OPERATION_OBSERVER_UNAVAILABLE")
+ local r={{token={j(token)},requested={unit_id},kind={j(kind)},improvement={j(improvement)},label={j(label)},
   owner=owner,id=unit:GetID(),noop=noop,actorX=actorX,actorY=actorY,x=x,y=y,plot=integer(plot:GetIndex()),plotOwner=plot:GetOwner(),
-  before=before,target=target.Index,charges=charges,cost=cost,routes=routes,op=op.Hash,params=params,handlers={{}},
-  civ=PlayerConfigurations[owner]:GetCivilizationTypeName(),
-  seed=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),turn=Game.GetCurrentGameTurn()}}
+  before=before,target=target.Index,charges=charges,cost=cost,routes=routes,op=op.Hash,params=params,handlers={{}}}}
+ wScope(owner,r)
+ return r
 end)
 if not ok then print("ERR:TILE_ACTION_REFUSED|"..tostring(r));print("{SENTINEL}");return end
-retireTile(__civmcpTileAction)
+wRetire(__civmcpTileAction)
 __civmcpTileAction=r
 if r.noop then print("OK:TILE_ACTION_NOOP|"..r.id);print("{SENTINEL}");return end
 local function matches(owner,id)
- return __civmcpTileAction==r and r.entered==true and owner==r.owner and id==r.id and sameScope(r)
+ return wEvent(r,__civmcpTileAction,owner,id)
 end
 r.handlers.UnitOperationStarted=function(owner,id,op) if matches(owner,id) and op==r.op then r.started=true end end
 r.handlers.UnitOperationAdded=r.handlers.UnitOperationStarted
@@ -170,25 +163,24 @@ r.handlers.UnitChargesChanged=function(owner,id,after,before)
  if matches(owner,id) then r.chargeBefore=before;r.chargeAfter=after end
 end
 r.handlers.UnitRemovedFromMap=function(owner,id) if matches(owner,id) then r.removed=true end end
-local armed=pcall(function() for name,handler in pairs(r.handlers) do Events[name].Add(handler) end end)
-if not armed then retireTile(r);print("ERR:TILE_ACTION_REFUSED|OPERATION_OBSERVER_UNAVAILABLE");print("{SENTINEL}");return end
+local armed=wArm(r)
+if not armed then wRetire(r);print("ERR:TILE_ACTION_REFUSED|OPERATION_OBSERVER_UNAVAILABLE");print("{SENTINEL}");return end
 r.entered=true
 UnitManager.RequestOperation(unitFor(r.owner,r.id),r.op,r.params)
 r.returned=true
 print("OK:TILE_ACTION_REQUESTED|"..r.id)
-print("{SENTINEL}")
-'''
+''', _CONTEXT)
 
 
 def build_tile_action_query(
     unit_id: int, kind: str, improvement: str, token: str, coordinates: tuple[int, int] | None = None,
 ) -> str:
     target_check = f"assert(r.x=={coordinates[0]} and r.y=={coordinates[1]})" if coordinates is not None else ""
-    return _CONTEXT + f'''
+    return emit(f'''
 local r=__civmcpTileAction
 local ok,after=pcall(function()
- assert(type(r)=="table" and r.token=={json.dumps(token)} and r.requested=={unit_id}
-  and r.kind=={json.dumps(kind)} and r.improvement=={json.dumps(improvement)})
+ assert(type(r)=="table" and r.token=={j(token)} and r.requested=={unit_id}
+  and r.kind=={j(kind)} and r.improvement=={j(improvement)})
  {target_check}
  assert(sameScope(r))
  if not r.noop then assert(r.entered==true and r.returned==true and r.started==true) end
@@ -223,19 +215,17 @@ local ok,after=pcall(function()
  return 0
 end)
 if ok then
- retireTile(r)
+ wRetire(r)
  print("TILE_ACTION_CONFIRMED|{token}|{unit_id}|{kind}|"..r.id.."|"..(r.noop and "ALREADY_"..r.label or r.label).."|"..r.x..","..r.y.."|charges:"..r.charges.."->"..after)
 else print("TILE_ACTION_OBSERVED|{token}|UNKNOWN") end
-print("{SENTINEL}")
-'''
+''', _CONTEXT)
 
 
 def parse_tile_action(
     lines: list[str], unit_id: int, kind: str, token: str, coordinates: tuple[int, int] | None = None,
 ) -> str | None:
-    rows = [line.split('|') for line in lines if line.startswith('TILE_ACTION_CONFIRMED|')]
-    if len(rows) == 1 and len(rows[0]) == 8:
-        row = rows[0]
+    row = one_row(lines, 'TILE_ACTION_CONFIRMED|', 8)
+    if row is not None:
         if coordinates is not None and row[6] != f"{coordinates[0]},{coordinates[1]}":
             return None
         if row[1:4] == [token, str(unit_id), kind] and row[4].isdigit() and row[5] in {_OPERATIONS[kind][1], 'ALREADY_' + _OPERATIONS[kind][1]}:

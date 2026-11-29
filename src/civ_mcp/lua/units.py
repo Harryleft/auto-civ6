@@ -15,6 +15,7 @@ from civ_mcp.lua._helpers import (
     _lua_get_unit,
     _lua_get_unit_gamecore,
 )
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua.models import (
     BuilderInfo,
     BuilderTask,
@@ -28,7 +29,8 @@ from civ_mcp.lua.turn_readiness import LUA_TURN_READINESS
 
 
 def build_units_query() -> str:
-    return _LUA_ATTACK_MODE + _LUA_MELEE_ELIGIBILITY + """
+    return LUA_JSON + _LUA_ATTACK_MODE + _LUA_MELEE_ELIGIBILITY + r"""
+local rows,emit=rowSink()
 local id = Game.GetLocalPlayer()
 for i, u in Players[id]:GetUnits():Members() do
     local x, y = u:GetX(), u:GetY()
@@ -67,10 +69,9 @@ for i, u in Players[id]:GetUnits():Members() do
                 if row.Index == rIdx then relName = row.ReligionType; break end
             end
         end
-        local targets = ""
+        local targets = A()
         if u:GetMovesRemaining() > 0 and (cs > 0 or rs > 0) then
             local rng = (rs > 0) and (entry and entry.Range or 1) or 1
-            local tgtList = {}
             for dy = -rng, rng do
                 for dx = -rng, rng do
                     local tx, ty = x + dx, y + dy
@@ -91,7 +92,7 @@ for i, u in Players[id]:GetUnits():Members() do
                                         mp[UnitOperationTypes.PARAM_MODIFIERS] = UnitOperationMoveModifiers.ATTACK
                                         losOK = meleeAttackEligibility(u, mp) == nil
                                     elseif rs > 0 then
-                                        local lp = {{}}
+                                        local lp = {}
                                         lp[UnitOperationTypes.PARAM_X] = tx
                                         lp[UnitOperationTypes.PARAM_Y] = ty
                                         losOK = UnitManager.CanStartOperation(u, UnitOperationTypes.RANGE_ATTACK, nil, lp) == true
@@ -100,7 +101,7 @@ for i, u in Players[id]:GetUnits():Members() do
                                         local eInfo = GameInfo.Units[other:GetType()]
                                         local eName = eInfo and eInfo.UnitType or "UNKNOWN"
                                         local eHP = other:GetMaxDamage() - other:GetDamage()
-                                        table.insert(tgtList, eName .. "@" .. tx .. "," .. ty .. "(" .. eHP .. "hp)")
+                                        table.insert(targets, eName .. "@" .. tx .. "," .. ty .. "(" .. eHP .. "hp)")
                                     end
                                 end
                             end
@@ -108,16 +109,14 @@ for i, u in Players[id]:GetUnits():Members() do
                     end
                 end
             end
-            if #tgtList > 0 then targets = table.concat(tgtList, ";") end
         end
-        local promo = "0"
-        local canUp, upName, upCost = "0", "", "0"
-        local ok1, _ = pcall(function()
+        local canUp, upName, upCost = false, "", 0
+        pcall(function()
             local allowed, results = UnitManager.CanStartCommand(u, UnitCommandTypes.UPGRADE, nil, true)
             if allowed then
-                canUp = "1"
+                canUp = true
                 local c2 = u:GetUpgradeCost()
-                if c2 then upCost = tostring(c2) end
+                if c2 then upCost = c2 end
                 local target = type(results) == "table" and UnitCommandResults
                     and UnitCommandResults.UNIT_TYPE and results[UnitCommandResults.UNIT_TYPE]
                 if type(target) == "number" and target == target and math.abs(target) < math.huge
@@ -129,29 +128,26 @@ for i, u in Players[id]:GetUnits():Members() do
                 end
             end
         end)
-        local validImps = ""
+        local validImps = A()
         if ut == "UNIT_BUILDER" and u:GetMovesRemaining() > 0 then
             local plot = Map.GetPlot(x, y)
             if plot and plot:GetOwner() == id then
-                local impList = {}
                 for imp in GameInfo.Improvements() do
                     if imp.Buildable then
                         local bParams = {}
                         bParams[UnitOperationTypes.PARAM_X] = x
                         bParams[UnitOperationTypes.PARAM_Y] = y
                         bParams[UnitOperationTypes.PARAM_IMPROVEMENT_TYPE] = imp.Hash
-                        local ok2, _ = pcall(function()
+                        pcall(function()
                             if UnitManager.CanStartOperation(u, UnitOperationTypes.BUILD_IMPROVEMENT, nil, bParams) == true then
-                                table.insert(impList, imp.ImprovementType)
+                                table.insert(validImps, imp.ImprovementType)
                             end
                         end)
                     end
                 end
-                if #impList > 0 then validImps = table.concat(impList, ";") end
             end
         end
         if ut == "UNIT_MILITARY_ENGINEER" and u:GetMovesRemaining() > 0 then
-            local meList = {}
             pcall(function()
                 local opRow = GameInfo.UnitOperations["UNITOPERATION_BUILD_ROUTE"]
                 if opRow then
@@ -159,7 +155,7 @@ for i, u in Players[id]:GetUnits():Members() do
                     rp[UnitOperationTypes.PARAM_X] = x
                     rp[UnitOperationTypes.PARAM_Y] = y
                     if UnitManager.CanStartOperation(u, opRow.Hash, nil, rp) then
-                        table.insert(meList, "BUILD_ROUTE")
+                        table.insert(validImps, "BUILD_ROUTE")
                     end
                 end
             end)
@@ -173,20 +169,22 @@ for i, u in Players[id]:GetUnits():Members() do
                             bp[UnitOperationTypes.PARAM_Y] = y
                             bp[UnitOperationTypes.PARAM_IMPROVEMENT_TYPE] = imp.Hash
                             if UnitManager.CanStartOperation(u, UnitOperationTypes.BUILD_IMPROVEMENT, nil, bp) == true then
-                                table.insert(meList, imp.ImprovementType)
+                                table.insert(validImps, imp.ImprovementType)
                             end
                         end)
                     end
                 end
             end
-            if #meList > 0 then validImps = table.concat(meList, ";") end
         end
-        local ready = "?"
+        local ready = nil
         local okReady, nativeReady = pcall(function() return u:IsReadyToMove() end)
-        if okReady and type(nativeReady) == "boolean" then ready = tostring(nativeReady) end
-        print(uid .. "|" .. (uid % 65536) .. "|" .. nm .. "|" .. ut .. "|" .. x .. "," .. y .. "|" .. u:GetMovesRemaining() .. "/" .. u:GetMaxMoves() .. "|" .. (u:GetMaxDamage() - u:GetDamage()) .. "/" .. u:GetMaxDamage() .. "|" .. cs .. "|" .. rs .. "|" .. charges .. "|" .. targets .. "|" .. promo .. "|" .. canUp .. "|" .. upName .. "|" .. upCost .. "|" .. validImps .. "|" .. relName .. "|" .. ready)
+        if okReady and type(nativeReady) == "boolean" then ready = nativeReady end
+        emit("UNIT", uid, uid % 65536, nm, ut, x, y, u:GetMovesRemaining(), u:GetMaxMoves(),
+            u:GetMaxDamage() - u:GetDamage(), u:GetMaxDamage(), cs, rs, charges, targets,
+            false, canUp, upName, upCost, validImps, relName, ready)
     end
 end
+print("UNITS_JSON|"..encode({schema_version=1,rows=rows}))
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
@@ -1135,7 +1133,8 @@ def parse_combat_estimate(
 
 
 def build_threat_scan_query() -> str:
-    return """
+    return LUA_JSON + r"""
+local rows,emit=rowSink()
 local me = Game.GetLocalPlayer()
 local pDiplo = Players[me]:GetDiplomacy()
 local pVis = PlayersVisibility[me]
@@ -1147,45 +1146,38 @@ for _, u in Players[me]:GetUnits():Members() do
     local ux, uy = u:GetX(), u:GetY()
     if ux ~= -9999 then table.insert(myPos, {ux, uy}) end
 end
-local found = false
 for pid = 0, 63 do
     if pid ~= me and Players[pid] and Players[pid]:IsAlive() then
         local isMajor = Players[pid]:IsMajor()
         local isBarbarian = (pid == 63)
-        if not isMajor and not isBarbarian and not pDiplo:IsAtWarWith(pid) then
-        else
-        local ownerName = "Barbarian"
-        if pid ~= 63 then
-            local cfg = PlayerConfigurations[pid]
-            if cfg then ownerName = Locale.Lookup(cfg:GetCivilizationShortDescription()) end
-        end
-        for _, bu in Players[pid]:GetUnits():Members() do
-            local bx, by = bu:GetX(), bu:GetY()
-            if bx ~= -9999 and pVis:IsVisible(bx, by) then
-                local uType = bu:GetType()
-                if uType then
-                    local entry = GameInfo.Units[uType]
+        if isMajor or isBarbarian or pDiplo:IsAtWarWith(pid) then
+            local ownerName = "Barbarian"
+            if pid ~= 63 then
+                local cfg = PlayerConfigurations[pid]
+                if cfg then ownerName = Locale.Lookup(cfg:GetCivilizationShortDescription()) end
+            end
+            for _, bu in Players[pid]:GetUnits():Members() do
+                local bx, by = bu:GetX(), bu:GetY()
+                if bx ~= -9999 and pVis:IsVisible(bx, by) then
+                    local entry = GameInfo.Units[bu:GetType()]
                     local bcs = entry and entry.Combat or 0
-                    if bcs > 0 or (entry and entry.RangedCombat and entry.RangedCombat > 0) then
+                    local brs = entry and entry.RangedCombat or 0
+                    if bcs > 0 or brs > 0 then
                         local minDist = 999
                         for _, pos in ipairs(myPos) do
                             local d = Map.GetPlotDistance(pos[1], pos[2], bx, by)
                             if d < minDist then minDist = d end
                         end
-                        local name = entry and entry.UnitType or "UNKNOWN"
-                        local hp = bu:GetMaxDamage() - bu:GetDamage()
-                        local brs = entry and entry.RangedCombat or 0
-                        local isCS = (not isMajor and not isBarbarian) and "1" or "0"
-                        print("THREAT|" .. pid .. "|" .. ownerName:gsub("|","/") .. "|" .. name .. "|" .. bx .. "," .. by .. "|" .. hp .. "/" .. bu:GetMaxDamage() .. "|CS:" .. bcs .. "|RS:" .. brs .. "|dist:" .. minDist .. "|cs:" .. isCS .. "|uid:" .. bu:GetID())
-                        found = true
+                        emit("THREAT", entry and entry.UnitType or "UNKNOWN", bx, by,
+                            bu:GetMaxDamage() - bu:GetDamage(), bu:GetMaxDamage(), bcs, brs,
+                            minDist, pid, ownerName, not isMajor and not isBarbarian, bu:GetID())
                     end
                 end
             end
         end
-        end -- close city-state skip if/else
-    end -- close if pid alive
-end -- close for pid
-if not found then print("NO_THREATS") end
+    end
+end
+print("THREATS_JSON|"..encode({schema_version=1,rows=rows}))
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
@@ -1359,164 +1351,170 @@ print("{SENTINEL}")
 '''
 
 
+def _wire_value(value, kind):
+    optional = kind.endswith("?")
+    kind = kind[:-1] if optional else kind
+    if value is None:
+        if optional:
+            return None
+        raise ValueError("unexpected native null")
+    if kind == "int" and type(value) is int:
+        return value
+    if kind == "float" and type(value) in (int, float) and math.isfinite(value) and not (optional and value < 0):
+        return float(value)
+    if kind == "str" and type(value) is str:
+        return value
+    if kind == "bool" and type(value) is bool:
+        return value
+    if kind.endswith("[]") and type(value) is list:
+        return [_wire_value(item, kind[:-2]) for item in value]
+    raise ValueError("invalid native value")
+
+
+def _wire_row(row, tag, schema):
+    if not row or row[0] != tag:
+        raise ValueError(f"malformed {tag} row")
+    values = row[1:]
+    if len(values) != len(schema):
+        raise ValueError(f"truncated or unexpected {tag} fields")
+    return [_wire_value(value, kind) for kind, value in zip(schema, values)]
+
+
+def _row_records(lines, prefix):
+    if any(isinstance(line, str) and line.startswith(prefix + "|") for line in lines):
+        return decode_rows(lines, prefix), True
+    return [line.split("|") for line in lines], False
+
+
+def _legacy_unit(parts: list[str]) -> UnitInfo:
+    x_str, y_str = parts[4].split(",")
+    moves_cur, moves_max = parts[5].split("/")
+    hp_cur, hp_max = parts[6].split("/")
+    targets_raw = parts[10] if len(parts) > 10 else ""
+    valid_imps_raw = parts[15] if len(parts) > 15 else ""
+    return UnitInfo(
+        int(parts[0]), int(parts[1]), parts[2], parts[3], int(x_str), int(y_str),
+        float(moves_cur), float(moves_max), int(hp_cur), int(hp_max),
+        int(parts[7]) if len(parts) > 7 else 0,
+        int(parts[8]) if len(parts) > 8 else 0,
+        int(parts[9]) if len(parts) > 9 else 0,
+        [t for t in targets_raw.split(";") if t] if targets_raw else [],
+        parts[11] == "1" if len(parts) > 11 else False,
+        parts[12] == "1" if len(parts) > 12 else False,
+        parts[13] if len(parts) > 13 else "",
+        int(parts[14]) if len(parts) > 14 and parts[14].isdigit() else 0,
+        [v for v in valid_imps_raw.split(";") if v] if valid_imps_raw else [],
+        parts[16] if len(parts) > 16 else "",
+        {"true": True, "false": False}.get(parts[17]) if len(parts) > 17 else None,
+    )
+
+
+def _json_unit(row: list) -> UnitInfo:
+    return UnitInfo(*_wire_row(row, "UNIT", (
+        "int", "int", "str", "str", "int", "int",
+        "float", "float", "int", "int", "int", "int",
+        "int", "str[]", "bool", "bool", "str", "int",
+        "str[]", "str", "bool?",
+    )))
+
+
 def parse_units_response(lines: list[str]) -> list[UnitInfo]:
-    units = []
-    for line in lines:
-        parts = line.split("|")
-        if len(parts) < 7:
-            continue
-        x_str, y_str = parts[4].split(",")
-        moves_cur, moves_max = parts[5].split("/")
-        hp_cur, hp_max = parts[6].split("/")
-        cs = int(parts[7]) if len(parts) > 7 else 0
-        rs = int(parts[8]) if len(parts) > 8 else 0
-        charges = int(parts[9]) if len(parts) > 9 else 0
-        targets_raw = parts[10] if len(parts) > 10 else ""
-        targets = [t for t in targets_raw.split(";") if t] if targets_raw else []
-        needs_promo = parts[11] == "1" if len(parts) > 11 else False
-        can_upgrade = parts[12] == "1" if len(parts) > 12 else False
-        upgrade_target = parts[13] if len(parts) > 13 else ""
-        upgrade_cost = int(parts[14]) if len(parts) > 14 and parts[14].isdigit() else 0
-        valid_imps_raw = parts[15] if len(parts) > 15 else ""
-        valid_imps = (
-            [v for v in valid_imps_raw.split(";") if v] if valid_imps_raw else []
-        )
-        religion = parts[16] if len(parts) > 16 else ""
-        units.append(
-            UnitInfo(
-                unit_id=int(parts[0]),
-                unit_index=int(parts[1]),
-                name=parts[2],
-                unit_type=parts[3],
-                x=int(x_str),
-                y=int(y_str),
-                moves_remaining=float(moves_cur),
-                max_moves=float(moves_max),
-                health=int(hp_cur),
-                max_health=int(hp_max),
-                combat_strength=cs,
-                ranged_strength=rs,
-                build_charges=charges,
-                targets=targets,
-                needs_promotion=needs_promo,
-                can_upgrade=can_upgrade,
-                upgrade_target=upgrade_target,
-                upgrade_cost=upgrade_cost,
-                valid_improvements=valid_imps,
-                religion=religion,
-                ready_to_move={"true": True, "false": False}.get(parts[17]) if len(parts) > 17 else None,
-            )
-        )
-    return units
+    records, native = _row_records(lines, "UNITS_JSON")
+    if native:
+        return [_json_unit(row) for row in records if row and row[0] == "UNIT"]
+    return [_legacy_unit(row) for row in records if len(row) >= 7]
 
 
-def observe_units_response(lines: list[str]) -> Observation[list[UnitInfo]]:
+def _observe_records(lines, prefix, json_reader, legacy_reader, problem, missing=False):
+    try:
+        records, native = _row_records(lines, prefix)
+    except (ValueError, TypeError, IndexError, OverflowError) as exc:
+        return Observation([], (f"{problem}: {exc}",))
     value, problems = [], []
-    for row in lines:
-        fields = row.split("|")
+    for fields in records:
         try:
-            if not 7 <= len(fields) <= 18:
-                raise ValueError("truncated or unexpected unit fields")
-            if len(fields) > 17 and fields[17] not in {"true", "false", "?"}:
-                raise ValueError("invalid unit readiness")
-            if any(fields[i] not in {"0", "1"} for i in (11, 12) if len(fields) > i):
-                raise ValueError("invalid unit boolean")
-            if len(fields) > 14 and not fields[14].isdecimal():
-                raise ValueError("invalid upgrade cost")
-            unit, = parse_units_response([row])
-            if not all(math.isfinite(number) for number in (unit.moves_remaining, unit.max_moves)):
-                raise ValueError("non-finite unit movement")
-            value.append(unit)
-        except (ValueError, TypeError, IndexError) as exc:
-            problems.append(f"Unit rows could not all be parsed: {exc}")
+            value.append(json_reader(fields) if native else legacy_reader(fields))
+        except (ValueError, TypeError, IndexError, OverflowError) as exc:
+            problems.append(f"{problem}: {exc}")
+    if missing and not lines:
+        problems.append(problem)
     return Observation(value, tuple(problems))
 
 
+def _observed_legacy_unit(fields):
+    if not 7 <= len(fields) <= 18:
+        raise ValueError("truncated or unexpected unit fields")
+    if len(fields) > 17 and fields[17] not in {"true", "false", "?"}:
+        raise ValueError("invalid unit readiness")
+    if any(fields[i] not in {"0", "1"} for i in (11, 12) if len(fields) > i):
+        raise ValueError("invalid unit boolean")
+    if len(fields) > 14 and not fields[14].isdecimal():
+        raise ValueError("invalid upgrade cost")
+    unit = _legacy_unit(fields)
+    if not all(math.isfinite(number) for number in (unit.moves_remaining, unit.max_moves)):
+        raise ValueError("non-finite unit movement")
+    return unit
+
+
+def observe_units_response(lines: list[str]) -> Observation[list[UnitInfo]]:
+    return _observe_records(lines, "UNITS_JSON", _json_unit, _observed_legacy_unit,
+                            "Unit rows could not all be parsed")
+
+
+def _json_threat(row: list) -> ThreatInfo:
+    return ThreatInfo(*_wire_row(row, "THREAT", (
+        "str", "int", "int", "int", "int", "int",
+        "int", "int", "int", "str", "bool", "int",
+    )))
+
+
+def _legacy_threat(parts: list[str]) -> ThreatInfo:
+    modern = len(parts) >= 9
+    first = 3 if modern else 1
+    x_str, y_str = parts[first + 1].split(",")
+    hp_str, max_str = parts[first + 2].split("/")
+    def number(value, prefix):
+        return int(value.replace(prefix, "")) if value.startswith(prefix) else 0
+    return ThreatInfo(
+        parts[first], int(x_str), int(y_str), int(hp_str), int(max_str),
+        number(parts[first + 3], "CS:"), number(parts[first + 4], "RS:"),
+        number(parts[first + 5], "dist:"),
+        int(parts[1]) if modern else 63, parts[2] if modern else "Barbarian",
+        len(parts) > 9 and parts[9] == "cs:1",
+        int(parts[10][4:]) if len(parts) > 10 and parts[10].startswith("uid:") else 0,
+    )
+
+
 def parse_threat_scan_response(lines: list[str]) -> list[ThreatInfo]:
-    threats: list[ThreatInfo] = []
+    records, native = _row_records(lines, "THREATS_JSON")
+    if native:
+        return [_json_threat(row) for row in records if row and row[0] == "THREAT"]
+    threats = []
     for line in lines:
-        if not line.startswith("THREAT|"):
-            continue
         parts = line.split("|")
-        if len(parts) >= 9:
-            x_str, y_str = parts[4].split(",")
-            hp_str, max_str = parts[5].split("/")
-            cs = int(parts[6].replace("CS:", "")) if parts[6].startswith("CS:") else 0
-            rs = int(parts[7].replace("RS:", "")) if parts[7].startswith("RS:") else 0
-            dist = (
-                int(parts[8].replace("dist:", ""))
-                if parts[8].startswith("dist:")
-                else 0
-            )
-            uid = 0
-            if len(parts) > 10 and parts[10].startswith("uid:"):
-                uid = int(parts[10][4:])
-            threats.append(
-                ThreatInfo(
-                    unit_type=parts[3],
-                    x=int(x_str),
-                    y=int(y_str),
-                    hp=int(hp_str),
-                    max_hp=int(max_str),
-                    combat_strength=cs,
-                    ranged_strength=rs,
-                    distance=dist,
-                    owner_id=int(parts[1]),
-                    owner_name=parts[2],
-                    is_city_state=len(parts) > 9
-                    and parts[9].startswith("cs:")
-                    and parts[9][3:] == "1",
-                    unit_id=uid,
-                )
-            )
-        elif len(parts) >= 7:
-            x_str, y_str = parts[2].split(",")
-            hp_str, max_str = parts[3].split("/")
-            cs = int(parts[4].replace("CS:", "")) if parts[4].startswith("CS:") else 0
-            rs = int(parts[5].replace("RS:", "")) if parts[5].startswith("RS:") else 0
-            dist = (
-                int(parts[6].replace("dist:", ""))
-                if parts[6].startswith("dist:")
-                else 0
-            )
-            threats.append(
-                ThreatInfo(
-                    unit_type=parts[1],
-                    x=int(x_str),
-                    y=int(y_str),
-                    hp=int(hp_str),
-                    max_hp=int(max_str),
-                    combat_strength=cs,
-                    ranged_strength=rs,
-                    distance=dist,
-                )
-            )
+        if parts[0] == "THREAT" and len(parts) >= 7:
+            threats.append(_legacy_threat(parts))
     return threats
+
+
+def _observed_legacy_threat(fields):
+    if fields[0] != "THREAT" or len(fields) not in (7, 9, 10, 11):
+        raise ValueError("malformed threat row")
+    first = 4 if len(fields) == 7 else 6
+    if any(not fields[first + i].startswith(prefix) for i, prefix in enumerate(("CS:", "RS:", "dist:"))):
+        raise ValueError("invalid threat numeric field")
+    if len(fields) >= 10 and fields[9] not in {"cs:0", "cs:1"}:
+        raise ValueError("invalid city-state flag")
+    if len(fields) == 11 and not fields[10].startswith("uid:"):
+        raise ValueError("invalid native unit ID")
+    return _legacy_threat(fields)
 
 
 def observe_threat_scan_response(lines: list[str]) -> Observation[list[ThreatInfo]]:
     if lines == ["NO_THREATS"]:
         return Observation([])
-    value, problems = [], []
-    for row in lines:
-        fields = row.split("|")
-        try:
-            if fields[0] != "THREAT" or len(fields) not in (7, 9, 10, 11):
-                raise ValueError("malformed threat row")
-            first = 4 if len(fields) == 7 else 6
-            if any(not fields[first + i].startswith(prefix) for i, prefix in enumerate(("CS:", "RS:", "dist:"))):
-                raise ValueError("invalid threat numeric field")
-            if len(fields) >= 10 and fields[9] not in {"cs:0", "cs:1"}:
-                raise ValueError("invalid city-state flag")
-            if len(fields) == 11 and not fields[10].startswith("uid:"):
-                raise ValueError("invalid native unit ID")
-            threat, = parse_threat_scan_response([row])
-            value.append(threat)
-        except (ValueError, TypeError, IndexError) as exc:
-            problems.append(f"Visible-threat completeness unknown: {exc}")
-    if not lines:
-        problems.append("Visible-threat completeness unknown")
-    return Observation(value, tuple(problems))
+    return _observe_records(lines, "THREATS_JSON", _json_threat, _observed_legacy_threat,
+                            "Visible-threat completeness unknown", missing=True)
 
 
 def build_fog_neighbor_query(positions: list[tuple[int, int]]) -> str:
@@ -1592,18 +1590,14 @@ def diff_threats(
 
 
 def build_pathing_estimate_query(unit_index: int, target_x: int, target_y: int) -> str:
-    return f"""
+    return LUA_JSON + f"""
 {_lua_get_unit(unit_index)}
-local function number(value)
-    return type(value) == "number" and value >= 0 and value < math.huge
-end
-local function integer(value, minimum)
-    return number(value) and value >= minimum and value == math.floor(value)
-end
+local rows,emit=rowSink()
+local function number(value) return type(value) == "number" and value >= 0 and value < math.huge end
+local function integer(value, minimum) return number(value) and value >= minimum and value == math.floor(value) end
 local function read(getter, valid)
     local ok, value = pcall(getter)
     if ok and valid(value) then return value end
-    return "unknown"
 end
 local function boolean(value) return type(value) == "boolean" end
 local moves = read(function() return unit:GetMovesRemaining() end, number)
@@ -1611,7 +1605,7 @@ local movement = read(function() return unit:GetMovementMovesRemaining() end, nu
 local zoc = read(function() return unit:HasMovedIntoZOC() end, boolean)
 local busy = read(function() return UI.IsGameCoreBusy() end, boolean)
 local targetOK, targetPlot = pcall(function() return Map.GetPlot({target_x}, {target_y}) end)
-local flags = "unknown"
+local flags = nil
 local canTarget = read(function()
     local fog = UnitOperationMoveModifiers.MOVE_IGNORE_UNEXPLORED_DESTINATION
     if not integer(fog, 1) or UnitOperationTypes.PARAM_MODIFIERS == nil then return nil end
@@ -1640,13 +1634,13 @@ local canTarget = read(function()
     params[UnitOperationTypes.PARAM_MODIFIERS] = modifiers
     return UnitManager.CanStartOperation(unit, UnitOperationTypes.MOVE_TO, nil, params)
 end, boolean)
-print("PATH_STATE|" .. tostring(moves) .. "|" .. tostring(movement) .. "|" .. tostring(zoc)
-    .. "|" .. tostring(busy) .. "|" .. tostring(canTarget) .. "|" .. tostring(flags))
-local function unavailable(reason, turns)
-    print("PATH_NATIVE|" .. tostring(turns or "unknown") .. "|0|0")
-    print("PATH_DETAIL|" .. reason)
-    print("WAYPOINTS|")
+local function finish()
+    print("PATHING_JSON|"..encode({{schema_version=1,rows=rows}}))
     print("{SENTINEL}")
+end
+local function unavailable(reason, turns)
+    emit("PATH", turns, 0, 0, A(), "native", A(), moves, movement, zoc, busy, canTarget, flags, reason)
+    finish()
 end
 if not targetOK then unavailable("Native target plot unavailable") return end
 if not targetPlot then {_bail(f"ERR:INVALID_TARGET|Target ({target_x},{target_y}) is out of bounds")} end
@@ -1672,7 +1666,7 @@ if count == 0 then
     unavailable("Native path empty", visible == true and -1 or nil) return
 end
 local fromX, fromY = unit:GetX(), unit:GetY()
-local waypoints, turns, currentCount = {{}}, {{}}, 0
+local waypoints, turns, currentCount = A(), A(), 0
 for i = 1, count do
     if not integer(path.plots[i], 0) or not integer(path.turns[i], 1)
         or (i > 1 and path.turns[i] < path.turns[i-1]) then
@@ -1687,80 +1681,92 @@ for i = 1, count do
         unavailable("Native first movement step repeats origin") return
     end
     waypoints[i] = "(" .. plot:GetX() .. "," .. plot:GetY() .. ")"
-    turns[i] = tostring(path.turns[i])
+    turns[i] = path.turns[i]
     if path.turns[i] == 1 then currentCount = currentCount + 1 end
 end
 if path.turns[1] ~= 1 then unavailable("Native path turn origin unverified") return end
-print("PATH_NATIVE|" .. (path.turns[count] - 1) .. "|" .. count .. "|" .. currentCount)
-print("PATH_TURNS|" .. table.concat(turns, ";"))
-print("WAYPOINTS|" .. table.concat(waypoints, ";"))
-print("{SENTINEL}")
+emit("PATH", path.turns[count] - 1, count, currentCount, waypoints, "native", turns,
+    moves, movement, zoc, busy, canTarget, flags, "")
+finish()
 end)
 if not interpreted then unavailable("Native path lookup or interpretation unavailable") end
 """
 
 
-def parse_pathing_estimate(lines: list[str]) -> PathingEstimate:
-    est = PathingEstimate(turns=None, total_tiles=0, reachable_this_turn=0)
-    path_rows = [r for r in lines if r.startswith(("PATH|", "PATH_NATIVE|"))]
-    if len(path_rows) != 1:
-        return est
-    est.source = "native" if path_rows[0].startswith("PATH_NATIVE|") else "legacy_heuristic"
-    try:
-        _, turns, total, current = path_rows[0].split("|")
-        est.turns = None if turns == "unknown" else int(turns)
-        est.total_tiles, est.reachable_this_turn = int(total), int(current)
-        waypoint_rows = [r for r in lines if r.startswith("WAYPOINTS|")]
-        if len(waypoint_rows) == 1:
-            est.waypoints = [p for p in waypoint_rows[0].split("|", 1)[1].split(";") if p]
-        if est.source == "native":
-            states = [r for r in lines if r.startswith("PATH_STATE|")]
-            if len(states) != 1:
-                raise ValueError("missing movement facts")
-            _, moves, movement, zoc, busy, target, flags = states[0].split("|")
+def _unknown_path() -> PathingEstimate:
+    return PathingEstimate(turns=None, total_tiles=0, reachable_this_turn=0)
 
-            def optional_number(value: str) -> float | None:
-                if value == "unknown":
-                    return None
-                number = float(value)
-                if not math.isfinite(number) or number < 0:
-                    raise ValueError("invalid movement number")
-                return number
 
-            def optional_bool(value: str) -> bool | None:
-                if value not in {"true", "false", "unknown"}:
-                    raise ValueError("invalid boolean")
-                return {"true": True, "false": False, "unknown": None}[value]
-
-            est.moves_remaining = optional_number(moves)
-            est.movement_moves_remaining = optional_number(movement)
-            est.moved_into_zoc = optional_bool(zoc)
-            est.game_core_busy = optional_bool(busy)
-            est.can_start_target = optional_bool(target)
-            est.move_flags = None if flags == "unknown" else int(flags)
-            details = [r.split("|", 1)[1] for r in lines if r.startswith("PATH_DETAIL|")]
-            est.observation_reason = details[0] if len(details) == 1 else ""
-            if est.turns is not None and est.turns >= 0:
-                turn_rows = [r for r in lines if r.startswith("PATH_TURNS|")]
-                if len(turn_rows) != 1:
-                    raise ValueError("missing native turns")
-                est.path_turns = [int(t) for t in turn_rows[0].split("|", 1)[1].split(";")]
-                if (est.game_core_busy is not False
-                    or len(est.waypoints) != est.total_tiles
-                    or len(est.path_turns) != est.total_tiles
-                    or not est.path_turns or est.path_turns[0] != 1
-                    or any(t < 1 for t in est.path_turns)
-                    or est.path_turns != sorted(est.path_turns)
-                    or est.path_turns[-1] - 1 != est.turns
-                    or est.path_turns.count(1) != est.reachable_this_turn):
-                    raise ValueError("inconsistent native preview")
-        if (est.total_tiles < 0 or est.reachable_this_turn < 0
-            or est.reachable_this_turn > est.total_tiles
-            or (est.turns == 0 and (est.total_tiles == 0 or est.reachable_this_turn != est.total_tiles))):
-            raise ValueError("inconsistent path counts")
-    except (ValueError, OverflowError):
+def _checked_path(est: PathingEstimate) -> PathingEstimate:
+    valid = (est.total_tiles >= 0 and est.reachable_this_turn >= 0
+        and est.reachable_this_turn <= est.total_tiles
+        and not (est.turns == 0 and (est.total_tiles == 0 or est.reachable_this_turn != est.total_tiles)))
+    if est.source == "native" and est.turns is not None and est.turns >= 0:
+        valid = valid and (est.game_core_busy is False and len(est.waypoints) == est.total_tiles
+            and len(est.path_turns) == est.total_tiles and bool(est.path_turns)
+            and est.path_turns[0] == 1 and all(t >= 1 for t in est.path_turns)
+            and est.path_turns == sorted(est.path_turns) and est.path_turns[-1] - 1 == est.turns
+            and est.path_turns.count(1) == est.reachable_this_turn)
+    if not valid:
         est.turns = None
     return est
+
+
+def _json_path(row: list) -> PathingEstimate:
+    values = _wire_row(row, "PATH", (
+        "int?", "int", "int", "str[]", "str", "int[]", "float?", "float?",
+        "bool?", "bool?", "bool?", "int?", "str",
+    ))
+    if values[4] != "native":
+        raise ValueError("invalid path source")
+    return _checked_path(PathingEstimate(*values))
+
+
+def _legacy_path(lines: list[str]) -> PathingEstimate:
+    path_rows = [row for row in lines if row.startswith(("PATH|", "PATH_NATIVE|"))]
+    if len(path_rows) != 1:
+        return _unknown_path()
+    try:
+        _, turns, total, current = path_rows[0].split("|")
+        turns = None if turns == "unknown" else int(turns)
+        waypoints = [row for row in lines if row.startswith("WAYPOINTS|")]
+        points = waypoints[0].split("|", 1)[1].split(";") if len(waypoints) == 1 and waypoints[0] != "WAYPOINTS|" else []
+        if path_rows[0].startswith("PATH|"):
+            return _checked_path(PathingEstimate(turns, int(total), int(current), points))
+        states = [row for row in lines if row.startswith("PATH_STATE|")]
+        if len(states) != 1:
+            raise ValueError("missing movement facts")
+        _, moves, movement, zoc, busy, target, flags = states[0].split("|")
+        def number(value):
+            return _wire_value(None if value == "unknown" else float(value), "float?")
+        def boolean(value):
+            return {"true": True, "false": False, "unknown": None}[value]
+        path_turns = []
+        if turns is not None and turns >= 0:
+            rows = [row for row in lines if row.startswith("PATH_TURNS|")]
+            if len(rows) != 1:
+                raise ValueError("missing native turns")
+            path_turns = [int(value) for value in rows[0].split("|", 1)[1].split(";")]
+        details = [row.split("|", 1)[1] for row in lines if row.startswith("PATH_DETAIL|")]
+        return _json_path([
+            "PATH", turns, int(total), int(current), points, "native", path_turns,
+            number(moves), number(movement), boolean(zoc), boolean(busy), boolean(target),
+            None if flags == "unknown" else int(flags), details[0] if len(details) == 1 else "",
+        ])
+    except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+        return _unknown_path()
+
+
+def parse_pathing_estimate(lines: list[str]) -> PathingEstimate:
+    try:
+        records, native = _row_records(lines, "PATHING_JSON")
+        if not native:
+            return _legacy_path(lines)
+        if len(records) != 1:
+            return _unknown_path()
+        return _json_path(records[0])
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return _unknown_path()
 
 
 def build_post_move_visibility_query(now_x: int, now_y: int, radius: int = 4) -> str:
@@ -1874,7 +1880,8 @@ def parse_post_move_visibility(
 
 def build_builder_tasks_query() -> str:
     from civ_mcp.lua.resource_facts import LUA_RESOURCE_FACTS
-    return _LUA_KNOWN_RESOURCE + LUA_RESOURCE_FACTS + _LUA_UNIT_READINESS + """
+    return LUA_JSON + _LUA_KNOWN_RESOURCE + LUA_RESOURCE_FACTS + _LUA_UNIT_READINESS + r"""
+local rows,emit=rowSink()
 local me = Game.GetLocalPlayer()
 local pCities = Players[me]:GetCities()
 
@@ -1889,36 +1896,27 @@ for _, u in Players[me]:GetUnits():Members() do
     end
 end
 
-local resImpMap = {
-    RESOURCE_HORSES="IMPROVEMENT_PASTURE", RESOURCE_IRON="IMPROVEMENT_MINE",
-    RESOURCE_NITER="IMPROVEMENT_MINE", RESOURCE_COAL="IMPROVEMENT_MINE",
-    RESOURCE_ALUMINUM="IMPROVEMENT_MINE", RESOURCE_URANIUM="IMPROVEMENT_MINE",
-    RESOURCE_OIL="IMPROVEMENT_OIL_WELL",
-    RESOURCE_DIAMONDS="IMPROVEMENT_MINE", RESOURCE_JADE="IMPROVEMENT_MINE",
-    RESOURCE_MERCURY="IMPROVEMENT_MINE", RESOURCE_SALT="IMPROVEMENT_MINE",
-    RESOURCE_SILVER="IMPROVEMENT_MINE", RESOURCE_AMBER="IMPROVEMENT_MINE",
-    RESOURCE_GYPSUM="IMPROVEMENT_QUARRY", RESOURCE_MARBLE="IMPROVEMENT_QUARRY",
-    RESOURCE_CITRUS="IMPROVEMENT_PLANTATION", RESOURCE_COCOA="IMPROVEMENT_PLANTATION",
-    RESOURCE_COFFEE="IMPROVEMENT_PLANTATION", RESOURCE_COTTON="IMPROVEMENT_PLANTATION",
-    RESOURCE_DYES="IMPROVEMENT_PLANTATION", RESOURCE_INCENSE="IMPROVEMENT_PLANTATION",
-    RESOURCE_OLIVES="IMPROVEMENT_PLANTATION", RESOURCE_SILK="IMPROVEMENT_PLANTATION",
-    RESOURCE_SPICES="IMPROVEMENT_PLANTATION", RESOURCE_SUGAR="IMPROVEMENT_PLANTATION",
-    RESOURCE_TEA="IMPROVEMENT_PLANTATION", RESOURCE_TOBACCO="IMPROVEMENT_PLANTATION",
-    RESOURCE_WINE="IMPROVEMENT_PLANTATION",
-    RESOURCE_FURS="IMPROVEMENT_CAMP", RESOURCE_IVORY="IMPROVEMENT_CAMP",
-    RESOURCE_TRUFFLES="IMPROVEMENT_CAMP", RESOURCE_HONEY="IMPROVEMENT_CAMP",
-    RESOURCE_BANANAS="IMPROVEMENT_PLANTATION", RESOURCE_CATTLE="IMPROVEMENT_PASTURE",
-    RESOURCE_SHEEP="IMPROVEMENT_PASTURE", RESOURCE_DEER="IMPROVEMENT_CAMP",
-    RESOURCE_COPPER="IMPROVEMENT_MINE", RESOURCE_STONE="IMPROVEMENT_QUARRY",
-    RESOURCE_MAIZE="IMPROVEMENT_FARM", RESOURCE_RICE="IMPROVEMENT_FARM",
-    RESOURCE_WHEAT="IMPROVEMENT_FARM",
-    RESOURCE_FISH="IMPROVEMENT_FISHING_BOATS", RESOURCE_CRABS="IMPROVEMENT_FISHING_BOATS",
-    RESOURCE_PEARLS="IMPROVEMENT_FISHING_BOATS", RESOURCE_TURTLES="IMPROVEMENT_FISHING_BOATS",
-    RESOURCE_WHALES="IMPROVEMENT_FISHING_BOATS",
-}
+local function emitTask(priority,px,py,imp,res,class,city,note)
+    local nearId,nearDist=-1,999
+    for _,b in ipairs(builders) do
+        local d=Map.GetPlotDistance(b.x,b.y,px,py)
+        if d<nearDist then nearId,nearDist=b.id,d end
+    end
+    emit("TASK",priority,px,py,imp,res,class,city,nearId,nearDist,note or "NATIVE_ELIGIBILITY_UNCHECKED")
+end
+
+local resImpMap = {}
+local function mapImp(imp,names) for _,name in ipairs(names) do resImpMap[name]=imp end end
+mapImp("IMPROVEMENT_MINE", {"RESOURCE_IRON","RESOURCE_NITER","RESOURCE_COAL","RESOURCE_ALUMINUM","RESOURCE_URANIUM","RESOURCE_DIAMONDS","RESOURCE_JADE","RESOURCE_MERCURY","RESOURCE_SALT","RESOURCE_SILVER","RESOURCE_AMBER"})
+mapImp("IMPROVEMENT_QUARRY", {"RESOURCE_GYPSUM","RESOURCE_MARBLE","RESOURCE_COPPER","RESOURCE_STONE"})
+mapImp("IMPROVEMENT_PLANTATION", {"RESOURCE_CITRUS","RESOURCE_COCOA","RESOURCE_COFFEE","RESOURCE_COTTON","RESOURCE_DYES","RESOURCE_INCENSE","RESOURCE_OLIVES","RESOURCE_SILK","RESOURCE_SPICES","RESOURCE_SUGAR","RESOURCE_TEA","RESOURCE_TOBACCO","RESOURCE_WINE","RESOURCE_BANANAS"})
+mapImp("IMPROVEMENT_CAMP", {"RESOURCE_FURS","RESOURCE_IVORY","RESOURCE_TRUFFLES","RESOURCE_HONEY","RESOURCE_DEER"})
+mapImp("IMPROVEMENT_PASTURE", {"RESOURCE_HORSES","RESOURCE_CATTLE","RESOURCE_SHEEP"})
+mapImp("IMPROVEMENT_FARM", {"RESOURCE_MAIZE","RESOURCE_RICE","RESOURCE_WHEAT"})
+mapImp("IMPROVEMENT_FISHING_BOATS", {"RESOURCE_FISH","RESOURCE_CRABS","RESOURCE_PEARLS","RESOURCE_TURTLES","RESOURCE_WHALES"})
+resImpMap.RESOURCE_OIL="IMPROVEMENT_OIL_WELL"
 
 local seen = {}
-local normalCount = 0
 local resourceVisibilityKnown = true
 for _, city in pCities:Members() do
     local cx, cy = city:GetX(), city:GetY()
@@ -1941,43 +1939,27 @@ for _, city in pCities:Members() do
                         if okP and pil then
                             local impInfo = GameInfo.Improvements[impIdx]
                             local impName = impInfo and impInfo.ImprovementType or "UNKNOWN"
-                            local nearId, nearDist = -1, 999
-                            for _, b in ipairs(builders) do
-                                local d = Map.GetPlotDistance(b.x, b.y, px, py)
-                                if d < nearDist then nearDist = d; nearId = b.id end
-                            end
-                            print("TASK|urgent|" .. px .. "," .. py .. "|REPAIR|" .. impName:gsub("IMPROVEMENT_", "") .. "|pillaged|" .. cityName .. "|" .. nearId .. "|" .. nearDist)
+                            emitTask("urgent", px, py, "REPAIR", impName:gsub("IMPROVEMENT_", ""), "pillaged", cityName)
                         end
                     elseif resIdx and resIdx >= 0 and impIdx < 0 then
                         local resInfo = GameInfo.Resources[resIdx]
                         if resInfo and resourceWorkUnit(resInfo)~='UNIT_ARCHAEOLOGIST'then
                             local resClass = resInfo.ResourceClassType or ""
                             local resName = resInfo.ResourceType:gsub("RESOURCE_", "")
-                            local priority = "normal"
-                            if resClass == "RESOURCECLASS_STRATEGIC" then priority = "urgent"
-                            elseif resClass == "RESOURCECLASS_LUXURY" then priority = "high"
-                            elseif resClass == "RESOURCECLASS_BONUS" then priority = "high"
-                            end
+                            local priority = ({RESOURCECLASS_STRATEGIC="urgent",RESOURCECLASS_LUXURY="high",RESOURCECLASS_BONUS="high"})[resClass] or "normal"
                             local validImp = resImpMap[resInfo.ResourceType] or "UNKNOWN"
+                            local eligibility = "NATIVE_ELIGIBILITY_UNCHECKED"
                             if validImp ~= "UNKNOWN" then
                                 local impInfo = GameInfo.Improvements[validImp]
                                 if impInfo and impInfo.PrereqTech then
                                     local techInfo = GameInfo.Technologies[impInfo.PrereqTech]
                                     if techInfo and not Players[me]:GetTechs():HasTech(techInfo.Index) then
-                                        validImp = validImp .. "_LOCKED"
+                                        eligibility = "PREREQUISITE_TECH_LOCKED"
                                     end
                                 end
                             end
-                            local nearId, nearDist = -1, 999
-                            for _, b in ipairs(builders) do
-                                local d = Map.GetPlotDistance(b.x, b.y, px, py)
-                                if d < nearDist then nearDist = d; nearId = b.id end
-                            end
-                            local classShort = "bonus"
-                            if resClass == "RESOURCECLASS_STRATEGIC" then classShort = "strategic"
-                            elseif resClass == "RESOURCECLASS_LUXURY" then classShort = "luxury"
-                            end
-                            print("TASK|" .. priority .. "|" .. px .. "," .. py .. "|" .. validImp .. "|" .. resName .. "|" .. classShort .. "|" .. cityName .. "|" .. nearId .. "|" .. nearDist)
+                            local classShort = ({RESOURCECLASS_STRATEGIC="strategic",RESOURCECLASS_LUXURY="luxury"})[resClass] or "bonus"
+                            emitTask(priority, px, py, validImp, resName, classShort, cityName, eligibility)
                         end
                     elseif impIdx < 0 and (resIdx == nil or resIdx < 0) then
                         local featureIdx = plot:GetFeatureType()
@@ -1998,13 +1980,7 @@ for _, city in pCities:Members() do
                             bestImp = "IMPROVEMENT_FARM"
                         end
                         if bestImp then
-                            local nearId, nearDist = -1, 999
-                            for _, b in ipairs(builders) do
-                                local d = Map.GetPlotDistance(b.x, b.y, px, py)
-                                if d < nearDist then nearDist = d; nearId = b.id end
-                            end
-                            print("TASK|normal|" .. px .. "," .. py .. "|" .. bestImp .. "||none|" .. cityName .. "|" .. nearId .. "|" .. nearDist)
-                            normalCount = normalCount + 1
+                            emitTask("normal", px, py, bestImp, "", "none", cityName)
                         end
                     end
                 end
@@ -2013,74 +1989,73 @@ for _, city in pCities:Members() do
     end end
 end
 
-print("RESOURCE_VISIBILITY|" .. tostring(resourceVisibilityKnown))
+emit("RESOURCE_VISIBILITY", resourceVisibilityKnown)
 
 for _, b in ipairs(builders) do
-    print("BUILDER|" .. b.id .. "|" .. b.idx .. "|" .. b.x .. "," .. b.y .. "|" .. b.charges .. "|" .. string.format("%.1f", b.moves) .. "|" .. (b.ready==nil and "?" or tostring(b.ready)))
+    emit("BUILDER", b.id, b.idx, b.x, b.y, b.charges, b.moves, b.ready)
 end
+print("BUILDERS_JSON|"..encode({schema_version=1,rows=rows}))
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
 
-def parse_builder_tasks(
-    lines: list[str],
-) -> BuilderTaskReport:
-    resource_visibility_known = None
-    if "RESOURCE_VISIBILITY|true" in lines:
-        resource_visibility_known = True
-    if "RESOURCE_VISIBILITY|false" in lines or "RESOURCE_VISIBILITY_UNKNOWN" in lines:
-        resource_visibility_known = False
-    tasks: list[BuilderTask] = []
-    builders: list[BuilderInfo] = []
+def _builder_task(values: list) -> BuilderTask:
+    return BuilderTask(*_wire_row(["TASK", *values], "TASK", (
+        "str", "int", "int", "str", "str",
+        "str", "str", "int", "int", "str",
+    )))
 
+
+def _builder_info(values: list) -> BuilderInfo:
+    return BuilderInfo(*_wire_row(["BUILDER", *values], "BUILDER", (
+        "int", "int", "int", "int", "int",
+        "float", "bool?",
+    )))
+
+
+def _legacy_builder_tasks(lines: list[str]) -> BuilderTaskReport:
+    visibility = False if ("RESOURCE_VISIBILITY|false" in lines or "RESOURCE_VISIBILITY_UNKNOWN" in lines) else (
+        True if "RESOURCE_VISIBILITY|true" in lines else None
+    )
+    tasks, builders = [], []
     for line in lines:
         try:
-            if line.startswith("TASK|"):
-                parts = line.split("|")
-                if len(parts) < 9:
-                    continue
-                xy = parts[2].split(",")
-                if len(xy) != 2:
-                    continue
+            parts = line.split("|")
+            if parts[0] == "TASK" and len(parts) >= 9:
+                x, y = parts[2].split(",")
                 imp = parts[3]
                 note = "PREREQUISITE_TECH_LOCKED" if imp.endswith("_LOCKED") else "NATIVE_ELIGIBILITY_UNCHECKED"
-                imp = imp.removesuffix("_LOCKED")
-                tasks.append(
-                    BuilderTask(
-                        priority=parts[1],
-                        eligibility_note=note,
-                        x=int(xy[0]),
-                        y=int(xy[1]),
-                        improvement=imp,
-                        resource=parts[4],
-                        resource_class=parts[5],
-                        city_name=parts[6],
-                        nearest_builder_id=int(parts[7]),
-                        distance=int(parts[8]),
-                    )
-                )
-            elif line.startswith("BUILDER|"):
-                parts = line.split("|")
-                if len(parts) < 6:
-                    continue
-                xy = parts[3].split(",")
-                if len(xy) != 2:
-                    continue
-                builders.append(
-                    BuilderInfo(
-                        unit_id=int(parts[1]),
-                        unit_index=int(parts[2]),
-                        x=int(xy[0]),
-                        y=int(xy[1]),
-                        charges=int(parts[4]),
-                        moves=float(parts[5]),
-                        ready={"true": True, "false": False}.get(parts[6]) if len(parts)>6 else None,
-                    )
-                )
-        except (ValueError, IndexError):
+                tasks.append(_builder_task([
+                    parts[1], int(x), int(y), imp.removesuffix("_LOCKED"), parts[4],
+                    parts[5], parts[6], int(parts[7]), int(parts[8]), note,
+                ]))
+            elif parts[0] == "BUILDER" and len(parts) >= 6:
+                x, y = parts[3].split(",")
+                builders.append(_builder_info([
+                    int(parts[1]), int(parts[2]), int(x), int(y), int(parts[4]),
+                    float(parts[5]), {"true": True, "false": False}.get(parts[6]) if len(parts) > 6 else None,
+                ]))
+        except (ValueError, TypeError, IndexError, OverflowError):
             continue
+    return BuilderTaskReport(tasks, builders, visibility)
 
-    return BuilderTaskReport(tasks, builders, resource_visibility_known)
+
+def parse_builder_tasks(lines: list[str]) -> BuilderTaskReport:
+    records, native = _row_records(lines, "BUILDERS_JSON")
+    if not native:
+        return _legacy_builder_tasks(lines)
+    tasks, builders, visibility = [], [], None
+    for row in records:
+        try:
+            if row[0] == "TASK":
+                tasks.append(_builder_task(row[1:]))
+            elif row[0] == "BUILDER":
+                builders.append(_builder_info(row[1:]))
+            elif row[0] == "RESOURCE_VISIBILITY" and len(row) == 2 and type(row[1]) is bool:
+                visibility = row[1]
+        except (ValueError, TypeError, IndexError, OverflowError):
+            continue
+    return BuilderTaskReport(tasks, builders, visibility)
 
 
 def confirm_unit_readiness(rows: list[str], kind: str, unit_id: int, owner: int, token: str) -> str | None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 from __future__ import annotations
 from civ_mcp import (
     checkpoints,
+    pending,
     cli,
     decision,
     diplomacy,
@@ -125,6 +126,7 @@ from civ_mcp.lua import (
     unit_promotions,
 )
 from civ_mcp.lua._helpers import _LUA_ACTION_SCOPE
+from civ_mcp.lua._json_wire import LUA_JSON, decode_frame, decode_rows
 from civ_mcp.lua.cities import (
     build_city_attack,
     parse_cities_response,
@@ -143,6 +145,14 @@ from civ_mcp.lua.congress import (
     parse_world_congress_response,
 )
 from civ_mcp.lua.congress_metrics import parse_numeric_review
+from civ_mcp.lua.diplomacy import (
+    build_deal_options_query,
+    build_diplomacy_query,
+    build_diplomacy_session_query,
+    parse_deal_options_response,
+    parse_diplomacy_response,
+    parse_diplomacy_sessions,
+)
 from civ_mcp.lua.congress_review import (
     parse_ballot_review,
     parse_review_facts,
@@ -172,6 +182,7 @@ from civ_mcp.lua.overview import (
     parse_gameover_response,
     parse_overview_response,
 )
+from civ_mcp.lua.trade import build_observer_install, build_trade_deal_receipt
 from civ_mcp.lua.trader_actions import parse_trader_confirmation
 from civ_mcp.lua.turn_readiness import build_turn_readiness_query
 from civ_mcp.lua.units import (
@@ -183,7 +194,9 @@ from civ_mcp.lua.units import (
 )
 from civ_mcp.lua.victory import (
     build_victory_progress_query,
+    build_victory_proximity_query,
     observe_victory_progress_response,
+    parse_victory_progress_response,
 )
 from civ_mcp.narrate import (
     narrate_builder_tasks,

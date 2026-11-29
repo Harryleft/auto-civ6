@@ -124,21 +124,34 @@ def test_foreign_collection_mismatch_never_reads_its_religion():
     assert conn.lua.eval("counts.city_religion") == 2
 
 
+def native_city_rows(conn):
+    from civ_api import decode_rows
+    return decode_rows(conn.rows, "CITY_JSON")
+
+
+def city_json_frame(rows):
+    return ["CITY_JSON|" + json.dumps({"schema_version": 1, "rows": rows})]
+
+
+def first_majority(rows):
+    return next(row for row in rows if row[0] == "CITYRELIGION" and row[1] == 65536)
+
+
 @pytest.mark.parametrize("tamper", [
-    lambda rows, rel: rows + [rel],
-    lambda rows, rel: rows + [rel.replace('|11|', '|8|')],
-    lambda rows, rel: [row for row in rows if not row.startswith('CITYRELIGION|65536|')],
-    lambda rows, rel: [row.replace('CITYRELIGION|65536|0|0|', 'CITYRELIGION|65536|1|0|') for row in rows],
-    lambda rows, rel: [row.replace('CITYRELIGION|65536|0|0|CIVILIZATION_SUMERIA|-1896272000|', 'CITYRELIGION|65536|0|0|CIVILIZATION_SUMERIA|7|') for row in rows],
-    lambda rows, rel: rows + ['CITYRELIGION|999|0|0|CIVILIZATION_SUMERIA|-1896272000|11|"Taoism"'],
-    lambda rows, rel: rows + ['ERR:CITY_ID_CHANGED'],
+    lambda rows, rel: rows.append(rel.copy()),
+    lambda rows, rel: rows.append(rel[:6] + [8] + rel[7:]),
+    lambda rows, rel: rows.remove(rel),
+    lambda rows, rel: rel.__setitem__(2, 1),
+    lambda rows, rel: rel.__setitem__(5, 7),
+    lambda rows, rel: rows.append(["CITYRELIGION", 999, 0, 0, "CIVILIZATION_SUMERIA", -1896272000, 11, "Taoism"]),
+    lambda rows, rel: rows.append(["ERR:CITY_ID_CHANGED"]),
 ])
 def test_ambiguous_missing_or_conflicting_extensions_stay_unknown(tamper):
     conn = MajorityConn()
     read(conn)
-    rows = conn.rows
-    rel = next(row for row in rows if row.startswith("CITYRELIGION|65536|"))
-    values, _ = cities.parse_cities_response(tamper(rows, rel))
+    rows = native_city_rows(conn)
+    tamper(rows, first_majority(rows))
+    values, _ = cities.parse_cities_response(city_json_frame(rows))
     assert values[0].religion_majority_id is None
     assert values[0].religion_majority_name is None
     assert values[0].population == 3
@@ -147,7 +160,8 @@ def test_ambiguous_missing_or_conflicting_extensions_stay_unknown(tamper):
 def test_legacy_city_rows_keep_unknown_compatibility_without_inference():
     conn = MajorityConn()
     read(conn)
-    values, _ = cities.parse_cities_response([r for r in conn.rows if not r.startswith("CITYRELIGION|")])
+    rows = [row for row in native_city_rows(conn) if row[0] != "CITYRELIGION"]
+    values, _ = cities.parse_cities_response(city_json_frame(rows))
     assert all(c.religion_majority_id is None and c.religion_majority_source is None for c in values)
     assert "Religion:unknown" in narrate.narrate_cities(values)
 

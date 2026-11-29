@@ -4,6 +4,7 @@ import math
 
 from civ_mcp.observation import Observation
 from civ_mcp.lua._helpers import SENTINEL, _int
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows, valid_cells
 from civ_mcp.lua.models import (
     DemographicEntry,
     SpaceProject,
@@ -28,7 +29,8 @@ def _forecast(value: str) -> float | None:
         return None
 
 
-_LUA_READ = r"""
+_LUA_READ = LUA_JSON + r"""
+local rows,emit=rowSink()
 local function observed(fn)
     local ok, value = pcall(fn)
     if ok then return value end
@@ -43,10 +45,11 @@ local function religionID(value)
 end
 local function wire(value)
     if value == nil then return "unknown" end
-    return tostring(value):gsub("|", "/"):gsub(".", function(c)
+    local result = tostring(value):gsub("|", "/"):gsub(".", function(c)
         local byte = string.byte(c)
         return (byte < 32 or byte == 127) and " " or c
     end)
+    return result
 end
 local function projectTypes()
     local types = {"PROJECT_LAUNCH_EARTH_SATELLITE", "PROJECT_LAUNCH_MOON_LANDING"}
@@ -105,7 +108,7 @@ for _, projType in ipairs(projectTypes()) do
             if hasTech == false then status = "locked"
             elseif hasTech == true and canProduce ~= nil then status = canProduce and "ready" or "unlocked" end
         end
-        print("SPACEPROJ|" .. wire(projType) .. "|" .. wire(Locale.Lookup(row.Name)) .. "|" .. status .. "|" .. wire(pct) .. "|" .. wire(turns) .. "|" .. wire(cost) .. "|" .. wire(techType) .. "|" .. wire(hasTech) .. "|" .. wire(cityName) .. "|" .. wire(canProduce) .. "|" .. wire(completed))
+        emit("SPACEPROJ", wire(projType), wire(Locale.Lookup(row.Name)), status, pct, turns, cost, wire(techType), hasTech, wire(cityName), canProduce, completed)
     end
 end
 """
@@ -114,7 +117,7 @@ _LUA_VICTORY_FACTS = r"""
 do
 local me = Game.GetLocalPlayer()
 local diplo = Players[me]:GetDiplomacy()
-print("VICTORY_CONTEXT|" .. wire(Game.GetCurrentGameTurn()) .. "|" .. wire(me))
+emit("VICTORY_CONTEXT", Game.GetCurrentGameTurn(), me)
 local enabledKnown = true
 local enabled = {}
 local okVictories = pcall(function()
@@ -125,9 +128,9 @@ local okVictories = pcall(function()
     end
 end)
 if not okVictories then enabledKnown = false end
-print("VICTORY_ENABLED_KNOWN|" .. tostring(enabledKnown))
-for _, key in ipairs(enabled) do print("VENABLED|" .. wire(key)) end
-print("DIPLO_REQUIRED|" .. wire(number(observed(function() return GlobalParameters.DIPLOMATIC_VICTORY_POINTS_REQUIRED end))))
+emit("VICTORY_ENABLED_KNOWN", enabledKnown)
+for _, key in ipairs(enabled) do emit("VENABLED", wire(key)) end
+emit("DIPLO_REQUIRED", (number(observed(function() return GlobalParameters.DIPLOMATIC_VICTORY_POINTS_REQUIRED end))))
 local majors, religionCount, religionKnown = {}, {}, true
 for id = 0, 62 do
     local p = Players[id]
@@ -195,17 +198,17 @@ for _, id in ipairs(majors) do
         local founded = religionID(observed(function() return p:GetReligion():GetReligionTypeCreated() end))
         local converted = nil
         if religionKnown and founded ~= nil then converted = founded >= 0 and (religionCount[founded] or 0) or 0 end
-        print("VFACT|" .. wire(id) .. "|" .. wire(name) .. "|" .. wire(science) .. "|" .. wire(needed) .. "|" .. wire(spaceports) .. "|" .. wire(rate) .. "|" .. wire(diplomatic) .. "|" .. wire(visiting) .. "|" .. wire(required) .. "|" .. wire(advanced) .. "|" .. wire(converted) .. "|" .. wire(religionKnown and #majors or nil) .. "|" .. wire(portsVerified))
+        emit("VFACT", id, wire(name), science, needed, spaceports, rate, diplomatic, visiting, required, advanced, converted, religionKnown and #majors or nil, portsVerified)
     end
 end
-print("VICTORY_CONTACTS_KNOWN|" .. tostring(contactsKnown))
-print("VICTORY_COMPLETE")
+emit("VICTORY_CONTACTS_KNOWN", contactsKnown)
+emit("VICTORY_COMPLETE")
 end
 """
 
 
 def build_victory_proximity_query() -> str:
-    return _LUA_READ + _LUA_VICTORY_FACTS + f'\nprint("{SENTINEL}")\n'
+    return _LUA_READ + _LUA_VICTORY_FACTS + f'\nprint("VICTORY_JSON|"..encode({{schema_version=1,rows=rows}}))\nprint("{SENTINEL}")\n'
 
 
 def build_victory_progress_query() -> str:
@@ -226,15 +229,15 @@ for i = 0, 62 do
             local cfg = PlayerConfigurations[i]
             local name = wire(Locale.Lookup(cfg:GetCivilizationShortDescription()))
             local st = p:GetStats()
-            local sciVP = wire(number(observed(function() return st:GetScienceVictoryPoints() end)))
-            local sciNeeded = wire(number(observed(function() return st:GetScienceVictoryPointsTotalNeeded() end)))
-            local diploVP = wire(number(observed(function() return st:GetDiplomaticVictoryPoints() end)))
+            local sciVP = number(observed(function() return st:GetScienceVictoryPoints() end))
+            local sciNeeded = number(observed(function() return st:GetScienceVictoryPointsTotalNeeded() end))
+            local diploVP = number(observed(function() return st:GetDiplomaticVictoryPoints() end))
             local tourism = st:GetTourism()
             local milStr = st:GetMilitaryStrength()
             local techs = st:GetNumTechsResearched()
             local civics = st:GetNumCivicsCompleted()
             local relCities = st:GetNumCitiesFollowingReligion()
-            local stay = wire(number(observed(function() return p:GetCulture():GetStaycationers() end)))
+            local stay = number(observed(function() return p:GetCulture():GetStaycationers() end))
             local createdRel = religionID(observed(function() return p:GetReligion():GetReligionTypeCreated() end))
             local hasRel = nil
             if createdRel ~= nil then hasRel = createdRel >= 0 end
@@ -242,20 +245,20 @@ for i = 0, 62 do
             local pSci = p:GetTechs():GetScienceYield()
             local pCulYield = p:GetCulture():GetCultureYield()
             local pGold2 = p:GetTreasury():GetGoldYield() - p:GetTreasury():GetTotalMaintenance()
-            print("PLAYER|" .. i .. "|" .. name .. "|" .. p:GetScore() .. "|" .. sciVP .. "|" .. sciNeeded .. "|" .. diploVP .. "|" .. tourism .. "|" .. milStr .. "|" .. techs .. "|" .. civics .. "|" .. relCities .. "|" .. stay .. "|" .. wire(hasRel) .. "|" .. nCities .. "|" .. string.format("%.1f", pSci) .. "|" .. string.format("%.1f", pCulYield) .. "|" .. string.format("%.1f", pGold2))
+            emit("PLAYER", i, name, p:GetScore(), sciVP, sciNeeded, diploVP, tourism, milStr, techs, civics, relCities, stay, hasRel, nCities, tonumber(string.format("%.1f", pSci)), tonumber(string.format("%.1f", pCulYield)), tonumber(string.format("%.1f", pGold2)))
             if i == me then
                 {_LUA_PROJECTS}
             end
             if i ~= me then
-                local ourTourists = wire(number(observed(function() return pCul:GetTouristsFrom(i) end)))
-                local theirStay = wire(number(observed(function() return p:GetCulture():GetStaycationers() end)))
+                local ourTourists = number(observed(function() return pCul:GetTouristsFrom(i) end))
+                local theirStay = number(observed(function() return p:GetCulture():GetStaycationers() end))
                 local dominant = observed(function() return pCul:IsDominantOver(i) end)
                 if type(dominant) ~= "boolean" then dominant = nil end
-                print("CULTURE|" .. name .. "|" .. ourTourists .. "|" .. theirStay .. "|" .. wire(dominant))
+                emit("CULTURE", name, ourTourists, theirStay, dominant)
             end
             local cap = p:GetCities():GetCapitalCity()
             local holdsOwn = cap and cap:IsOriginalCapital() or false
-            print("CAPITAL|" .. name .. "|" .. tostring(holdsOwn))
+            emit("CAPITAL", name, holdsOwn)
             local majRel = religionID(observed(function() return p:GetReligion():GetReligionInMajorityOfCities() end))
             local relName = "unknown"
             if majRel == -1 then relName = "none"
@@ -263,11 +266,11 @@ for i = 0, 62 do
                 local r = GameInfo.Religions[majRel]
                 if r then relName = r.ReligionType end
             end
-            print("RELMAJ|" .. name .. "|" .. relName)
+            emit("RELMAJ", name, relName)
             if createdRel ~= nil and createdRel >= 0 then
                 local rEntry = GameInfo.Religions[createdRel]
                 local fName = rEntry and Locale.Lookup(rEntry.Name) or "Unknown"
-                print("RELFOUNDED|" .. name .. "|" .. fName)
+                emit("RELFOUNDED", name, fName)
             end
         end
         local totalPop = 0
@@ -295,7 +298,7 @@ for _, sourceID in ipairs(culturePlayers) do
     local culture = observed(function() return source:GetCulture() end)
     local forecast = observed(function() return culture:GetTurnsUntilVictory() end)
     if type(forecast) ~= "number" or forecast ~= forecast or math.abs(forecast) == math.huge then forecast = nil end
-    print("CULTURE_NATIVE|" .. sourceID .. "|" .. wire(forecast))
+    emit("CULTURE_NATIVE", sourceID, forecast)
     local sourceTeam = observed(function() return source:GetTeam() end)
     for _, targetID in ipairs(culturePlayers) do
         if sourceID ~= targetID then
@@ -306,7 +309,7 @@ for _, sourceID in ipairs(culturePlayers) do
                 local dominant = nil
                 if teamsKnown then dominant = observed(function() return culture:IsDominantOver(targetID) end) end
                 if type(dominant) ~= "boolean" then dominant = nil end
-                print("CULTURE_DOMINANCE|" .. sourceID .. "|" .. targetID .. "|" .. wire(dominant))
+                emit("CULTURE_DOMINANCE", sourceID, targetID, dominant)
             end
         end
     end
@@ -320,7 +323,7 @@ local function emitDemo(label, arr)
         if e.mine then myRank = idx; myVal = e.v end
     end
     local avg = total / #arr
-    print("DEMO|" .. label .. "|" .. myRank .. "|" .. string.format("%.1f", myVal) .. "|" .. string.format("%.1f", best) .. "|" .. string.format("%.1f", avg) .. "|" .. string.format("%.1f", worst))
+    emit("DEMO", label, myRank, tonumber(string.format("%.1f", myVal)), tonumber(string.format("%.1f", best)), tonumber(string.format("%.1f", avg)), tonumber(string.format("%.1f", worst)))
 end
 emitDemo("Population", dPop)
 emitDemo("Soldiers", dMil)
@@ -339,146 +342,124 @@ for i = 0, 62 do
     end
 end
 if not foundedKnown then nRels = nil end
-print("RELSLOTS|" .. wire(nRels) .. "|" .. (math.floor(nMajors / 2) + 1))
+emit("RELSLOTS", nRels, math.floor(nMajors / 2) + 1)
 {_LUA_VICTORY_FACTS}
+print("VICTORY_JSON|"..encode({{schema_version=1,rows=rows}}))
 print("{SENTINEL}")
 """
 
 
-def parse_victory_progress_response(lines: list[str]) -> VictoryProgress:
-    players: list[VictoryPlayerProgress] = []
-    our_tourists: dict[str, float | None] = {}
-    their_stay: dict[str, float | None] = {}
-    culture_forecasts: dict[int, float | None] = {}
-    culture_dominance: dict[int, dict[int, bool | None]] = {}
-    capitals: dict[str, bool] = {}
-    rel_majority: dict[str, str] = {}
-    rel_founded_names: dict[str, str] = {}
-    religions_founded = 0
-    religions_max = 0
-    demographics: dict[str, DemographicEntry] = {}
-    space_projects: list[SpaceProject] = []
-    enabled_victories: set[str] = set()
+def _bool(value):
+    return value if type(value) is bool else {"true": True, "false": False}.get(value)
+
+
+def _same(value):
+    return value
+
+
+def _fields(row, converters, defaults=None):
+    defaults = defaults or {}
+    return [convert(row[index]) if index < len(row) else defaults.get(index)
+            for index, convert in enumerate(converters, 1)]
+
+
+_PLAYER_FIELDS = (
+    int, _same, _int, _number, _number, _number, _int, _int, _int, _int, _int,
+    _number, _bool, _int, float, float, float,
+)
+_PROJECT_FIELDS = (_same, _same, _same, _number, _number, _number, _same, _bool,
+                   _same, _bool, _number)
+_SCHEMA = {
+    "PLAYER": "isnNNNnnnnnNBnnnn", "SPACE": "sns", "CULTURE": "sNNB",
+    "CULTURE_NATIVE": "iN", "CULTURE_DOMINANCE": "iiB", "CAPITAL": "sb",
+    "RELMAJ": "ss", "RELFOUNDED": "ss", "RELSLOTS": "Nn",
+    "SPACEPROJ": "sssNNNsBsBN", "DEMO": "snnnnn", "VICTORY_CONTEXT": "nn",
+    "VICTORY_ENABLED_KNOWN": "b", "VICTORY_CONTACTS_KNOWN": "b",
+    "DIPLO_REQUIRED": "N", "VFACT": "isNNNNNNNNNNN", "VICTORY_COMPLETE": "",
+    "VENABLED": "s",
+}
+_MIN_SIZES = {"PLAYER": 14, "SPACEPROJ": 9, "DEMO": 6, "VFACT": 13}
+_SINGLETONS = {"VICTORY_CONTEXT", "VICTORY_ENABLED_KNOWN", "VICTORY_CONTACTS_KNOWN",
+               "VICTORY_COMPLETE", "DIPLO_REQUIRED", "RELSLOTS"}
+
+
+def _records(lines, strict=True):
+    if lines and isinstance(lines[0], list):
+        return lines
+    if any(isinstance(line, str) and line.startswith("VICTORY_JSON|") for line in lines):
+        records = decode_rows(lines, "VICTORY_JSON")
+        if strict:
+            if any(row[0] in _SCHEMA and len(row) != len(_SCHEMA[row[0]]) + 1 for row in records):
+                raise ValueError("Native victory JSON contains truncated rows")
+            if any(not _valid_victory_row(row) for row in records):
+                raise ValueError("Native victory JSON contains a malformed row")
+            singletons = [row[0] for row in records if row[0] in _SINGLETONS]
+            if len(set(singletons)) != len(singletons):
+                raise ValueError("Native victory JSON contains a duplicate singleton row")
+        return records
+    return [line.split("|") for line in lines]
+
+
+def _parse_records(records) -> VictoryProgress:
+    players, facts, space_projects = [], [], []
+    our_tourists, their_stay, culture_forecasts = {}, {}, {}
+    culture_dominance, capitals, rel_majority, rel_founded_names = {}, {}, {}, {}
+    demographics, enabled_victories = {}, set()
+    religions_founded = religions_max = 0
     turn = local_player_id = diplomatic_vp_needed = None
     enabled_known = complete = contacts_known = False
-    facts = []
     contexts = completions = enabled_markers = 0
-
-    for line in lines:
-        if line.startswith("PLAYER|"):
-            p = line.split("|")
-            if len(p) < 14:
-                continue
-            players.append(
-                VictoryPlayerProgress(
-                    player_id=int(p[1]),
-                    name=p[2],
-                    score=_int(p[3]),
-                    science_vp=_number(p[4]),
-                    science_vp_needed=_number(p[5]),
-                    diplomatic_vp=_number(p[6]),
-                    tourism=_int(p[7]),
-                    military_strength=_int(p[8]),
-                    techs_researched=_int(p[9]),
-                    civics_completed=_int(p[10]),
-                    religion_cities=_int(p[11]),
-                    staycationers=_number(p[12]),
-                    has_religion={"true": True, "false": False}.get(p[13]),
-                    num_cities=_int(p[14]) if len(p) > 14 else 0,
-                    science_yield=float(p[15]) if len(p) > 15 else 0.0,
-                    culture_yield=float(p[16]) if len(p) > 16 else 0.0,
-                    gold_yield=float(p[17]) if len(p) > 17 else 0.0,
-                )
-            )
-        elif line.startswith("SPACE|"):
-            p = line.split("|")
-            if len(p) >= 4:
-                sp_name = p[1]
-                sp_ports = int(p[2])
-                sp_prog = p[3]
-                for pl in players:
-                    if pl.name == sp_name:
-                        pl.spaceports = sp_ports
-                        pl.space_progress = sp_prog
-                        break
-        elif line.startswith("CULTURE|"):
-            p = line.split("|")
-            if len(p) >= 5:
-                our_tourists[p[1]] = _number(p[2])
-                their_stay[p[1]] = _number(p[3])
-        elif line.startswith("CULTURE_NATIVE|"):
-            p = line.split("|")
-            if len(p) == 3:
-                culture_forecasts[int(p[1])] = _forecast(p[2])
-        elif line.startswith("CULTURE_DOMINANCE|"):
-            p = line.split("|")
-            if len(p) == 4:
-                culture_dominance.setdefault(int(p[1]), {})[int(p[2])] = {"true": True, "false": False}.get(p[3])
-        elif line.startswith("CAPITAL|"):
-            p = line.split("|")
-            if len(p) >= 3:
-                capitals[p[1]] = p[2] == "true"
-        elif line.startswith("RELMAJ|"):
-            p = line.split("|")
-            if len(p) >= 3:
-                rel_majority[p[1]] = p[2]
-        elif line.startswith("RELFOUNDED|"):
-            p = line.split("|")
-            if len(p) >= 3:
-                rel_founded_names[p[1]] = p[2]
-        elif line.startswith("RELSLOTS|"):
-            p = line.split("|")
-            if len(p) >= 3:
-                religions_founded = _number(p[1])
-                religions_max = int(p[2])
-        elif line.startswith("SPACEPROJ|"):
-            p = line.split("|")
-            if len(p) >= 9:
-                space_projects.append(
-                    SpaceProject(
-                        project_type=p[1],
-                        name=p[2],
-                        status=p[3],
-                        progress_pct=_number(p[4]),
-                        turns_remaining=_number(p[5]),
-                        cost=_number(p[6]),
-                        tech_prereq=p[7],
-                        has_tech={"true": True, "false": False}.get(p[8]),
-                        city_name=p[9] if len(p) > 9 else "",
-                        can_produce={"true": True, "false": False}.get(p[10]) if len(p) > 10 else None,
-                        completed_count=_number(p[11]) if len(p) > 11 else None,
-                    )
-                )
-        elif line.startswith("DEMO|"):
-            p = line.split("|")
-            if len(p) >= 6:
-                demographics[p[1]] = DemographicEntry(
-                    rank=int(p[2]),
-                    value=float(p[3]),
-                    best=float(p[4]),
-                    average=float(p[5]),
-                    worst=float(p[6]) if len(p) > 6 else float(p[5]),
-                )
-        elif line.startswith("VICTORY_CONTEXT|"):
+    for p in records:
+        tag = p[0]
+        if tag != "VFACT" and len(p) < _MIN_SIZES.get(tag, len(_SCHEMA.get(tag, "")) + 1):
+            continue
+        if tag == "PLAYER":
+            players.append(VictoryPlayerProgress(*_fields(
+                p, _PLAYER_FIELDS, {14: 0, 15: 0.0, 16: 0.0, 17: 0.0})))
+        elif tag == "SPACE":
+            for player in players:
+                if player.name == p[1]:
+                    player.spaceports, player.space_progress = int(p[2]), p[3]
+                    break
+        elif tag == "CULTURE":
+            our_tourists[p[1]], their_stay[p[1]] = _number(p[2]), _number(p[3])
+        elif tag == "CULTURE_NATIVE":
+            culture_forecasts[int(p[1])] = _forecast(p[2])
+        elif tag == "CULTURE_DOMINANCE":
+            culture_dominance.setdefault(int(p[1]), {})[int(p[2])] = _bool(p[3])
+        elif tag == "CAPITAL":
+            capitals[p[1]] = p[2] is True or p[2] == "true"
+        elif tag == "RELMAJ":
+            rel_majority[p[1]] = p[2]
+        elif tag == "RELFOUNDED":
+            rel_founded_names[p[1]] = p[2]
+        elif tag == "RELSLOTS":
+            religions_founded, religions_max = _number(p[1]), int(p[2])
+        elif tag == "SPACEPROJ":
+            space_projects.append(SpaceProject(*_fields(
+                p, _PROJECT_FIELDS, {9: "", 10: None, 11: None})))
+        elif tag == "DEMO":
+            values = _fields(p, (_same, int, float, float, float, float),
+                             {6: float(p[5])})
+            demographics[p[1]] = DemographicEntry(*values[1:])
+        elif tag == "VICTORY_CONTEXT":
             contexts += 1
-            p = line.split("|")
             if len(p) == 3:
                 turn, local_player_id = _number(p[1]), _number(p[2])
-        elif line.startswith("VICTORY_ENABLED_KNOWN|"):
+        elif tag == "VICTORY_ENABLED_KNOWN":
             enabled_markers += 1
-            enabled_known = line == "VICTORY_ENABLED_KNOWN|true"
-        elif line.startswith("VICTORY_CONTACTS_KNOWN|"):
-            contacts_known = line == "VICTORY_CONTACTS_KNOWN|true"
-        elif line.startswith("DIPLO_REQUIRED|"):
-            diplomatic_vp_needed = _number(line.split("|", 1)[1])
-        elif line.startswith("VFACT|"):
-            facts.append(line.split("|"))
-        elif line == "VICTORY_COMPLETE":
+            enabled_known = p[1] is True or p[1] == "true"
+        elif tag == "VICTORY_CONTACTS_KNOWN":
+            contacts_known = p[1] is True or p[1] == "true"
+        elif tag == "DIPLO_REQUIRED":
+            diplomatic_vp_needed = _number(p[1])
+        elif tag == "VFACT":
+            facts.append(p)
+        elif tag == "VICTORY_COMPLETE":
             completions += 1
             complete = True
-        elif line.startswith("VENABLED|"):
-            enabled_victories.add(line.split("|", 1)[1])
-
+        elif tag == "VENABLED":
+            enabled_victories.add(p[1])
     seen = set()
     for fact in facts:
         identifier = _number(fact[1]) if len(fact) > 1 else None
@@ -502,105 +483,66 @@ def parse_victory_progress_response(lines: list[str]) -> VictoryProgress:
                 and local_player_id is not None and local_player_id.is_integer()
                 and local_player_id in seen)
     return VictoryProgress(
-        players=players,
-        turn=turn, local_player_id=local_player_id, complete=complete,
+        players=players, turn=turn, local_player_id=local_player_id, complete=complete,
         enabled_known=enabled_known, diplomatic_vp_needed=diplomatic_vp_needed,
-        contacts_known=contacts_known,
-        culture_turns_until_victory=culture_forecasts,
-        culture_dominance=culture_dominance,
-        our_tourists_from=our_tourists,
-        their_staycationers=their_stay,
-        capitals_held=capitals,
-        religion_majority=rel_majority,
-        religion_founded_names=rel_founded_names,
-        religions_founded=religions_founded,
-        religions_max=religions_max,
-        demographics=demographics,
-        space_projects=space_projects,
+        contacts_known=contacts_known, culture_turns_until_victory=culture_forecasts,
+        culture_dominance=culture_dominance, our_tourists_from=our_tourists,
+        their_staycationers=their_stay, capitals_held=capitals,
+        religion_majority=rel_majority, religion_founded_names=rel_founded_names,
+        religions_founded=religions_founded, religions_max=religions_max,
+        demographics=demographics, space_projects=space_projects,
         enabled_victories=enabled_victories,
     )
 
 
-def _valid_victory_row(row: str) -> bool:
-    fields = row.split("|")
-    tag = fields[0]
-    sizes = {"PLAYER": (14, 18), "SPACE": (4, 4), "CULTURE": (5, 5),
-             "CULTURE_NATIVE": (3, 3), "CULTURE_DOMINANCE": (4, 4),
-             "CAPITAL": (3, 3), "RELMAJ": (3, 3), "RELFOUNDED": (3, 3),
-             "RELSLOTS": (3, 3), "SPACEPROJ": (9, 12), "DEMO": (6, 7),
-             "VICTORY_CONTEXT": (3, 3), "VICTORY_ENABLED_KNOWN": (2, 2),
-             "VICTORY_CONTACTS_KNOWN": (2, 2), "DIPLO_REQUIRED": (2, 2),
-             "VFACT": (13, 14), "VICTORY_COMPLETE": (1, 1), "VENABLED": (2, 2)}
-    if tag not in sizes or not sizes[tag][0] <= len(fields) <= sizes[tag][1]:
+def parse_victory_progress_response(lines: list[str]) -> VictoryProgress:
+    return _parse_records(_records(lines))
+
+
+def _valid_victory_row(row) -> bool:
+    fields = row.split("|") if isinstance(row, str) else row
+    if not fields or not isinstance(fields[0], str) or fields[0] not in _SCHEMA:
         return False
-    numbers, unknown, booleans = (), (), ()
-    if tag == "PLAYER":
-        numbers, unknown, booleans = (1, *range(3, 13), *range(14, len(fields))), (4, 5, 6, 12), (13,)
-    elif tag == "SPACE":
-        numbers = (2,)
-    elif tag == "CULTURE":
-        numbers, unknown, booleans = (2, 3), (2, 3), (4,)
-    elif tag == "CULTURE_NATIVE":
-        numbers, unknown = (1, 2), (2,)
-    elif tag == "CULTURE_DOMINANCE":
-        numbers, booleans = (1, 2), (3,)
-    elif tag == "CAPITAL":
-        booleans = (2,)
-    elif tag == "RELSLOTS":
-        numbers, unknown = (1, 2), (1,)
-    elif tag == "SPACEPROJ":
-        numbers = (4, 5, 6, *((11,) if len(fields) > 11 else ()))
-        unknown = numbers
-        booleans = (8, *((10,) if len(fields) > 10 else ()))
-    elif tag == "DEMO":
-        numbers = tuple(range(2, len(fields)))
-    elif tag == "VICTORY_CONTEXT":
-        numbers = (1, 2)
-    elif tag in {"VICTORY_ENABLED_KNOWN", "VICTORY_CONTACTS_KNOWN"}:
-        booleans = (1,)
-    elif tag == "DIPLO_REQUIRED":
-        numbers = unknown = (1,)
-    elif tag == "VFACT":
-        numbers, unknown = (1, *range(3, len(fields))), tuple(range(3, len(fields)))
-    boolean_values = {"true", "false", "unknown"} if tag in {"PLAYER", "SPACEPROJ", "CULTURE", "CULTURE_DOMINANCE"} else {"true", "false"}
-    if any(fields[i] not in boolean_values for i in booleans):
+    tag, values = fields[0], fields[1:]
+    schema = _SCHEMA[tag]
+    if not _MIN_SIZES.get(tag, len(schema) + 1) - 1 <= len(values) <= len(schema):
         return False
-    if tag in {"VICTORY_ENABLED_KNOWN", "VICTORY_CONTACTS_KNOWN"} and fields[1] == "unknown":
+    if not valid_cells(values, schema):
         return False
     try:
-        for index in numbers:
-            if index in unknown and fields[index] == "unknown":
-                continue
-            if not math.isfinite(float(fields[index])):
-                return False
         if tag == "VICTORY_CONTEXT":
-            return int(fields[1]) >= 0 and 0 <= int(fields[2]) <= 63
+            return int(values[0]) >= 0 and 0 <= int(values[1]) <= 63
         if tag in {"PLAYER", "VFACT", "CULTURE_NATIVE"}:
-            return 0 <= int(fields[1]) <= 62
+            return 0 <= int(values[0]) <= 62
         if tag == "CULTURE_DOMINANCE":
-            return all(0 <= int(fields[index]) <= 62 for index in (1, 2)) and fields[1] != fields[2]
-    except ValueError:
+            return all(0 <= int(values[index]) <= 62 for index in (0, 1)) and int(values[0]) != int(values[1])
+    except (ValueError, TypeError, OverflowError):
         return False
     return True
 
 
 def observe_victory_progress_response(lines: list[str]) -> Observation[VictoryProgress]:
+    native = any(isinstance(line, str) and line.startswith("VICTORY_JSON|") for line in lines)
+    try:
+        records = _records(lines, strict=False)
+    except (ValueError, TypeError, IndexError, OverflowError) as exc:
+        return Observation(_parse_records([]), (f"Victory response incomplete: {exc}",))
     valid, problems, singletons = [], [], set()
-    for row in lines:
-        tag = row.split("|", 1)[0]
-        if not _valid_victory_row(row):
+    for row in records:
+        tag = row[0] if row else ""
+        if ((native and tag in _SCHEMA and len(row) != len(_SCHEMA[tag]) + 1)
+                or not _valid_victory_row(row)):
             problems.append(f"Victory response incomplete: malformed {tag} row")
             continue
-        if tag in {"VICTORY_CONTEXT", "VICTORY_ENABLED_KNOWN", "VICTORY_CONTACTS_KNOWN",
-                   "VICTORY_COMPLETE", "DIPLO_REQUIRED", "RELSLOTS"}:
+        if tag in _SINGLETONS:
             if tag in singletons:
                 problems.append(f"Victory response incomplete: duplicate {tag}")
             singletons.add(tag)
         valid.append(row)
     try:
-        value = parse_victory_progress_response(valid)
-    except (ValueError, TypeError, IndexError) as exc:
-        value = parse_victory_progress_response([])
+        value = _parse_records(valid)
+    except (ValueError, TypeError, IndexError, OverflowError) as exc:
+        value = _parse_records([])
         problems.append(f"Victory response incomplete: {exc}")
     if not value.complete:
         problems.append("Victory response incomplete")
