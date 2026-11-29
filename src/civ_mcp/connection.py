@@ -20,7 +20,6 @@ class LuaStateUnavailable(ConnectionError):
 
 
 class GameConnection:
-
     def __init__(self, host: str = "127.0.0.1", port: int = 4318):
         self.host = host
         self.port = port

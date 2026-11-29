@@ -19,7 +19,6 @@ from civ_mcp.lua.turn_readiness import build_turn_readiness_query
 from civ_mcp.lua.notifications import LUA_TURN_WORLD, build_turn_reopened_query, observe_end_turn_blocking
 
 class TurnContext(Protocol):
-
     conn: GameConnection
 
     @property
@@ -372,7 +371,6 @@ async def _check_blockers(gs: TurnContext, turn: int) -> ResultText | None:
 
 
 class TurnProgress:
-
     def __init__(self) -> None:
         self.reset()
 
@@ -576,6 +574,7 @@ class TurnProgress:
                     self.pending = True
                     self.from_turn = turn_before
                     self.submitted_at = None
+                    self.journal_id = enter_submission(external=True)
                 elif current != turn_before:
                     return self._outcome("Cannot end turn: game turn changed during inspection. Read game state before retrying.", status="not_submitted")
                 elif ready is not True:
@@ -676,6 +675,7 @@ class TurnProgress:
                     if turn_after is None:
                         reads_failed = True
                     elif turn_after < turn_before:
+                        self.invalidate_scope()
                         return (
                             self._outcome(f"End-turn result unknown: turn changed from {turn_before} "
                             f"to {turn_after}. Read game state or use explicit recovery; "

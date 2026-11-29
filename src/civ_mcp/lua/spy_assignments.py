@@ -1,16 +1,12 @@
 import json
-from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
+from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE, _LUA_ASSERT_NONNEG_INT
 from civ_mcp.lua.espionage import _SPY_OP_HASHES
 from civ_mcp.lua.spy_roster import SPY_ROSTER
 
 
 OPERATIONS = {name: 'UNITOPERATION_SPY_' + ('TRAVEL_NEW_CITY' if name == 'TRAVEL' else name)
               for name in _SPY_OP_HASHES}
-_CONTEXT = _LUA_ACTION_SCOPE + SPY_ROSTER + '''
-local function integer(v)
- assert(type(v)=="number" and v>=0 and v<math.huge and v==math.floor(v),"NUMBER_UNAVAILABLE")
- return v
-end
+_CONTEXT = _LUA_ACTION_SCOPE + SPY_ROSTER + _LUA_ASSERT_NONNEG_INT + '''
 local function spyFor(owner,id)
  local spy=UnitManager.GetUnit(owner,id%65536)
  assert(spy and spy:GetOwner()==owner,"SPY_ID_CHANGED")

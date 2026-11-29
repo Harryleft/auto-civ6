@@ -27,6 +27,7 @@ class CongressRequest:
     stage: str
     state: str = "UNKNOWN"
     invalidated: bool = False
+    world_invalidated: bool = False
     journal_id: int | None = None
 
 
@@ -44,6 +45,7 @@ class CongressProgress:
         self.completed = None
         if self.request:
             self.request.invalidated = True
+            self.request.world_invalidated = True
 
     def unknown(self) -> str:
         q = self.request
@@ -81,6 +83,8 @@ class CongressProgress:
                     continue
                 if observed_world != q.world or observed_turn < q.turn:
                     q.invalidated = True
+                    if observed_world[2] != q.world[2] or observed_turn < q.turn:
+                        q.world_invalidated = True
                     return self.unknown()
             _, now, current_stage = self.scope(scopes)
             receipts = [row.split('|') for row in rows if row.startswith('WC_RECEIPT|')]
@@ -124,7 +128,7 @@ class CongressProgress:
         if q is None:
             return "NO_CHANGE|No pending Congress request."
         observe_submission(q.journal_id)
-        if q.kind != 'votes':
+        if q.world_invalidated or q.kind != 'votes':
             return self.unknown()
         try:
             rows = await conn.execute_write(build_hotseat_congress_handoff(q.token, q.world, q.turn))

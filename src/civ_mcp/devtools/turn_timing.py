@@ -56,7 +56,6 @@ def decision_identity(result):
 
 
 class TurnTiming:
-
     def __init__(self, actors=None):
         self.actors = set(actors) if actors else None
         self.seen = set()

@@ -1,6 +1,7 @@
 """Single test-facing boundary shielding tests/ from civ_mcp internal layout."""
 from __future__ import annotations
 
+from __future__ import annotations
 from civ_mcp import (
     checkpoints,
     cli,
@@ -42,6 +43,7 @@ from civ_mcp.connection import (
     LuaStateUnavailable,
     _parse_output,
 )
+from civ_mcp.crash_effects import NativeEffectWitness
 from civ_mcp.devtools import (
     debug as devtools_debug,
     knowledge as devtools_knowledge,
@@ -235,6 +237,10 @@ from civ_mcp.results import (
     result_tool,
 )
 from civ_mcp.runtime_journal import RuntimeJournal
+from civ_mcp.server import (
+    AppContext,
+    _logged,
+)
 from civ_mcp.snapshot import pending_facts
 from civ_mcp.submission import (
     SubmissionTracker,

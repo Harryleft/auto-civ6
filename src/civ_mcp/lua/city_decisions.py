@@ -1,14 +1,10 @@
 import json
-from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
+from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE, _LUA_ASSERT_NONNEG_INT
 
 
 DIRECTIVES = {'keep': 'KEEP', 'reject': 'REJECT', 'raze': 'RAZE',
               'liberate_founder': 'LIBERATE_FOUNDER', 'liberate_previous': 'LIBERATE_PREVIOUS_OWNER'}
-_CONTEXT = _LUA_ACTION_SCOPE + '''
-local function integer(v)
- assert(type(v)=="number" and v>=0 and v<math.huge and v==math.floor(v),"NUMBER_UNAVAILABLE")
- return v
-end
+_CONTEXT = _LUA_ACTION_SCOPE + _LUA_ASSERT_NONNEG_INT + '''
 local function pendingCity(owner,source)
  local cities=Players[owner]:GetCities()
  if source=="captured" then return cities:GetNextCapturedCity() end

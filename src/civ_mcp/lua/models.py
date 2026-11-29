@@ -20,7 +20,6 @@ class ScoreCategory:
 
 @dataclass
 class ReligionInfo:
-
     player_id: int
     civ_name: str
     religion_name: str
@@ -253,7 +252,6 @@ class VisibleCity:
 
 @dataclass
 class AgendaInfo:
-
     category: str
     name: str
     description: str
@@ -311,7 +309,6 @@ class LockedTech:
 
 @dataclass
 class TechOption:
-
     name: str
     tech_type: str
     cost: int
@@ -326,7 +323,6 @@ class TechOption:
 
 @dataclass
 class CivicOption:
-
     name: str
     civic_type: str
     cost: int | None
@@ -387,7 +383,6 @@ class DiplomacySession:
 
 @dataclass
 class CitySnapshot:
-
     city_id: int
     name: str
     population: int
@@ -406,7 +401,6 @@ class CitySnapshot:
 
 @dataclass
 class TurnSnapshot:
-
     turn: int
     units: dict[int, UnitInfo]
     cities: dict[int, CitySnapshot]
@@ -417,7 +411,6 @@ class TurnSnapshot:
 
 @dataclass
 class TurnEvent:
-
     priority: int
     category: str
     message: str
@@ -425,7 +418,6 @@ class TurnEvent:
 
 @dataclass
 class GameNotification:
-
     type_name: str
     message: str
     turn: int
@@ -438,7 +430,6 @@ class GameNotification:
 
 @dataclass
 class CombatEstimate:
-
     attacker_type: str
     defender_type: str
     attacker_cs: int | float
@@ -453,7 +444,6 @@ class CombatEstimate:
 
 @dataclass
 class PathingEstimate:
-
     turns: int | None
     total_tiles: int
     reachable_this_turn: int
@@ -471,7 +461,6 @@ class PathingEstimate:
 
 @dataclass
 class SettleCandidate:
-
     x: int
     y: int
     score: float
@@ -497,7 +486,6 @@ class SettleCandidate:
 
 @dataclass
 class FogBoundary:
-
     city_name: str
     city_x: int
     city_y: int
@@ -506,7 +494,6 @@ class FogBoundary:
 
 @dataclass
 class UnclaimedResource:
-
     resource_type: str
     x: int
     y: int
@@ -515,14 +502,12 @@ class UnclaimedResource:
 
 @dataclass
 class StrategicMapData:
-
     fog_boundaries: list[FogBoundary]
     unclaimed_resources: list[UnclaimedResource]
 
 
 @dataclass
 class ResourceStockpile:
-
     name: str
     amount: int
     cap: int
@@ -533,7 +518,6 @@ class ResourceStockpile:
 
 @dataclass
 class OwnedResource:
-
     name: str
     resource_class: str
     improved: bool | None
@@ -548,7 +532,6 @@ class OwnedResource:
 
 @dataclass
 class NearbyResource:
-
     name: str
     resource_class: str
     x: int
@@ -564,7 +547,6 @@ class NearbyResource:
 
 @dataclass
 class ThreatInfo:
-
     unit_type: str
     x: int
     y: int
@@ -581,7 +563,6 @@ class ThreatInfo:
 
 @dataclass
 class VictoryPlayerProgress:
-
     player_id: int
     name: str
     score: int
@@ -612,7 +593,6 @@ class VictoryPlayerProgress:
 
 @dataclass
 class DemographicEntry:
-
     rank: int
     value: float
     best: float
@@ -622,7 +602,6 @@ class DemographicEntry:
 
 @dataclass
 class VictoryProgress:
-
     players: list[VictoryPlayerProgress]
     our_tourists_from: dict[str, float | None] = field(
         default_factory=dict
@@ -656,7 +635,6 @@ class VictoryProgress:
 
 @dataclass
 class SpaceProject:
-
     project_type: str
     name: str
     status: str
@@ -672,7 +650,6 @@ class SpaceProject:
 
 @dataclass
 class DealItem:
-
     from_player_id: int
     from_player_name: str
     item_type: str
@@ -684,7 +661,6 @@ class DealItem:
 
 @dataclass
 class PendingDeal:
-
     other_player_id: int
     other_player_name: str
     other_leader_name: str
@@ -694,7 +670,6 @@ class PendingDeal:
 
 @dataclass
 class DiplomacyContext:
-
     status: str = "UNKNOWN"
     reason: str = ""
     sessions: list[DiplomacySession] = field(default_factory=list)
@@ -715,7 +690,6 @@ class TradeableCity:
 
 @dataclass
 class DealOptions:
-
     other_player_id: int
     other_civ_name: str
     our_gold: int = 0
@@ -756,7 +730,6 @@ class TestTradeResult:
 
 @dataclass
 class PolicySlot:
-
     slot_index: int
     slot_type: (
         str
@@ -767,7 +740,6 @@ class PolicySlot:
 
 @dataclass
 class PolicyInfo:
-
     policy_type: str
     name: str
     description: str
@@ -779,7 +751,6 @@ class PolicyInfo:
 
 @dataclass
 class GovernmentStatus:
-
     government_name: str
     government_type: str
     slots: list[PolicySlot] = field(default_factory=list)
@@ -795,7 +766,6 @@ class GovernmentStatus:
 
 @dataclass
 class GovernorInfo:
-
     governor_type: str
     name: str
     title: str
@@ -808,7 +778,6 @@ class GovernorInfo:
 
 @dataclass
 class GovernorPromotion:
-
     promotion_type: str
     name: str
     description: str
@@ -819,7 +788,6 @@ class GovernorPromotion:
 
 @dataclass
 class AppointedGovernor:
-
     governor_type: str
     name: str
     assigned_city_id: int
@@ -831,7 +799,6 @@ class AppointedGovernor:
 
 @dataclass
 class GovernorStatus:
-
     points_available: int
     points_spent: int
     can_appoint: bool
@@ -843,7 +810,6 @@ class GovernorStatus:
 
 @dataclass
 class PromotionOption:
-
     promotion_type: str
     name: str | None
     description: str | None
@@ -856,7 +822,6 @@ class PromotionOption:
 
 @dataclass
 class UnitPromotionStatus:
-
     unit_id: int
     unit_index: int
     unit_type: str
@@ -878,7 +843,6 @@ class UnitPromotionStatus:
 
 @dataclass
 class CityStateInfo:
-
     player_id: int
     name: str
     city_state_type: str
@@ -891,14 +855,12 @@ class CityStateInfo:
 
 @dataclass
 class EnvoyStatus:
-
     tokens_available: int
     city_states: list[CityStateInfo] = field(default_factory=list)
 
 
 @dataclass
 class BeliefInfo:
-
     belief_type: str
     name: str
     description: str
@@ -906,7 +868,6 @@ class BeliefInfo:
 
 @dataclass
 class PantheonStatus:
-
     has_pantheon: bool
     current_belief: str | None
     current_belief_name: str | None
@@ -916,7 +877,6 @@ class PantheonStatus:
 
 @dataclass
 class UnitUpgradeInfo:
-
     unit_id: int
     current_type: str
     upgrade_type: str
@@ -928,7 +888,6 @@ class UnitUpgradeInfo:
 
 @dataclass
 class DedicationChoice:
-
     index: int
     name: str
     normal_desc: str
@@ -938,7 +897,6 @@ class DedicationChoice:
 
 @dataclass
 class DedicationStatus:
-
     age_type: str
     era: int
     era_score: int
@@ -951,7 +909,6 @@ class DedicationStatus:
 
 @dataclass
 class DistrictPlacement:
-
     x: int
     y: int
     adjacency: dict[str, float | None]
@@ -961,7 +918,6 @@ class DistrictPlacement:
 
 @dataclass
 class WonderPlacement:
-
     x: int
     y: int
     terrain: str
@@ -977,7 +933,6 @@ class WonderPlacement:
 
 @dataclass
 class PurchasableTile:
-
     x: int
     y: int
     cost: float | None
@@ -991,7 +946,6 @@ class PurchasableTile:
 
 @dataclass
 class StaticMapTile:
-
     terrain: int
     feature: int
     hills: bool
@@ -1002,7 +956,6 @@ class StaticMapTile:
 
 @dataclass
 class StaticMapDump:
-
     grid_w: int
     grid_h: int
     tiles: list[StaticMapTile]
@@ -1014,7 +967,6 @@ class StaticMapDump:
 
 @dataclass
 class OwnershipDelta:
-
     owner_changes: list[tuple[int, int]]
     road_changes: list[tuple[int, int]]
     cities: list[tuple[int, int, int, int, str]]
@@ -1022,7 +974,6 @@ class OwnershipDelta:
 
 @dataclass
 class GreatPersonInfo:
-
     class_name: str
     individual_name: str
     era_name: str
@@ -1043,7 +994,6 @@ class GreatPersonInfo:
 
 @dataclass
 class GreatPeopleReport:
-
     people: list[GreatPersonInfo]
     native_total: int | None = None
     matched: int | None = None
@@ -1062,7 +1012,6 @@ class GreatPeopleReport:
 
 @dataclass
 class GPAdvisorCity:
-
     city_name: str
     city_id: int
     district_x: int
@@ -1076,7 +1025,6 @@ class GPAdvisorCity:
 
 @dataclass
 class GPAdvisorResult:
-
     gp_name: str
     gp_class: str
     target_district: str
@@ -1089,7 +1037,6 @@ class GPAdvisorResult:
 
 @dataclass
 class TradeDestination:
-
     city_name: str
     owner_name: str
     x: int
@@ -1108,7 +1055,6 @@ class TradeDestination:
 
 @dataclass
 class TraderInfo:
-
     unit_id: int
     x: int
     y: int
@@ -1130,7 +1076,6 @@ class TraderInfo:
 
 @dataclass
 class TradeRouteStatus:
-
     capacity: int
     active_count: int
     traders: list[TraderInfo] = field(default_factory=list)
@@ -1139,7 +1084,6 @@ class TradeRouteStatus:
 
 @dataclass
 class CongressResolution:
-
     resolution_type: str
     resolution_hash: int
     name: str
@@ -1155,7 +1099,6 @@ class CongressResolution:
 
 @dataclass
 class CongressProposal:
-
     sender_id: int | None
     sender_name: str
     target_id: int
@@ -1200,7 +1143,6 @@ class CongressReviewFact:
 
 @dataclass
 class WorldCongressStatus:
-
     is_in_session: bool
     turns_until_next: int
     favor: int
@@ -1230,7 +1172,6 @@ class GameOverStatus:
 
 @dataclass
 class ReligionBeliefOption:
-
     belief_class: str
     belief_type: str
     name: str
@@ -1239,7 +1180,6 @@ class ReligionBeliefOption:
 
 @dataclass
 class ReligionFoundingStatus:
-
     has_religion: bool
     religion_type: str | None
     religion_name: str | None

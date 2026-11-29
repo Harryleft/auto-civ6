@@ -7,7 +7,6 @@ from civ_mcp.snapshot import pending_requests
 
 
 class GateState(Protocol):
-
     @property
     def popup_pending(self) -> bool: ...
 

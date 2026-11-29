@@ -663,6 +663,8 @@ class DiplomacyProgress:
         attempt = self.trade
         if attempt is None:
             return None
+        if self.scope_invalid:
+            return self.trade_summary()
         if attempt.target != target:
             return self.trade_summary()
         if attempt.phase != "COUNTER":

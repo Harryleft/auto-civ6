@@ -702,17 +702,20 @@ class DebugSession:
                     item["owner"] == "action" and item.get("request_id") == action_id for item in requests)
                 if not same_action_pending and _matches_action_confirmation(receipt, action_id):
                     recovered = {"lost_query": unknown, "action_confirmation": receipt}
-                    self.transport_unknown = None
-                    self.state.pop("transport_unknown", None)
                     evidence_error = self._record_receipt("transport-recovered", recovered)
-                    recovery = runtime.get("crash_recovery")
-                    if recovery and recovery["status"] == "settled" and evidence_error is None:
-                        stored = recovery["receipt"]
-                        delivery = (stored["outcome"] or {}).get("data", {}).get("action_confirmation")
-                        if _matches_action_confirmation(delivery, action_id):
-                            await self.acknowledge_runtime_result(stored["journal_id"])
-                            runtime = await self.runtime()
-                            command = None
+                    if evidence_error is None:
+                        self.transport_unknown = None
+                        self.state.pop("transport_unknown", None)
+                        recovery = runtime.get("crash_recovery")
+                        if recovery and recovery["status"] == "settled":
+                            stored = recovery["receipt"]
+                            delivery = (stored["outcome"] or {}).get("data", {}).get("action_confirmation")
+                            if _matches_action_confirmation(delivery, action_id):
+                                await self.acknowledge_runtime_result(stored["journal_id"])
+                                runtime = await self.runtime()
+                                command = None
+                    else:
+                        recovered = None
                 elif same_action_pending:
                     command = "city list" if unknown["tool"] == "get_cities" else "unit list"
                 else:
