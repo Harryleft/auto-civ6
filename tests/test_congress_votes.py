@@ -120,7 +120,10 @@ def test_read_congress_distinguishes_requested_local_continuation_from_voting_re
     class StatusConn(FakeConn):
         async def execute_write(self, lua):
             self.calls.append(lua)
-            return ["WC_STATUS|true|0|5|5|0,10,30", "WC_PHASE|true|STAGE1|67|CONTINUE_REQUESTED|123"]
+            payload = json.dumps({"schema_version": 1, "rows": [
+                ["WC_STATUS", True, 0, 5, 5, [0, 10, 30]],
+            ]}, separators=(",", ":"))
+            return ["WC_STATUS|" + payload, "WC_PHASE|true|STAGE1|67|CONTINUE_REQUESTED|123"]
 
     status = asyncio.run(GameState(StatusConn()).get_world_congress())
     text = narrate_world_congress(status)

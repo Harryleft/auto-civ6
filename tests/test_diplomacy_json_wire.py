@@ -72,9 +72,9 @@ def test_incoming_session_json_preserves_pending_deal_items():
     assert context.sessions[0].deal_summary == "They offer: Great Work x1"
 
 
-def test_json_identity_conflicts_and_malformed_session_rows_keep_legacy_reasons():
+def test_json_identity_conflicts_and_malformed_session_rows_keep_error_reasons():
     rows = envelope("DIPLOMACY_JSON", [
-        ["CIV", 1, "Egypt", "Cleopatra", "1", "0", "NEUTRAL", 0, 1, 0, 0, 0, 0],
+        ["CIV", 1, "Egypt", "Cleopatra", True, False, "NEUTRAL", 0, 1, False, False, False, False],
         ["IDENTITY", 1, "CIVILIZATION_EGYPT", "LEADER_CLEOPATRA"],
         ["IDENTITY", 1, "CIVILIZATION_EGYPT", "LEADER_CLEOPATRA_ALT"],
     ])

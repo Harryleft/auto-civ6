@@ -230,17 +230,11 @@ def _optional_int(value) -> int | None:
 
 
 def _records(lines: list[str]) -> list[list]:
-    if any(line.startswith("TECH_JSON|") for line in lines):
-        return decode_rows(lines, "TECH_JSON")
-    return [line.split("|") for line in lines]
+    return decode_rows(lines, "TECH_JSON")
 
 
 def _boosted(value) -> bool:
-    return value is True or value == "BOOSTED"
-
-
-def _missing_prereqs(value) -> list[str]:
-    return value if isinstance(value, list) else value.split(",")
+    return value is True
 
 
 def parse_tech_civics_response(lines: list[str]) -> TechCivicStatus:
@@ -269,50 +263,31 @@ def parse_tech_civics_response(lines: list[str]) -> TechCivicStatus:
             current_research_turns = int(parts[2])
             current_civic = parts[3]
             current_civic_turns = _optional_int(parts[4])
-            current_civic_progress_pct = _optional_int(parts[5]) if len(parts) > 5 else None
-            current_civic_turns_source = parts[6] if len(parts) > 6 else None
-        elif tag == "TECH":
-            if len(parts) >= 9:
-                available_techs.append(TechOption(
-                    name=parts[1], tech_type=parts[2], cost=int(parts[3]),
-                    progress_pct=int(parts[4]), turns=int(parts[5]),
-                    boosted=_boosted(parts[6]), boost_desc=parts[7], unlocks=parts[8],
-                    prereqs=parts[9] if len(parts) > 9 else "",
-                    era=parts[10] if len(parts) > 10 else "",
-                ))
-            elif len(parts) >= 3:
-                available_techs.append(TechOption(
-                    name=parts[1], tech_type=parts[2], cost=0, progress_pct=0,
-                    turns=0, boosted=False, boost_desc="", unlocks="",
-                ))
-        elif tag == "CIVIC":
-            if len(parts) >= 8:
-                available_civics.append(CivicOption(
-                    name=parts[1], civic_type=parts[2], cost=_optional_int(parts[3]),
-                    progress_pct=_optional_int(parts[4]), turns=_optional_int(parts[5]),
-                    boosted=_boosted(parts[6]), boost_desc=parts[7],
-                    prereqs=parts[8] if len(parts) > 8 else "",
-                    era=parts[9] if len(parts) > 9 else "",
-                    turns_source=parts[10] if len(parts) > 10 else None,
-                ))
-            elif len(parts) >= 3:
-                available_civics.append(CivicOption(
-                    name=parts[1], civic_type=parts[2], cost=0, progress_pct=0,
-                    turns=0, boosted=False, boost_desc="",
-                ))
-        elif tag == "LOCKED_CIVIC" and len(parts) >= 4:
-            locked_civics.append(LockedCivic(
-                name=parts[1], civic_type=parts[2], missing_prereqs=_missing_prereqs(parts[3]),
-                era=parts[4] if len(parts) > 4 else "",
-                boosted=_boosted(parts[5]) if len(parts) > 5 else False,
-                boost_desc=parts[6] if len(parts) > 6 else "",
+            current_civic_progress_pct = _optional_int(parts[5])
+            current_civic_turns_source = parts[6]
+        elif tag == "TECH" and len(parts) == 11:
+            available_techs.append(TechOption(
+                name=parts[1], tech_type=parts[2], cost=int(parts[3]),
+                progress_pct=int(parts[4]), turns=int(parts[5]),
+                boosted=_boosted(parts[6]), boost_desc=parts[7], unlocks=parts[8],
+                prereqs=parts[9], era=parts[10],
             ))
-        elif tag == "LOCKED_TECH" and len(parts) >= 4:
+        elif tag == "CIVIC" and len(parts) == 11:
+            available_civics.append(CivicOption(
+                name=parts[1], civic_type=parts[2], cost=_optional_int(parts[3]),
+                progress_pct=_optional_int(parts[4]), turns=_optional_int(parts[5]),
+                boosted=_boosted(parts[6]), boost_desc=parts[7],
+                prereqs=parts[8], era=parts[9], turns_source=parts[10],
+            ))
+        elif tag == "LOCKED_CIVIC" and len(parts) == 7:
+            locked_civics.append(LockedCivic(
+                name=parts[1], civic_type=parts[2], missing_prereqs=parts[3],
+                era=parts[4], boosted=_boosted(parts[5]), boost_desc=parts[6],
+            ))
+        elif tag == "LOCKED_TECH" and len(parts) == 7:
             locked_techs.append(LockedTech(
-                name=parts[1], tech_type=parts[2], missing_prereqs=_missing_prereqs(parts[3]),
-                era=parts[4] if len(parts) > 4 else "",
-                boosted=_boosted(parts[5]) if len(parts) > 5 else False,
-                boost_desc=parts[6] if len(parts) > 6 else "",
+                name=parts[1], tech_type=parts[2], missing_prereqs=parts[3],
+                era=parts[4], boosted=_boosted(parts[5]), boost_desc=parts[6],
             ))
 
     return TechCivicStatus(

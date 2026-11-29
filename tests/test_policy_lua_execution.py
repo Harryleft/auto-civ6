@@ -367,10 +367,13 @@ def test_policy_query_exposes_native_payment_facts_without_submitting(initial, c
     assert conn.unlocks == conn.submissions == []
 
 
-def test_legacy_policy_response_keeps_payment_unknown():
+def test_typed_policy_response_keeps_payment_unknown():
+    import json
     from civ_api import parse_policies_response
     from civ_api import narrate_policies
-    status = parse_policies_response(['GOV|GOVERNMENT_TEST|Test|0'])
+    rows = [["GOV", "GOVERNMENT_TEST", "Test", 0]]
+    lines = ["POLICY_JSON|" + json.dumps({"schema_version": 1, "rows": rows})]
+    status = parse_policies_response(lines)
     assert status.policy_unlock_cost is None
     assert status.policy_unlock_currency is None
     assert status.policy_unlock_balance is None

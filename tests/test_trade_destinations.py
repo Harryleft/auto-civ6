@@ -1,11 +1,16 @@
 """Trade candidate queries through GameState and the native Lua boundary."""
 import asyncio
+import json
 
 import pytest
 from lupa.lua51 import LuaRuntime
 
 from civ_api import GameState
 from civ_api import narrate_trade_destinations
+
+
+def frame(*rows):
+    return ["TRADE_DESTINATIONS_JSON|" + json.dumps({"schema_version": 1, "rows": list(rows)})]
 
 
 class TradeConn:
@@ -143,10 +148,10 @@ def test_all_known_destinations_rejected_is_confirmed_empty_not_unknown():
 
 
 @pytest.mark.parametrize('response', [
-    [], ['WARN:CANNOT_START|All rejected'], ['TDEST_STATUS|AVAILABLE|'],
-    ['TDEST_STATUS|EMPTY|', 'TDEST|Known|Civ1|20,20|0'],
-    ['TDEST_STATUS|AVAILABLE|', 'TDEST|Known|Civ1|bad coordinates|0'],
-    ['TDEST_STATUS|EMPTY|', 'TDEST_STATUS|AVAILABLE|'],
+    [], ['WARN:CANNOT_START|All rejected'], frame(['TDEST_STATUS', 'AVAILABLE', '']),
+    frame(['TDEST_STATUS', 'EMPTY', ''], ['TDEST', 'Known', 'Civ1', '20,20', False]),
+    frame(['TDEST_STATUS', 'AVAILABLE', ''], ['TDEST', 'Known', 'Civ1', 'bad coordinates', False]),
+    frame(['TDEST_STATUS', 'EMPTY', ''], ['TDEST_STATUS', 'AVAILABLE', '']),
 ])
 def test_incomplete_or_conflicting_query_receipt_is_not_a_legal_empty_list(response):
     from test_game_state import FakeConn
@@ -155,12 +160,12 @@ def test_incomplete_or_conflicting_query_receipt_is_not_a_legal_empty_list(respo
         asyncio.run(GameState(FakeConn([('write', response)])).get_trade_destinations(5))
 
 
-def test_legacy_nonempty_rows_keep_the_list_contract():
+def test_json_nonempty_rows_keep_the_list_contract():
     from test_game_state import FakeConn
 
-    result = asyncio.run(GameState(FakeConn([('write', [
-        'TDEST|Known|Civ1|20,20|0',
-    ])])).get_trade_destinations(5))
+    result = asyncio.run(GameState(FakeConn([('write', frame(
+        ['TDEST', 'Known', 'Civ1', '20,20', False],
+    ))])).get_trade_destinations(5))
     assert isinstance(result, list)
     assert result[0].city_name == 'Known'
 

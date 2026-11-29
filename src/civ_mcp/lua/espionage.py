@@ -185,14 +185,6 @@ print("{sentinel}")
 _SPY_UNKNOWN_MARKERS = {"SPY_ESCAPE_QUERY_UNKNOWN", "SPY_TRAVEL_QUERY_UNKNOWN"}
 
 
-def _spy_records(lines: list[str]):
-    if lines and isinstance(lines[0], list):
-        return lines, True
-    if any(isinstance(line, str) and line.startswith("SPY_JSON|") for line in lines):
-        return decode_rows([line for line in lines if line not in _SPY_UNKNOWN_MARKERS], "SPY_JSON"), True
-    return [line.split("|") for line in lines if line and line != SENTINEL], False
-
-
 def _string_list(value):
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
         raise ValueError("Malformed spy string array")
@@ -201,10 +193,8 @@ def _string_list(value):
 
 def parse_spies_response(lines: list[str]) -> list[SpyInfo]:
     spies = []
-    records, native = _spy_records(lines)
+    records = decode_rows([line for line in lines if line not in _SPY_UNKNOWN_MARKERS], "SPY_JSON")
     for parts in records:
-        if not parts:
-            continue
         if parts[0] == "OFFMAP_SPY":
             try:
                 if len(parts) != 8:
@@ -217,20 +207,17 @@ def parse_spies_response(lines: list[str]) -> list[SpyInfo]:
             except (ValueError, TypeError, IndexError):
                 continue
             continue
-        if native:
-            if parts[0] != "SPY":
-                continue
-            parts = parts[1:]
-        if len(parts) < 10:
+        if parts[0] != "SPY":
+            continue
+        parts = parts[1:]
+        if len(parts) not in (12, 13):
             continue
         try:
             uid = int(parts[0])
-            available_ops = (_string_list(parts[9]) if native else
-                             [op for op in parts[9].strip().split(",") if op])
-            current_mission = parts[10].strip() if len(parts) > 10 else "none"
-            status_str = parts[11].strip() if len(parts) > 11 else "idle"
-            escape_routes = (_string_list(parts[12]) if native and len(parts) > 12 else
-                             [] if native or len(parts) <= 12 or not parts[12] else parts[12].split(","))
+            available_ops = _string_list(parts[9])
+            current_mission = parts[10].strip()
+            status_str = parts[11].strip()
+            escape_routes = _string_list(parts[12]) if len(parts) == 13 else []
             spies.append(SpyInfo(
                 unit_id=uid, unit_index=uid % 65536, name=parts[1], x=int(parts[2]), y=int(parts[3]),
                 rank=int(parts[4]), xp=int(parts[5]), moves=_int(parts[6]), city_name=parts[7],

@@ -136,7 +136,7 @@ if args.snapshot in {"attack-receipt", "attack-receipt-delayed", "attack-immedia
     async def attack_write(code):
         if code == lq.build_units_query():
             observed.append("get_units")
-            return ["UNIT_COUNT|0"]
+            return ["UNITS_JSON|" + json.dumps({"schema_version": 1, "rows": []})]
         return await original_write(code)
 
     engine.execute_write = attack_write

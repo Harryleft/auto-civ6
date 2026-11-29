@@ -1380,35 +1380,6 @@ def _wire_row(row, tag, schema):
     return [_wire_value(value, kind) for kind, value in zip(schema, values)]
 
 
-def _row_records(lines, prefix):
-    if any(isinstance(line, str) and line.startswith(prefix + "|") for line in lines):
-        return decode_rows(lines, prefix), True
-    return [line.split("|") for line in lines], False
-
-
-def _legacy_unit(parts: list[str]) -> UnitInfo:
-    x_str, y_str = parts[4].split(",")
-    moves_cur, moves_max = parts[5].split("/")
-    hp_cur, hp_max = parts[6].split("/")
-    targets_raw = parts[10] if len(parts) > 10 else ""
-    valid_imps_raw = parts[15] if len(parts) > 15 else ""
-    return UnitInfo(
-        int(parts[0]), int(parts[1]), parts[2], parts[3], int(x_str), int(y_str),
-        float(moves_cur), float(moves_max), int(hp_cur), int(hp_max),
-        int(parts[7]) if len(parts) > 7 else 0,
-        int(parts[8]) if len(parts) > 8 else 0,
-        int(parts[9]) if len(parts) > 9 else 0,
-        [t for t in targets_raw.split(";") if t] if targets_raw else [],
-        parts[11] == "1" if len(parts) > 11 else False,
-        parts[12] == "1" if len(parts) > 12 else False,
-        parts[13] if len(parts) > 13 else "",
-        int(parts[14]) if len(parts) > 14 and parts[14].isdigit() else 0,
-        [v for v in valid_imps_raw.split(";") if v] if valid_imps_raw else [],
-        parts[16] if len(parts) > 16 else "",
-        {"true": True, "false": False}.get(parts[17]) if len(parts) > 17 else None,
-    )
-
-
 def _json_unit(row: list) -> UnitInfo:
     return UnitInfo(*_wire_row(row, "UNIT", (
         "int", "int", "str", "str", "int", "int",
@@ -1419,45 +1390,25 @@ def _json_unit(row: list) -> UnitInfo:
 
 
 def parse_units_response(lines: list[str]) -> list[UnitInfo]:
-    records, native = _row_records(lines, "UNITS_JSON")
-    if native:
-        return [_json_unit(row) for row in records if row and row[0] == "UNIT"]
-    return [_legacy_unit(row) for row in records if len(row) >= 7]
+    return [_json_unit(row) for row in decode_rows(lines, "UNITS_JSON") if row[0] == "UNIT"]
 
 
-def _observe_records(lines, prefix, json_reader, legacy_reader, problem, missing=False):
+def _observe_records(lines, prefix, reader, problem):
     try:
-        records, native = _row_records(lines, prefix)
+        records = decode_rows(lines, prefix)
     except (ValueError, TypeError, IndexError, OverflowError) as exc:
         return Observation([], (f"{problem}: {exc}",))
     value, problems = [], []
     for fields in records:
         try:
-            value.append(json_reader(fields) if native else legacy_reader(fields))
+            value.append(reader(fields))
         except (ValueError, TypeError, IndexError, OverflowError) as exc:
             problems.append(f"{problem}: {exc}")
-    if missing and not lines:
-        problems.append(problem)
     return Observation(value, tuple(problems))
 
 
-def _observed_legacy_unit(fields):
-    if not 7 <= len(fields) <= 18:
-        raise ValueError("truncated or unexpected unit fields")
-    if len(fields) > 17 and fields[17] not in {"true", "false", "?"}:
-        raise ValueError("invalid unit readiness")
-    if any(fields[i] not in {"0", "1"} for i in (11, 12) if len(fields) > i):
-        raise ValueError("invalid unit boolean")
-    if len(fields) > 14 and not fields[14].isdecimal():
-        raise ValueError("invalid upgrade cost")
-    unit = _legacy_unit(fields)
-    if not all(math.isfinite(number) for number in (unit.moves_remaining, unit.max_moves)):
-        raise ValueError("non-finite unit movement")
-    return unit
-
-
 def observe_units_response(lines: list[str]) -> Observation[list[UnitInfo]]:
-    return _observe_records(lines, "UNITS_JSON", _json_unit, _observed_legacy_unit,
+    return _observe_records(lines, "UNITS_JSON", _json_unit,
                             "Unit rows could not all be parsed")
 
 
@@ -1468,53 +1419,13 @@ def _json_threat(row: list) -> ThreatInfo:
     )))
 
 
-def _legacy_threat(parts: list[str]) -> ThreatInfo:
-    modern = len(parts) >= 9
-    first = 3 if modern else 1
-    x_str, y_str = parts[first + 1].split(",")
-    hp_str, max_str = parts[first + 2].split("/")
-    def number(value, prefix):
-        return int(value.replace(prefix, "")) if value.startswith(prefix) else 0
-    return ThreatInfo(
-        parts[first], int(x_str), int(y_str), int(hp_str), int(max_str),
-        number(parts[first + 3], "CS:"), number(parts[first + 4], "RS:"),
-        number(parts[first + 5], "dist:"),
-        int(parts[1]) if modern else 63, parts[2] if modern else "Barbarian",
-        len(parts) > 9 and parts[9] == "cs:1",
-        int(parts[10][4:]) if len(parts) > 10 and parts[10].startswith("uid:") else 0,
-    )
-
-
 def parse_threat_scan_response(lines: list[str]) -> list[ThreatInfo]:
-    records, native = _row_records(lines, "THREATS_JSON")
-    if native:
-        return [_json_threat(row) for row in records if row and row[0] == "THREAT"]
-    threats = []
-    for line in lines:
-        parts = line.split("|")
-        if parts[0] == "THREAT" and len(parts) >= 7:
-            threats.append(_legacy_threat(parts))
-    return threats
-
-
-def _observed_legacy_threat(fields):
-    if fields[0] != "THREAT" or len(fields) not in (7, 9, 10, 11):
-        raise ValueError("malformed threat row")
-    first = 4 if len(fields) == 7 else 6
-    if any(not fields[first + i].startswith(prefix) for i, prefix in enumerate(("CS:", "RS:", "dist:"))):
-        raise ValueError("invalid threat numeric field")
-    if len(fields) >= 10 and fields[9] not in {"cs:0", "cs:1"}:
-        raise ValueError("invalid city-state flag")
-    if len(fields) == 11 and not fields[10].startswith("uid:"):
-        raise ValueError("invalid native unit ID")
-    return _legacy_threat(fields)
+    return [_json_threat(row) for row in decode_rows(lines, "THREATS_JSON") if row[0] == "THREAT"]
 
 
 def observe_threat_scan_response(lines: list[str]) -> Observation[list[ThreatInfo]]:
-    if lines == ["NO_THREATS"]:
-        return Observation([])
-    return _observe_records(lines, "THREATS_JSON", _json_threat, _observed_legacy_threat,
-                            "Visible-threat completeness unknown", missing=True)
+    return _observe_records(lines, "THREATS_JSON", _json_threat,
+                            "Visible-threat completeness unknown")
 
 
 def build_fog_neighbor_query(positions: list[tuple[int, int]]) -> str:
@@ -1701,7 +1612,7 @@ def _checked_path(est: PathingEstimate) -> PathingEstimate:
     valid = (est.total_tiles >= 0 and est.reachable_this_turn >= 0
         and est.reachable_this_turn <= est.total_tiles
         and not (est.turns == 0 and (est.total_tiles == 0 or est.reachable_this_turn != est.total_tiles)))
-    if est.source == "native" and est.turns is not None and est.turns >= 0:
+    if est.turns is not None and est.turns >= 0:
         valid = valid and (est.game_core_busy is False and len(est.waypoints) == est.total_tiles
             and len(est.path_turns) == est.total_tiles and bool(est.path_turns)
             and est.path_turns[0] == 1 and all(t >= 1 for t in est.path_turns)
@@ -1722,46 +1633,9 @@ def _json_path(row: list) -> PathingEstimate:
     return _checked_path(PathingEstimate(*values))
 
 
-def _legacy_path(lines: list[str]) -> PathingEstimate:
-    path_rows = [row for row in lines if row.startswith(("PATH|", "PATH_NATIVE|"))]
-    if len(path_rows) != 1:
-        return _unknown_path()
-    try:
-        _, turns, total, current = path_rows[0].split("|")
-        turns = None if turns == "unknown" else int(turns)
-        waypoints = [row for row in lines if row.startswith("WAYPOINTS|")]
-        points = waypoints[0].split("|", 1)[1].split(";") if len(waypoints) == 1 and waypoints[0] != "WAYPOINTS|" else []
-        if path_rows[0].startswith("PATH|"):
-            return _checked_path(PathingEstimate(turns, int(total), int(current), points))
-        states = [row for row in lines if row.startswith("PATH_STATE|")]
-        if len(states) != 1:
-            raise ValueError("missing movement facts")
-        _, moves, movement, zoc, busy, target, flags = states[0].split("|")
-        def number(value):
-            return _wire_value(None if value == "unknown" else float(value), "float?")
-        def boolean(value):
-            return {"true": True, "false": False, "unknown": None}[value]
-        path_turns = []
-        if turns is not None and turns >= 0:
-            rows = [row for row in lines if row.startswith("PATH_TURNS|")]
-            if len(rows) != 1:
-                raise ValueError("missing native turns")
-            path_turns = [int(value) for value in rows[0].split("|", 1)[1].split(";")]
-        details = [row.split("|", 1)[1] for row in lines if row.startswith("PATH_DETAIL|")]
-        return _json_path([
-            "PATH", turns, int(total), int(current), points, "native", path_turns,
-            number(moves), number(movement), boolean(zoc), boolean(busy), boolean(target),
-            None if flags == "unknown" else int(flags), details[0] if len(details) == 1 else "",
-        ])
-    except (KeyError, TypeError, ValueError, IndexError, OverflowError):
-        return _unknown_path()
-
-
 def parse_pathing_estimate(lines: list[str]) -> PathingEstimate:
     try:
-        records, native = _row_records(lines, "PATHING_JSON")
-        if not native:
-            return _legacy_path(lines)
+        records = decode_rows(lines, "PATHING_JSON")
         if len(records) != 1:
             return _unknown_path()
         return _json_path(records[0])
@@ -2013,37 +1887,8 @@ def _builder_info(values: list) -> BuilderInfo:
     )))
 
 
-def _legacy_builder_tasks(lines: list[str]) -> BuilderTaskReport:
-    visibility = False if ("RESOURCE_VISIBILITY|false" in lines or "RESOURCE_VISIBILITY_UNKNOWN" in lines) else (
-        True if "RESOURCE_VISIBILITY|true" in lines else None
-    )
-    tasks, builders = [], []
-    for line in lines:
-        try:
-            parts = line.split("|")
-            if parts[0] == "TASK" and len(parts) >= 9:
-                x, y = parts[2].split(",")
-                imp = parts[3]
-                note = "PREREQUISITE_TECH_LOCKED" if imp.endswith("_LOCKED") else "NATIVE_ELIGIBILITY_UNCHECKED"
-                tasks.append(_builder_task([
-                    parts[1], int(x), int(y), imp.removesuffix("_LOCKED"), parts[4],
-                    parts[5], parts[6], int(parts[7]), int(parts[8]), note,
-                ]))
-            elif parts[0] == "BUILDER" and len(parts) >= 6:
-                x, y = parts[3].split(",")
-                builders.append(_builder_info([
-                    int(parts[1]), int(parts[2]), int(x), int(y), int(parts[4]),
-                    float(parts[5]), {"true": True, "false": False}.get(parts[6]) if len(parts) > 6 else None,
-                ]))
-        except (ValueError, TypeError, IndexError, OverflowError):
-            continue
-    return BuilderTaskReport(tasks, builders, visibility)
-
-
 def parse_builder_tasks(lines: list[str]) -> BuilderTaskReport:
-    records, native = _row_records(lines, "BUILDERS_JSON")
-    if not native:
-        return _legacy_builder_tasks(lines)
+    records = decode_rows(lines, "BUILDERS_JSON")
     tasks, builders, visibility = [], [], None
     for row in records:
         try:

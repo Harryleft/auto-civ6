@@ -1,8 +1,6 @@
-"""Unit tests for Lua response parsers.
+"""Unit tests for Lua response parsers using strict versioned JSON rows."""
 
-Each parser takes list[str] (pipe-delimited lines from Lua print()) and returns
-typed dataclasses. These tests verify the parsing logic with realistic fixtures.
-"""
+import copy
 
 import pytest
 
@@ -11,6 +9,9 @@ from civ_api import parse_combat_estimate, parse_threat_scan_response, parse_uni
 from civ_api import parse_cities_response
 from civ_api import parse_map_response
 from civ_api import parse_end_turn_blocking
+from test_cities_json_wire import city_row
+from test_units_aux_json_wire import frame
+from test_units_json_wire import unit_row
 
 
 # ---------------------------------------------------------------------------
@@ -20,10 +21,10 @@ from civ_api import parse_end_turn_blocking
 
 class TestParseGameover:
     def test_game_active(self):
-        assert parse_gameover_response(["GAME_ACTIVE"]) is None
+        assert parse_gameover_response(frame("GAME_OVER", [["GAME_ACTIVE"]])) is None
 
     def test_victory(self):
-        lines = ["GAME_OVER|VICTORY|Gandhi|SCIENCE|alive|Gandhi"]
+        lines = frame("GAME_OVER", [["GAME_OVER", "VICTORY", "Gandhi", "SCIENCE", "alive", "Gandhi", 0]])
         result = parse_gameover_response(lines)
         assert result is not None
         assert result.is_game_over is True
@@ -34,23 +35,20 @@ class TestParseGameover:
         assert result.winner_leader == "Gandhi"
 
     def test_defeat(self):
-        lines = ["GAME_OVER|DEFEAT|Gilgamesh|DOMINATION|dead|Gilgamesh"]
+        lines = frame("GAME_OVER", [["GAME_OVER", "DEFEAT", "Gilgamesh", "DOMINATION", "dead", "Gilgamesh", 0]])
         result = parse_gameover_response(lines)
         assert result is not None
         assert result.is_defeat is True
         assert result.victory_type == "DOMINATION"
         assert result.player_alive is False
 
-    def test_empty_lines(self):
-        assert parse_gameover_response([]) is None
+    def test_empty_lines_rejected(self):
+        with pytest.raises(ValueError):
+            parse_gameover_response([])
 
-    def test_minimal_fields(self):
-        """Only 2 fields — optional fields should get defaults."""
-        lines = ["GAME_OVER|VICTORY"]
-        result = parse_gameover_response(lines)
-        assert result is not None
-        assert result.winner_name == "Unknown"
-        assert result.victory_type == "Unknown"
+    def test_legacy_minimal_row_rejected(self):
+        with pytest.raises(ValueError):
+            parse_gameover_response(["GAME_OVER|VICTORY"])
 
 
 # ---------------------------------------------------------------------------
@@ -59,15 +57,14 @@ class TestParseGameover:
 
 
 class TestParseOverview:
-    # Minimal 19-field main line: turn|pid|civ|leader|gold|gpt|sci|cul|faith|
-    #   research|civic|cities|units|score|favor|fpt|pop|gold_income|maintenance
-    MAIN_LINE = (
-        "42|0|CIVILIZATION_INDIA|Gandhi|500.0|10.5|25.0|18.0|12.0|"
-        "TECH_POTTERY|CIVIC_CODE_OF_LAWS|3|5|120|10|2|15|35.0|24.5"
-    )
+    MAIN_ROW = [
+        "OVERVIEW", 42, 0, "CIVILIZATION_INDIA", "Gandhi", 500.0, 10.5,
+        25.0, 18.0, 12.0, "TECH_POTTERY", "CIVIC_CODE_OF_LAWS", 3, 5,
+        120, 10, 2, 15, 35.0, 24.5,
+    ]
 
     def test_basic_fields(self):
-        result = parse_overview_response([self.MAIN_LINE])
+        result = parse_overview_response(frame("OVERVIEW_JSON", [self.MAIN_ROW]))
         assert result.turn == 42
         assert result.player_id == 0
         assert result.civ_name == "CIVILIZATION_INDIA"
@@ -84,11 +81,11 @@ class TestParseOverview:
         assert result.score == 120
 
     def test_rankings(self):
-        lines = [
-            self.MAIN_LINE,
-            "RANK|0|India|120",
-            "RANK|1|Sumeria|95",
-        ]
+        lines = frame("OVERVIEW_JSON", [
+            self.MAIN_ROW,
+            ["RANK", 0, "India", 120],
+            ["RANK", 1, "Sumeria", 95],
+        ])
         result = parse_overview_response(lines)
         assert result.rankings is not None
         assert len(result.rankings) == 2
@@ -96,7 +93,7 @@ class TestParseOverview:
         assert result.rankings[1].score == 95
 
     def test_era_info(self):
-        lines = [self.MAIN_LINE, "ERA|Classical|15|12|24"]
+        lines = frame("OVERVIEW_JSON", [self.MAIN_ROW, ["ERA", "Classical", 15, 12, 24]])
         result = parse_overview_response(lines)
         assert result.era_name == "Classical"
         assert result.era_score == 15
@@ -104,18 +101,18 @@ class TestParseOverview:
         assert result.era_golden_threshold == 24
 
     def test_exploration(self):
-        lines = [self.MAIN_LINE, "EXPLORE|200|1000"]
+        lines = frame("OVERVIEW_JSON", [self.MAIN_ROW, ["EXPLORE", 200, 1000]])
         result = parse_overview_response(lines)
         assert result.explored_land == 200
         assert result.total_land == 1000
 
     def test_empty_raises(self):
-        with pytest.raises(ValueError, match="Empty overview response"):
+        with pytest.raises(ValueError, match="Expected one OVERVIEW_JSON JSON frame"):
             parse_overview_response([])
 
     def test_too_few_fields_raises(self):
-        with pytest.raises(ValueError, match="expected >=14"):
-            parse_overview_response(["1|2|3"])
+        with pytest.raises(ValueError, match="expected 19"):
+            parse_overview_response(frame("OVERVIEW_JSON", [["OVERVIEW", 1, 2]]))
 
 
 # ---------------------------------------------------------------------------
@@ -124,12 +121,14 @@ class TestParseOverview:
 
 
 class TestParseUnits:
-    # Fields: uid|index|name|type|x,y|moves/max|hp/max|cs|rs|charges|targets|promo|upgrade|upgrade_target|upgrade_cost|valid_imps|religion
-    WARRIOR = "0|0|Warrior|UNIT_WARRIOR|10,24|2.0/2.0|100/100|20|0|0||0|0|||"
-    BUILDER = "1|1|Builder|UNIT_BUILDER|12,22|2.0/2.0|100/100|0|0|3||0|0|||IMPROVEMENT_FARM;IMPROVEMENT_MINE|"
+    WARRIOR = unit_row()
+    WARRIOR[1:14] = [0, 0, "Warrior", "UNIT_WARRIOR", 10, 24, 2.0, 2.0, 100, 100, 20, 0, 0]
+    BUILDER = unit_row()
+    BUILDER[1:14] = [1, 1, "Builder", "UNIT_BUILDER", 12, 22, 2.0, 2.0, 100, 100, 0, 0, 3]
+    BUILDER[19] = ["IMPROVEMENT_FARM", "IMPROVEMENT_MINE"]
 
     def test_basic_warrior(self):
-        units = parse_units_response([self.WARRIOR])
+        units = parse_units_response(frame("UNITS_JSON", [self.WARRIOR]))
         assert len(units) == 1
         u = units[0]
         assert u.unit_id == 0
@@ -144,23 +143,25 @@ class TestParseUnits:
         assert u.build_charges == 0
 
     def test_builder_with_improvements(self):
-        units = parse_units_response([self.BUILDER])
+        units = parse_units_response(frame("UNITS_JSON", [self.BUILDER]))
         u = units[0]
         assert u.build_charges == 3
         assert "IMPROVEMENT_FARM" in u.valid_improvements
         assert "IMPROVEMENT_MINE" in u.valid_improvements
 
     def test_multiple_units(self):
-        units = parse_units_response([self.WARRIOR, self.BUILDER])
+        units = parse_units_response(frame("UNITS_JSON", [self.WARRIOR, self.BUILDER]))
         assert len(units) == 2
 
-    def test_short_line_skipped(self):
-        units = parse_units_response(["too|few|fields"])
+    def test_unrelated_row_tag_skipped(self):
+        units = parse_units_response(frame("UNITS_JSON", [["too", "few", "fields"]]))
         assert len(units) == 0
 
     def test_targets(self):
-        line = "2|2|Archer|UNIT_ARCHER|5,5|2.0/2.0|100/100|25|25|0|14,6;15,7|0|0|||"
-        units = parse_units_response([line])
+        row = unit_row()
+        row[1:14] = [2, 2, "Archer", "UNIT_ARCHER", 5, 5, 2.0, 2.0, 100, 100, 25, 25, 0]
+        row[14] = ["14,6", "15,7"]
+        units = parse_units_response(frame("UNITS_JSON", [row]))
         assert units[0].targets == ["14,6", "15,7"]
 
 
@@ -202,8 +203,8 @@ class TestParseCombat:
 
 class TestParseThreatScan:
     def test_standard_threat(self):
-        line = "THREAT|63|Barbarian|UNIT_WARRIOR|15,30|100/100|CS:20|RS:0|dist:3|cs:0|uid:42"
-        threats = parse_threat_scan_response([line])
+        row = ["THREAT", "UNIT_WARRIOR", 15, 30, 100, 100, 20, 0, 3, 63, "Barbarian", False, 42]
+        threats = parse_threat_scan_response(frame("THREATS_JSON", [row]))
         assert len(threats) == 1
         t = threats[0]
         assert t.owner_id == 63
@@ -217,23 +218,18 @@ class TestParseThreatScan:
         assert t.unit_id == 42
 
     def test_city_state_threat(self):
-        line = (
-            "THREAT|10|Zanzibar|UNIT_ARCHER|8,12|80/100|CS:25|RS:25|dist:2|cs:1|uid:5"
-        )
-        threats = parse_threat_scan_response([line])
+        row = ["THREAT", "UNIT_ARCHER", 8, 12, 80, 100, 25, 25, 2, 10, "Zanzibar", True, 5]
+        threats = parse_threat_scan_response(frame("THREATS_JSON", [row]))
         assert threats[0].is_city_state is True
 
-    def test_non_threat_lines_skipped(self):
-        threats = parse_threat_scan_response(["SOME_OTHER_LINE", "ALSO_NOT_THREAT"])
+    def test_non_threat_rows_skipped(self):
+        threats = parse_threat_scan_response(frame("THREATS_JSON", [["SOME_OTHER_LINE"], ["ALSO_NOT_THREAT"]]))
         assert len(threats) == 0
 
-    def test_legacy_format(self):
-        """Older format without owner_id/owner_name."""
+    def test_legacy_format_rejected(self):
         line = "THREAT|UNIT_WARRIOR|15,30|100/100|CS:20|RS:0|dist:3"
-        threats = parse_threat_scan_response([line])
-        assert len(threats) == 1
-        assert threats[0].unit_type == "UNIT_WARRIOR"
-        assert threats[0].x == 15
+        with pytest.raises(ValueError):
+            parse_threat_scan_response([line])
 
 
 # ---------------------------------------------------------------------------
@@ -242,20 +238,16 @@ class TestParseThreatScan:
 
 
 class TestParseCities:
-    # 30 pipe-separated fields: id|name|x,y|pop|food|prod|gold|sci|cul|faith|
-    #   housing|amenities|turns_grow|building|prod_turns|defense|gar_hp|wall_hp|
-    #   attack_targets|pillaged_districts|districts|loyalty|loyalty_max|loyalty_pt|
-    #   turns_flip|food_surplus|food_stored|growth_threshold|pillaged_buildings|garrison
-    CITY_LINE = (
-        "0|Delhi|10,24|4|8.0|5.0|3.0|2.0|1.5|0.0|"
-        "6.0|3|12|BUILDING_GRANARY|5|"
-        "15|200/200|0/0|"
-        "||DISTRICT_CITY_CENTER;DISTRICT_CAMPUS|"
-        "100.0|100.0|5.0|0|3.5|20.0|36||Warrior"
-    )
+    CITY_ROW = city_row(0, "Delhi")
+    CITY_ROW[3:34] = [
+        10, 24, 4, 8.0, 5.0, 3.0, 2.0, 1.5, 0.0, 6.0, 3, 12,
+        "BUILDING_GRANARY", 5, 15, 200, 200, 0, 0, [], [],
+        ["DISTRICT_CITY_CENTER", "DISTRICT_CAMPUS"],
+        100.0, 100.0, 5.0, 0, 3.5, 20.0, 36, [], "Warrior",
+    ]
 
     def test_basic_city(self):
-        cities, distances = parse_cities_response([self.CITY_LINE])
+        cities, distances = parse_cities_response(frame("CITY_JSON", [self.CITY_ROW]))
         assert len(cities) == 1
         c = cities[0]
         assert c.city_id == 0
@@ -269,19 +261,19 @@ class TestParseCities:
         assert c.production_turns_left == 5
 
     def test_districts_parsed(self):
-        cities, _ = parse_cities_response([self.CITY_LINE])
+        cities, _ = parse_cities_response(frame("CITY_JSON", [self.CITY_ROW]))
         assert "DISTRICT_CITY_CENTER" in cities[0].districts
         assert "DISTRICT_CAMPUS" in cities[0].districts
 
     def test_distances(self):
-        lines = [self.CITY_LINE, "DIST|Delhi|Agra|8"]
+        lines = frame("CITY_JSON", [self.CITY_ROW, ["DIST", "Delhi", "Agra", 8]])
         cities, distances = parse_cities_response(lines)
         assert len(cities) == 1
         assert len(distances) == 1
         assert "8 tiles" in distances[0]
 
-    def test_short_line_skipped(self):
-        cities, _ = parse_cities_response(["too|short"])
+    def test_short_row_skipped(self):
+        cities, _ = parse_cities_response(frame("CITY_JSON", [["too", "short"]]))
         assert len(cities) == 0
 
 
@@ -291,16 +283,19 @@ class TestParseCities:
 
 
 class TestParseMap:
-    # Fields: x,y|terrain|feature|resource|hills|river|coastal|improvement|owner|units|
-    #   visibility|fresh_water|yields|district|owner_name|own_units|route|move_cost
-    PLAINS_TILE = "10,24|TERRAIN_PLAINS|none|none|0|1|0|none|-1|none|visible|1|2,1,0,0,0,0|none||||-1|1"
-    HILLS_WITH_MINE = (
-        "12,22|TERRAIN_PLAINS|none|RESOURCE_IRON:RESOURCECLASS_STRATEGIC|1|0|0|"
-        "IMPROVEMENT_MINE|0|none|visible|0|1,3,0,0,0,0|none|India|none|-1|2"
-    )
+    PLAINS_ROW = [
+        "TILE", 10, 24, "TERRAIN_PLAINS", None, None, False, True, False,
+        None, -1, "visible", True, [2, 1, 0, 0, 0, 0], None, None, None,
+        False, None, None, -1, 1,
+    ]
+    HILLS_WITH_MINE = [
+        "TILE", 12, 22, "TERRAIN_PLAINS", None, "RESOURCE_IRON", True, False,
+        False, "IMPROVEMENT_MINE", 0, "visible", False, [1, 3, 0, 0, 0, 0],
+        None, None, "RESOURCECLASS_STRATEGIC", False, None, "India", -1, 2,
+    ]
 
     def test_basic_tile(self):
-        tiles = parse_map_response([self.PLAINS_TILE])
+        tiles = parse_map_response(frame("MAP_JSON", [self.PLAINS_ROW]))
         assert len(tiles) == 1
         t = tiles[0]
         assert t.x == 10
@@ -315,7 +310,7 @@ class TestParseMap:
         assert t.is_fresh_water is True
 
     def test_resource_with_class(self):
-        tiles = parse_map_response([self.HILLS_WITH_MINE])
+        tiles = parse_map_response(frame("MAP_JSON", [self.HILLS_WITH_MINE]))
         t = tiles[0]
         assert t.resource == "RESOURCE_IRON"
         assert t.resource_class == "strategic"
@@ -325,38 +320,54 @@ class TestParseMap:
         assert t.movement_cost == 2
 
     def test_pillaged_improvement(self):
-        line = "5,5|TERRAIN_GRASSLAND|none|none|0|0|0|IMPROVEMENT_FARM:PILLAGED|0|none|visible|0|0,0,0,0,0,0|none||||-1|1"
-        tiles = parse_map_response([line])
+        row = copy.deepcopy(self.PLAINS_ROW)
+        row[1:3] = [5, 5]
+        row[3] = "TERRAIN_GRASSLAND"
+        row[7] = False
+        row[9] = "IMPROVEMENT_FARM"
+        row[10] = 0
+        row[12] = False
+        row[13] = [0, 0, 0, 0, 0, 0]
+        row[17] = True
+        tiles = parse_map_response(frame("MAP_JSON", [row]))
         assert tiles[0].improvement == "IMPROVEMENT_FARM"
         assert tiles[0].is_pillaged is True
 
     def test_yields_parsing(self):
-        tiles = parse_map_response([self.PLAINS_TILE])
+        tiles = parse_map_response(frame("MAP_JSON", [self.PLAINS_ROW]))
         assert tiles[0].yields == (2, 1, 0, 0, 0, 0)
 
     def test_fractional_and_negative_yields_are_not_truncated(self):
-        line=self.PLAINS_TILE.replace("2,1,0,0,0,0", "4.75,2.5,-0.75,0.125,-0.5,0")
-        assert parse_map_response([line])[0].yields == (4.75,2.5,-0.75,0.125,-0.5,0)
+        row = copy.deepcopy(self.PLAINS_ROW)
+        row[13] = [4.75, 2.5, -0.75, 0.125, -0.5, 0]
+        tiles = parse_map_response(frame("MAP_JSON", [row]))
+        assert tiles[0].yields == (4.75, 2.5, -0.75, 0.125, -0.5, 0)
 
     def test_visible_zero_and_fog_unknown_yields_remain_distinct(self):
-        zero=self.PLAINS_TILE.replace("2,1,0,0,0,0", "0,0,0,0,0,0")
-        visible,fog=parse_map_response([zero,zero.replace("visible", "revealed")])
-        assert visible.yields == (0,0,0,0,0,0)
-        assert fog.yields is None
-        assert fog.visibility == "revealed" and fog.owner_id == -1
+        visible = copy.deepcopy(self.PLAINS_ROW)
+        visible[13] = [0, 0, 0, 0, 0, 0]
+        fog = copy.deepcopy(visible)
+        fog[11] = "revealed"
+        fog[13] = None
+        visible_tile, fog_tile = parse_map_response(frame("MAP_JSON", [visible, fog]))
+        assert visible_tile.yields == (0, 0, 0, 0, 0, 0)
+        assert fog_tile.yields is None
+        assert fog_tile.visibility == "revealed" and fog_tile.owner_id == -1
 
     def test_missing_yields_are_not_native_zero(self):
-        line="|".join(self.PLAINS_TILE.split("|")[:12])
-        assert parse_map_response([line])[0].yields is None
+        row = copy.deepcopy(self.PLAINS_ROW)
+        row[13] = None
+        assert parse_map_response(frame("MAP_JSON", [row]))[0].yields is None
 
     @pytest.mark.parametrize("value", ["nan", "inf", "-inf", "?"])
-    def test_invalid_yield_does_not_become_zero(self,value):
-        line=self.PLAINS_TILE.replace("2,1,0,0,0,0", f"{value},1,0,0,0,0")
-        with pytest.raises((ValueError,OverflowError)):
-            parse_map_response([line])
+    def test_invalid_yield_does_not_become_zero(self, value):
+        row = copy.deepcopy(self.PLAINS_ROW)
+        row[13] = [value, 1, 0, 0, 0, 0]
+        with pytest.raises((ValueError, OverflowError)):
+            parse_map_response(frame("MAP_JSON", [row]))
 
-    def test_short_line_skipped(self):
-        tiles = parse_map_response(["too|few|fields"])
+    def test_short_row_skipped(self):
+        tiles = parse_map_response(frame("MAP_JSON", [["too", "few", "fields"]]))
         assert len(tiles) == 0
 
 

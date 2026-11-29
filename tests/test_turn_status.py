@@ -2,7 +2,7 @@
 import asyncio
 
 from civ_api import GameState
-from test_end_turn import GameStateConn, clock
+from test_end_turn import GameStateConn, clock, _game_active
 
 
 def test_status_keeps_native_facts_and_does_not_retire_pending(clock):
@@ -218,7 +218,7 @@ def test_higher_turn_with_unknown_native_processing_cannot_retire_pending(clock)
     class PollingStatusConn(NativeStatusConn):
         async def execute_read(self, code):
             if "Game.GetWinningTeam" in code:
-                return ["GAME_ACTIVE", "TURN_WORLD|CIVILIZATION_SUMERIA|1|0|78"]
+                return [*_game_active(), "TURN_WORLD|CIVILIZATION_SUMERIA|1|0|78"]
             return await super().execute_read(code)
     conn = PollingStatusConn()
     conn.lua.execute('UI.IsProcessingMessages=function() return nil end')

@@ -1,6 +1,8 @@
 import asyncio
 import json
 
+import pytest
+
 from civ_api import GameState
 from civ_api import lua as lq
 from civ_api import narrate_spies
@@ -43,13 +45,13 @@ def test_escape_json_uses_typed_route_array():
     assert spy.is_escaping and set(spy.escape_routes) == set(row[13])
 
 
-def test_json_rows_keep_defaults_skip_malformed_and_allow_unknown_markers():
+def test_json_rows_skip_malformed_and_allow_unknown_markers():
     envelope = {
         "schema_version": 1,
         "rows": [
             ["OFFMAP_SPY", "Traveller", 10, 11, 2, 49, "Target|City", 3],
-            ["SPY", 65537, "Spy", 1, 2, 1, 0, 2.9, "none", -1, []],
-            ["SPY", 65538, "Bad operations", 1, 2, 1, 0, 0, "none", -1, "GAIN_SOURCES"],
+            ["SPY", 65537, "Spy", 1, 2, 1, 0, 2.9, "none", -1, [], "none", "idle", []],
+            ["SPY", 65538, "Bad operations", 1, 2, 1, 0, 0, "none", -1, "GAIN_SOURCES", "none", "idle", []],
             ["OFFMAP_SPY", "Missing fields"],
         ],
     }
@@ -69,9 +71,9 @@ def test_json_rows_keep_defaults_skip_malformed_and_allow_unknown_markers():
     assert spy.status == "idle" and not spy.is_escaping and spy.escape_routes == []
 
 
-def test_legacy_short_roster_row_keeps_optional_defaults():
-    spy = lq.parse_spies_response(["65537|Legacy|1|2|3|4|2.9|none|-1|"])[0]
-    assert spy.unit_index == 1 and spy.moves == 2
-    assert spy.available_ops == [] and spy.current_mission == "none"
-    assert spy.status == "idle" and not spy.is_escaping
-    assert spy.escape_routes == [] and spy.return_turn is None
+def test_json_short_roster_row_does_not_fabricate_optional_defaults():
+    envelope = {
+        "schema_version": 1,
+        "rows": [["SPY", 65537, "Short", 1, 2, 3, 4, 2.9, "none", -1, []]],
+    }
+    assert lq.parse_spies_response(["SPY_JSON|" + json.dumps(envelope)]) == []

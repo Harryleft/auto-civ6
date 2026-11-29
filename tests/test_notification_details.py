@@ -1,12 +1,24 @@
 """Native notification details through public queries and confirmed reports."""
 
 import asyncio
+import json
 
 from lupa.lua51 import LuaRuntime
 import pytest
 
 from civ_api import GameState
 from civ_api import narrate_notifications
+
+
+def json_rows(prefix, rows):
+    return [prefix + "|" + json.dumps({"schema_version": 1, "rows": rows})]
+
+
+def notification_rows(notification_type, title, summary="", turn=60, x=-1, y=-1):
+    return json_rows("NOTIF", [
+        ["NOTIF", notification_type, title, turn, x, y, summary],
+        ["TOTAL", 1, 1],
+    ])
 
 
 class NotificationConn:
@@ -77,15 +89,24 @@ entry.GetSummary=function() return detail end
 def test_list_and_confirmed_report_share_concise_native_notification_text(title, summary, expected):
     from test_game_state import FakeConn
 
-    row = f"NOTIF|NOTIFICATION_PLAYER_DEFEATED|{title}|60|-1,-1|{summary}"
+    rows = notification_rows("NOTIFICATION_PLAYER_DEFEATED", title, summary)
     listing = narrate_notifications(asyncio.run(GameState(FakeConn([
-        ("write", [row, "TOTAL|1|1"]),
+        ("write", rows),
     ])).get_notifications()))
+    overview = json_rows("OVERVIEW_JSON", [[
+        "OVERVIEW", 61, 0, "Sumeria", "Gilgamesh", 29, 12, 13.2, 13.5, 20,
+        "Wheel", "Mysticism", 0, 1, 92, 0, 0, 0, 12, 0,
+    ]])
+    victory = json_rows("VICTORY_JSON", [
+        ["VICTORY_CONTEXT", 61, 0], ["VICTORY_ENABLED_KNOWN", True], ["VICTORY_COMPLETE"],
+    ])
     conn = FakeConn([
-        ("write", ["61|0|Sumeria|Gilgamesh|29|12|13.2|13.5|20|Wheel|Mysticism|0|1|92"]),
-        ("write", []), ("write", []), ("write", []),
-        ("write", [row, "TOTAL|1|1"]),
-        ("write", ["VICTORY_CONTEXT|61|0", "VICTORY_ENABLED_KNOWN|true", "VICTORY_COMPLETE"]),
+        ("write", overview),
+        ("write", json_rows("UNITS_JSON", [])),
+        ("write", json_rows("CITY_JSON", [["CITY_COUNT", 0]])),
+        ("write", []),
+        ("write", rows),
+        ("write", victory),
     ])
     report = asyncio.run(GameState(conn).report_turn_advance(60, 61, None))
     assert f"  - {expected}" in listing.splitlines()
@@ -105,12 +126,11 @@ def test_unavailable_summary_preserves_localized_title(summary_getter):
     assert narrate_notifications(notifications).splitlines()[-1] == "  - 失败！"
 
 
-def test_legacy_wire_row_still_has_no_summary_and_keeps_action_hint():
+def test_json_wire_row_can_have_no_summary_and_keeps_action_hint():
     from test_game_state import FakeConn
 
-    notifications = asyncio.run(GameState(FakeConn([("write", [
-        "NOTIF|NOTIFICATION_CHOOSE_TECH|Choose research|60|19,17", "TOTAL|1|1",
-    ])])).get_notifications())
+    rows = notification_rows("NOTIFICATION_CHOOSE_TECH", "Choose research", x=19, y=17)
+    notifications = asyncio.run(GameState(FakeConn([("write", rows)])).get_notifications())
     notification, = notifications
     assert notification.summary == "" and notification.is_action_required
     text = narrate_notifications(notifications)
@@ -124,9 +144,10 @@ def test_legacy_wire_row_still_has_no_summary_and_keeps_action_hint():
 def test_defeat_text_does_not_change_action_classification_terminal_or_pending_gate(notification_type, required):
     from test_game_state import FakeConn
 
+    rows = notification_rows(notification_type, "失败！", "一名未相遇的城邦已被击败。")
     conn = FakeConn([
-        ("write", [f"NOTIF|{notification_type}|失败！|60|-1,-1|一名未相遇的城邦已被击败。", "TOTAL|1|1"]),
-        ("read", ["GAME_ACTIVE"]),
+        ("write", rows),
+        ("read", json_rows("GAME_OVER", [["GAME_ACTIVE"]])),
     ])
     game = GameState(conn)
     game._pending_end_turn = True

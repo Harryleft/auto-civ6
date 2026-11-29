@@ -131,47 +131,60 @@ def test_religion_spread_json_preserves_followers_visibility_and_narration():
     assert 'Hidden foreign' not in text and 'Unmet city' not in text
 
 
-def test_legacy_and_json_pantheon_rows_keep_identical_dto_and_narration():
-    legacy = ["STATUS|1|BELIEF_SPARK|Spark|12.0", "BELIEF|IGNORED|Legacy|Rows"]
+def test_json_pantheon_rows_keep_dto_and_narration():
     encoded = frame("PANTHEON_JSON", [
         ["STATUS", True, "BELIEF_SPARK", "Spark", 12.0],
         ["BELIEF", "IGNORED", "Legacy", "Rows"],
     ])
-    old = lq.parse_pantheon_status_response(legacy)
-    new = lq.parse_pantheon_status_response(encoded)
-    assert new == old
-    assert narrate.narrate_pantheon_status(new) == narrate.narrate_pantheon_status(old)
+    expected = lq.PantheonStatus(
+        has_pantheon=True,
+        current_belief="BELIEF_SPARK",
+        current_belief_name="Spark",
+        faith_balance=12.0,
+        available_beliefs=[lq.BeliefInfo("IGNORED", "Legacy", "Rows")],
+    )
+    status = lq.parse_pantheon_status_response(encoded)
+    assert status == expected
+    assert narrate.narrate_pantheon_status(status) == narrate.narrate_pantheon_status(expected)
 
 
-def test_legacy_and_json_founding_rows_keep_identical_dto_and_narration():
-    legacy = [
-        "MYRELIGION|RELIGION_BUDDHISM|Dharma",
-        "STATUS|relCreated=4|pantheon=1|faith=89",
-        "RELIGION|RELIGION_HINDUISM|Hinduism",
-        "BELIEF|BELIEF_CLASS_FOLLOWER|BELIEF_WORK|Work|Description",
-    ]
+def test_json_founding_rows_keep_dto_and_narration():
     encoded = frame("RELIGION_BELIEFS_JSON", [
         ["MYRELIGION", "RELIGION_BUDDHISM", "Dharma"],
         ["STATUS", 4, 1, 89],
         ["RELIGION", "RELIGION_HINDUISM", "Hinduism"],
         ["BELIEF", "BELIEF_CLASS_FOLLOWER", "BELIEF_WORK", "Work", "Description"],
     ])
-    old = lq.parse_religion_beliefs_response(legacy)
-    new = lq.parse_religion_beliefs_response(encoded)
-    assert new == old
-    assert narrate.narrate_religion_founding_status(new) == narrate.narrate_religion_founding_status(old)
+    expected = lq.ReligionFoundingStatus(
+        has_religion=True,
+        religion_type="RELIGION_BUDDHISM",
+        religion_name="Dharma",
+        pantheon_index=1,
+        faith_balance=89.0,
+        available_religions=[("RELIGION_HINDUISM", "Hinduism")],
+        beliefs_by_class={
+            "BELIEF_CLASS_FOLLOWER": [
+                lq.ReligionBeliefOption("BELIEF_CLASS_FOLLOWER", "BELIEF_WORK", "Work", "Description")
+            ]
+        },
+    )
+    status = lq.parse_religion_beliefs_response(encoded)
+    assert status == expected
+    assert narrate.narrate_religion_founding_status(status) == narrate.narrate_religion_founding_status(expected)
 
 
-def test_legacy_and_json_spread_rows_keep_identical_dto_and_narration():
-    legacy = ["RCITY|0|Sumer|Uruk|Enlil|9|Enlil:4,Other:2", "RSUMMARY|Enlil|1|2"]
+def test_json_spread_rows_keep_dto_and_narration():
     encoded = frame("RELIGION_STATUS_JSON", [
         ["RCITY", 0, "Sumer", "Uruk", "Enlil", 9, [["Enlil", 4], ["Other", 2]]],
         ["RSUMMARY", "Enlil", 1, 2],
     ])
-    old = lq.parse_religion_status_response(legacy)
-    new = lq.parse_religion_status_response(encoded)
-    assert new == old
-    assert narrate.narrate_religion_status(new) == narrate.narrate_religion_status(old)
+    expected = lq.ReligionStatus(
+        cities=[lq.CityReligionInfo(0, "Sumer", "Uruk", "Enlil", 9, {"Enlil": 4, "Other": 2})],
+        summary=[lq.ReligionSummary("Enlil", 1, 2)],
+    )
+    status = lq.parse_religion_status_response(encoded)
+    assert status == expected
+    assert narrate.narrate_religion_status(status) == narrate.narrate_religion_status(expected)
 
 
 @pytest.mark.parametrize("prefix,parser", [

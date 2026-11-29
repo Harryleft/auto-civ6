@@ -1,10 +1,13 @@
 """Owner outcomes survive presentation, and domain reads retain completeness."""
 import asyncio
+import json
 
 import pytest
 
 from civ_api import lua as lq
 from civ_api import GameState
+from test_units_json_wire import frame as unit_frame, unit_row
+from test_cities_json_wire import frame as city_frame, city_row
 from civ_api import ResultText
 from test_item_purchase_confirmation import PurchaseConn
 
@@ -51,7 +54,7 @@ def test_confirmed_native_receipt_can_change_its_display_without_changing_outcom
 def test_unit_query_does_not_turn_a_truncated_entity_into_an_empty_list():
     class TruncatedRead:
         async def execute_write(self, _code):
-            return ['65536|0|Warrior']
+            return unit_frame([unit_row()[:7]])
 
     with pytest.raises(ValueError, match='Unit rows could not all be parsed'):
         asyncio.run(GameState(TruncatedRead()).get_units())
@@ -77,12 +80,10 @@ from test_end_turn import GameStateConn, clock
 
 
 def test_truncated_post_turn_units_limit_report_without_claiming_a_disappearance(clock):
-    from test_game_state import _UNIT_LINE
-
     class TruncatedAfterAdvance(GameStateConn):
         async def execute_write(self, code):
             if code == lq.build_units_query():
-                return [_UNIT_LINE] if self.turn == 50 else ['65536|0|Warrior']
+                return unit_frame([unit_row()]) if self.turn == 50 else unit_frame([unit_row()[:7]])
             return await super().execute_write(code)
 
     conn = TruncatedAfterAdvance()
@@ -97,17 +98,17 @@ def test_truncated_post_turn_units_limit_report_without_claiming_a_disappearance
 
 
 def test_truncated_post_turn_city_limits_report_without_claiming_a_loss(clock):
-    from test_game_state import _CITY_LINE
-
     class TruncatedAfterAdvance(GameStateConn):
         async def execute_write(self, code):
             if code == lq.build_overview_query():
-                row, = await super().execute_write(code)
-                fields = row.split("|")
-                fields[11] = "1"
-                return ["|".join(fields)]
+                frame, = await super().execute_write(code)
+                prefix, payload = frame.split("|", 1)
+                envelope = json.loads(payload)
+                next(row for row in envelope["rows"] if row[0] == "OVERVIEW")[12] = 1
+                return [prefix + "|" + json.dumps(envelope)]
             if code == lq.build_cities_query():
-                return [_CITY_LINE if self.turn == 50 else _CITY_LINE.rsplit("|", 2)[0]]
+                row = city_row() if self.turn == 50 else city_row()[:-2]
+                return city_frame([row, ["CITY_COUNT", 1]])
             return await super().execute_write(code)
 
     conn = TruncatedAfterAdvance()

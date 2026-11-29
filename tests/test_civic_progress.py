@@ -1,6 +1,7 @@
 """Research facts through GameState with only the native Lua 5.1 API faked."""
 
 import asyncio
+import json
 
 from lupa.lua51 import LuaRuntime
 import pytest
@@ -233,23 +234,24 @@ def test_invalid_cost_never_yields_a_finite_time_or_percentage(cost_expr):
     assert all(c.progress_pct is None and c.turns is None for c in status.available_civics)
 
 
-class LegacyConn:
+class TypedRowsConn:
     async def execute_write(self, source):
         return await self.execute_read(source)
 
     async def execute_read(self, _source):
-        return [
-            "CURRENT|Pottery|2|Code of Laws|3",
-            "TECH|Pottery|TECH_POTTERY|40|20|2|UNBOOSTED||Granary||ERA_ANCIENT",
-            "CIVIC|Code of Laws|CIVIC_CODE_OF_LAWS|20|30|3|UNBOOSTED|||ERA_ANCIENT",
+        rows = [
+            ["CURRENT", "Pottery", 2, "Code of Laws", 3, None, None],
+            ["TECH", "Pottery", "TECH_POTTERY", 40, 20, 2, False, "", "Granary", "", "ERA_ANCIENT"],
+            ["CIVIC", "Code of Laws", "CIVIC_CODE_OF_LAWS", 20, 30, 3, False, "", "", "ERA_ANCIENT", None],
         ]
+        return ["TECH_JSON|" + json.dumps({"schema_version": 1, "rows": rows})]
 
     async def disconnect(self):
         pass
 
 
-def test_existing_numeric_response_still_parses_and_narrates():
-    status = asyncio.run(GameState(LegacyConn()).get_tech_civics())
+def test_numeric_typed_response_parses_and_narrates():
+    status = asyncio.run(GameState(TypedRowsConn()).get_tech_civics())
     assert status.current_civic_turns == 3
     assert status.current_civic_progress_pct is None
     assert status.available_techs[0].turns == 2

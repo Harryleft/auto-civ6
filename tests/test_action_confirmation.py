@@ -6,6 +6,7 @@ import pytest
 from civ_api import GameState
 from civ_api import TurnSnapshot
 from action_scope_support import DEFAULT_SCOPE, scope_rows, with_action_identity
+from test_units_json_wire import frame as unit_frame
 
 
 pytestmark = pytest.mark.usefixtures('fast_action_confirmation')
@@ -401,7 +402,7 @@ def test_native_stop_signal_without_observed_progress_and_idle_is_insufficient(n
 
 
 def test_read_only_unit_query_confirms_lost_move_without_replaying():
-    engine = Engine(writes=[["OK:MOVING_TO|17,15|from:15,12"], []], reads=[
+    engine = Engine(writes=[["OK:MOVING_TO|17,15|from:15,12"], unit_frame([])], reads=[
         ConnectionError("lost"), ["POS|15|13|moves:1|movement_moves:0|busy:false"],
     ])
     state = GameState(engine)

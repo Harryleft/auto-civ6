@@ -7,7 +7,7 @@ import pytest
 from civ_api import decision, server
 from civ_api import GameState
 from civ_api import parse_command
-from test_server import make_ctx
+from test_server import make_ctx, _json_frame, _unit_row
 
 
 WORLD = "CIVILIZATION_ROME|4242|0|12"
@@ -15,13 +15,22 @@ WORLD = "CIVILIZATION_ROME|4242|0|12"
 
 def response(overrides=None):
     sections = {
-        "overview": ["12|0|Rome|Trajan|100|5|10|8|0|None|None|0|1|10",
-                     "IDENTITY|0|CIVILIZATION_ROME|LEADER_TRAJAN"],
-        "units": ["65536|0|Warrior|UNIT_WARRIOR|1,2|2/2|100/100"],
-        "cities": [], "threats": ["NO_THREATS"],
-        "victory": ["VICTORY_CONTEXT|12|0", "VICTORY_ENABLED_KNOWN|true",
-                    "VFACT|0|Rome|0|33.5|0|0|0|0|1|0|0|0", "VICTORY_COMPLETE"],
-        "notifications": ["TOTAL|0|0"], "blockers": ["NONE"], "outcome": ["GAME_ACTIVE"],
+        "overview": _json_frame("OVERVIEW_JSON", [
+            ["OVERVIEW", 12, 0, "Rome", "Trajan", 100, 5, 10, 8, 0,
+             "None", "None", 0, 1, 10, 0, 0, 0, 100, 0],
+            ["IDENTITY", 0, "CIVILIZATION_ROME", "LEADER_TRAJAN"],
+        ]),
+        "units": _json_frame("UNITS_JSON", [_unit_row()]),
+        "cities": _json_frame("CITY_JSON", [["CITY_COUNT", 0]]),
+        "threats": _json_frame("THREATS_JSON", []),
+        "victory": _json_frame("VICTORY_JSON", [
+            ["VICTORY_CONTEXT", 12, 0], ["VICTORY_ENABLED_KNOWN", True],
+            ["VFACT", 0, "Rome", 0, 33.5, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+            ["VICTORY_COMPLETE"],
+        ]),
+        "notifications": _json_frame("NOTIF", [["TOTAL", 0, 0]]),
+        "blockers": ["NONE"],
+        "outcome": _json_frame("GAME_OVER", [["GAME_ACTIVE"]]),
     }
     sections.update(overrides or {})
     rows = []
@@ -84,7 +93,8 @@ def test_compact_changes_only_presentation_and_keeps_unknown_sections():
 
 
 @pytest.mark.parametrize("section,rows", [
-    ("units", ["malformed entity"]), ("victory", ["VICTORY_CONTEXT|12|0"]),
+    ("units", _json_frame("UNITS_JSON", [["malformed entity"]])),
+    ("victory", _json_frame("VICTORY_JSON", [["VICTORY_CONTEXT", 12, 0]])),
     ("notifications", []), ("outcome", []), ("blockers", []),
     ("threats", ["DECISION_ERROR|native getter unavailable"]),
 ])
@@ -220,11 +230,11 @@ def test_actual_decision_envelope_is_timing_anchor_without_extra_queries(view):
 
 
 @pytest.mark.parametrize('section,rows', [
-    ('notifications', ['TOTAL|broken', 'NOTIF|truncated']),
-    ('notifications', ['TOTAL|1|1']),
+    ('notifications', _json_frame("NOTIF", [["NOTIF", "truncated"], ["TOTAL", "broken", 0]])),
+    ('notifications', _json_frame("NOTIF", [["TOTAL", 1, 1]])),
     ('blockers', ['NONE', 'BLOCKING|CHOOSE_TECH|Choose tech']),
-    ('outcome', ['GAME_OVER|']),
-    ('units', ['65536|0|Warrior|UNIT_WARRIOR|1,2|nan/2|100/100']),
+    ('outcome', _json_frame("GAME_OVER", [["GAME_OVER"]])),
+    ('units', _json_frame("UNITS_JSON", [[*_unit_row()[:6], "nan", *_unit_row()[7:]]])),
 ])
 def test_malformed_completed_section_stays_unknown_through_game_state(section, rows):
     value, game, conn = read(response({section: rows}), view='structured')

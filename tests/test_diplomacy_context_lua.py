@@ -1,6 +1,7 @@
 """GameState queries/actions execute Lua 5.1 against isolated native API fixtures."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -304,15 +305,21 @@ def test_unchanged_text_never_auto_closes_native_dialogue_without_new_statement(
     assert list(conn.lua.globals().mutations.values()) == ["response"]
 
 
+def session_response(rows):
+    payload = json.dumps({"schema_version": 1, "rows": rows}, separators=(",", ":"))
+    return ["CONTEXT_COMPLETE", "DIPLOMACY_SESSION_JSON|" + payload]
+
+
 @pytest.mark.parametrize("rows", [
-    ["CONTEXT|UNKNOWN|VIEW_UNAVAILABLE", "CONTEXT_COMPLETE"],
-    ["CONTEXT|DIALOGUE|CURRENT_DIALOGUE_VIEW", "CONTEXT_COMPLETE"],
-    ["CONTEXT|NONE|NO_OPEN_SESSION", "SESSION|71|1|Sweden|Kristina||||0", "CONTEXT_COMPLETE"],
-    ["CONTEXT|INCOMING|CURRENT_INCOMING_VIEW", "SESSION|71|1|Sweden|Kristina||||0", "CONTEXT_COMPLETE"],
-    ["CONTEXT|NONE|NO_OPEN_SESSION", "CONTEXT|NONE|NO_OPEN_SESSION", "CONTEXT_COMPLETE"],
-    ["SESSION|71|1|Sweden|Kristina||||0", "CONTEXT_COMPLETE"],
+    [["CONTEXT", "UNKNOWN", "VIEW_UNAVAILABLE"]],
+    [["CONTEXT", "DIALOGUE", "CURRENT_DIALOGUE_VIEW"]],
+    [["CONTEXT", "NONE", "NO_OPEN_SESSION"], ["SESSION", 71, 1, "Sweden", "Kristina", "", "", "", False]],
+    [["CONTEXT", "INCOMING", "CURRENT_INCOMING_VIEW"], ["SESSION", 71, 1, "Sweden", "Kristina", "", "", "", False]],
+    [["CONTEXT", "NONE", "NO_OPEN_SESSION"], ["CONTEXT", "NONE", "NO_OPEN_SESSION"]],
+    [["SESSION", 71, 1, "Sweden", "Kristina", "", "", "", False]],
 ])
 def test_incomplete_or_unknown_protocol_never_narrates_absent_diplomacy(rows):
+    rows = session_response(rows)
     class ProtocolConn:
         async def execute_write(self, _):
             return rows

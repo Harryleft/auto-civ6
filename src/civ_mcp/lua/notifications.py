@@ -5,7 +5,7 @@ import uuid
 
 from civ_mcp.observation import Observation
 from civ_mcp.lua._helpers import SENTINEL
-from civ_mcp.lua._json_wire import LUA_JSON, decode_rows, valid_cells
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua.models import GameNotification
 from civ_mcp.lua.turn_readiness import LUA_TURN_READINESS
 
@@ -306,30 +306,18 @@ print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
 
-def _notification_records(lines):
-    native = bool(lines and isinstance(lines[0], list)) or any(
-        isinstance(line, str) and line.startswith("NOTIF|{") for line in lines
-    )
-    if native and not (lines and isinstance(lines[0], list)):
-        return decode_rows(lines, "NOTIF"), True
-    return (lines if native else [line.split("|") for line in lines]), native
-
-
-def _notification(parts, native: bool) -> GameNotification:
-    if native:
-        if len(parts) != 7 or not parts[1] or not valid_cells(parts[1:], "ssiiis"):
-            raise ValueError("truncated or unexpected notification fields")
-        type_name, message, turn, x, y, summary = parts[1:]
-    else:
-        x_str, y_str = parts[4].split(",")
-        type_name, message, turn, x, y = parts[1], parts[2], parts[3], x_str, y_str
-        summary = parts[5] if len(parts) > 5 else ""
+def _notification(parts: list) -> GameNotification:
+    if (len(parts) != 7 or not parts[1]
+            or any(type(parts[index]) is not str for index in (1, 2, 6))
+            or any(type(parts[index]) is not int for index in (3, 4, 5))):
+        raise ValueError("truncated or unexpected notification fields")
+    type_name, message, turn, x, y, summary = parts[1:]
     return GameNotification(
         type_name=type_name,
         message=message,
-        turn=int(turn),
-        x=int(x),
-        y=int(y),
+        turn=turn,
+        x=x,
+        y=y,
         is_action_required=any(kw in type_name.upper() for kw in _ACTION_KEYWORDS),
         resolution_hint=NOTIFICATION_TOOL_MAP.get(type_name),
         summary=summary,
@@ -337,15 +325,10 @@ def _notification(parts, native: bool) -> GameNotification:
 
 
 def parse_notifications_response(lines: list[str]) -> list[GameNotification]:
-    records, native = _notification_records(lines)
     notifs = []
-    for parts in records:
-        if not parts or parts[0] != "NOTIF":
-            continue
-        if native:
-            notifs.append(_notification(parts, True))
-        elif len(parts) >= 5:
-            notifs.append(_notification(parts, False))
+    for parts in decode_rows(lines, "NOTIF"):
+        if parts[0] == "NOTIF":
+            notifs.append(_notification(parts))
     return notifs
 
 
@@ -364,26 +347,22 @@ def parse_end_turn_blocking(lines: list[str]) -> list[tuple[str, str]]:
 
 def observe_notifications_response(lines: list[str]) -> Observation[list[GameNotification]]:
     try:
-        records, native = _notification_records(lines)
+        records = decode_rows(lines, "NOTIF")
     except (ValueError, TypeError, IndexError, OverflowError) as exc:
         return Observation([], (f"Notification completeness unknown: {exc}",))
     value, totals, problems = [], [], []
     for parts in records:
         try:
             if parts[0] == "TOTAL":
-                if len(parts) != 3:
+                if (len(parts) != 3
+                        or any(type(part) is not int or part < 0 for part in parts[1:])):
                     raise ValueError("invalid notification counts")
-                if native:
-                    if not valid_cells(parts[1:], "ii") or any(type(part) is not int or part < 0 for part in parts[1:]):
-                        raise ValueError("invalid notification counts")
-                elif not all(part.isdecimal() for part in parts[1:]):
-                    raise ValueError("invalid notification counts")
-                total, emitted = map(int, parts[1:])
+                total, emitted = parts[1:]
                 if emitted > total:
                     raise ValueError("emitted notifications exceed total")
                 totals.append((total, emitted))
-            elif parts[0] == "NOTIF" and (native or (len(parts) in (5, 6) and parts[1])):
-                value.append(_notification(parts, native))
+            elif parts[0] == "NOTIF":
+                value.append(_notification(parts))
             elif parts == ["NOTIFICATION_READ_INCOMPLETE"]:
                 raise ValueError("native notification entry could not be read")
             else:

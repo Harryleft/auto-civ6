@@ -12,6 +12,11 @@ from civ_api import narrate_victory_progress
 from test_victory_lua_execution import VictoryConn, run
 
 
+def frame(rows):
+    payload = json.dumps({"schema_version": 1, "rows": rows}, separators=(",", ":"))
+    return [f"VICTORY_JSON|{payload}"]
+
+
 def test_native_dominance_is_not_inferred_from_tourist_totals_and_keeps_both_directions():
     conn = VictoryConn()
     conn.lua.execute('''
@@ -88,8 +93,8 @@ Players[1]:GetCulture().IsDominantOver=function() error('must not query pair wit
     assert facts.culture_turns_until_victory == {0: None, 1: None}
 
 
-def test_missing_optional_rows_in_legacy_response_are_not_false_or_zero():
-    facts = lq.parse_victory_progress_response(["CULTURE|Known rival|1|20|false"])
+def test_missing_optional_rows_in_typed_response_are_not_false_or_zero():
+    facts = lq.parse_victory_progress_response(frame([["CULTURE", "Known rival", 1, 20, False]]))
     assert facts.culture_dominance == {}
     assert facts.culture_turns_until_victory == {}
     assert facts.our_tourists_from == {"Known rival": 1}
@@ -110,10 +115,13 @@ Players[2]:GetCulture().IsDominantOver=function() return nil end
     assert set(facts.culture_turns_until_victory) == {0, 1}
 
 
-def test_raw_native_rows_validate_player_ids_boolean_and_finite_forecast():
-    for row in ["CULTURE_NATIVE|1|nan", "CULTURE_NATIVE|63|1", "CULTURE_NATIVE|1.5|3",
-                "CULTURE_DOMINANCE|1|2|invalid", "CULTURE_DOMINANCE|1|1|true"]:
-        assert observe_victory_progress_response([row]).problems
-    facts = lq.parse_victory_progress_response(["CULTURE_NATIVE|1|-1", "CULTURE_DOMINANCE|1|2|unknown"])
+def test_typed_native_rows_validate_player_ids_boolean_and_finite_forecast():
+    for row in [["CULTURE_NATIVE", 1, float("nan")], ["CULTURE_NATIVE", 63, 1],
+                ["CULTURE_NATIVE", 1.5, 3], ["CULTURE_DOMINANCE", 1, 2, "invalid"],
+                ["CULTURE_DOMINANCE", 1, 1, True]]:
+        assert observe_victory_progress_response(frame([row])).problems
+    facts = lq.parse_victory_progress_response(frame([
+        ["CULTURE_NATIVE", 1, -1], ["CULTURE_DOMINANCE", 1, 2, None],
+    ]))
     assert facts.culture_turns_until_victory[1] == -1
     assert facts.culture_dominance[1][2] is None

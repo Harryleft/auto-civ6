@@ -55,7 +55,7 @@ def test_i1_external_turn_advance_retains_journal_row_and_pending_status(tmp_pat
     game.check_game_over = AsyncMock(return_value=None)
     game.capture_turn_snapshot = AsyncMock(return_value=None)
     game._diplomacy_progress.ensure_observer = AsyncMock(return_value=True)
-    conn.execute_read = AsyncMock(return_value=["GAME_ACTIVE", "TURN_WORLD|0|CIVILIZATION_SUMERIA|719665280"])
+    conn.execute_read = AsyncMock(return_value=["GAME_OVER|" + json.dumps({"schema_version": 1, "rows": [["GAME_ACTIVE"]]}), "TURN_WORLD|0|CIVILIZATION_SUMERIA|719665280"])
 
     monkeypatch.setattr(et_mod, "read_turn_status", fake_read)
     monkeypatch.setattr(et_mod, "_check_blockers", AsyncMock(return_value=None))
@@ -159,7 +159,7 @@ def test_i3_turn_regression_latches_scope_invalid_permanently(monkeypatch):
     gs = SimpleNamespace(
         pending_action_summary=None,
         conn=SimpleNamespace(
-            execute_read=AsyncMock(return_value=["GAME_ACTIVE", "TURN_WORLD|0|CIVILIZATION_SUMERIA|719665280"])
+            execute_read=AsyncMock(return_value=["GAME_OVER|" + json.dumps({"schema_version": 1, "rows": [["GAME_ACTIVE"]]}), "TURN_WORLD|0|CIVILIZATION_SUMERIA|719665280"])
         ),
         report_turn_advance=AsyncMock(return_value="Turn 10 -> 11"),
     )

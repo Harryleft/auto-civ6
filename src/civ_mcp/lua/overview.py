@@ -73,7 +73,7 @@ local categoriesOK = pcall(function()
         end
     end
 end)
-emit("SCORECATEGORIES", categoriesOK and categoryCount or "unknown", Game.GetCurrentGameTurn(), id)
+emit("SCORECATEGORIES", categoriesOK and categoryCount or nil, Game.GetCurrentGameTurn(), id)
 for i = 0, 62 do
     if i ~= id and Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() and pDiplo:HasMet(i) then
         local oCfg = PlayerConfigurations[i]
@@ -248,13 +248,7 @@ def build_gameover_check() -> str:
     return _gameover_check_lua()
 
 
-def _gameover_json(lines: list[str]) -> bool:
-    return any(isinstance(line, str) and line.startswith("GAME_OVER|{") for line in lines)
-
-
 def _gameover_rows(lines: list[str], *, strict: bool = False) -> list[list]:
-    if not _gameover_json(lines):
-        return [line.split("|") for line in lines]
     selected = lines if strict else [
         line for line in lines if line == SENTINEL or line.startswith("GAME_OVER|{")
     ]
@@ -263,12 +257,8 @@ def _gameover_rows(lines: list[str], *, strict: bool = False) -> list[list]:
 
 def _gameover_status(fields: list) -> GameOverStatus:
     return GameOverStatus(
-        is_game_over=True,
-        is_defeat=fields[1] == "DEFEAT",
-        winner_name=fields[2] if len(fields) > 2 else "Unknown",
-        winner_leader=fields[5] if len(fields) > 5 else "Unknown",
-        victory_type=fields[3] if len(fields) > 3 else "Unknown",
-        player_alive=fields[4] == "alive" if len(fields) > 4 else True,
+        is_game_over=True, is_defeat=fields[1] == "DEFEAT", winner_name=fields[2],
+        winner_leader=fields[5], victory_type=fields[3], player_alive=fields[4] == "alive",
     )
 
 
@@ -283,10 +273,10 @@ def parse_gameover_response(lines: list[str]) -> GameOverStatus | None:
 
 
 def _valid_gameover(fields: list) -> bool:
-    valid = (len(fields) in (6, 7) and fields[0] == "GAME_OVER"
+    valid = (len(fields) == 7 and fields[0] == "GAME_OVER"
              and fields[1] in {"VICTORY", "DEFEAT"} and bool(fields[2])
              and bool(fields[3]) and fields[4] in {"alive", "dead"} and bool(fields[5]))
-    if valid and len(fields) == 7:
+    if valid:
         try:
             valid = -1 <= int(fields[6]) <= 63
         except (ValueError, TypeError):
@@ -296,20 +286,15 @@ def _valid_gameover(fields: list) -> bool:
 
 def observe_gameover_response(lines: list[str]) -> Observation[GameOverStatus | None]:
     unknown = Observation(None, ("Game outcome unknown: missing, malformed or conflicting native outcome",))
-    if _gameover_json(lines):
-        try:
-            rows = _gameover_rows(lines, strict=True)
-        except (TypeError, ValueError):
-            return unknown
-        if rows == [["GAME_ACTIVE"]]:
-            return Observation(None)
-        if len(rows) != 1 or not _valid_gameover(rows[0]):
-            return unknown
-        return Observation(_gameover_status(rows[0]))
-    if lines == ["GAME_ACTIVE"]:
+    try:
+        rows = _gameover_rows(lines, strict=True)
+    except (TypeError, ValueError):
+        return unknown
+    if rows == [["GAME_ACTIVE"]]:
         return Observation(None)
-    fields = lines[0].split("|") if len(lines) == 1 else []
-    return Observation(_gameover_status(fields)) if _valid_gameover(fields) else unknown
+    if len(rows) != 1 or not _valid_gameover(rows[0]):
+        return unknown
+    return Observation(_gameover_status(rows[0]))
 
 
 _MAIN_FIELDS = (
@@ -323,24 +308,18 @@ _MAIN_FIELDS = (
 )
 
 
-def _overview_rows(lines: list[str]) -> tuple[list[list], bool]:
-    if any(isinstance(line, str) and line.startswith("OVERVIEW_JSON|") for line in lines):
-        return decode_rows(lines, "OVERVIEW_JSON"), True
-    return [line.split("|") for line in lines], False
+def _overview_rows(lines: list[str]) -> list[list]:
+    return decode_rows(lines, "OVERVIEW_JSON")
 
 
 def parse_overview_response(lines: list[str]) -> GameOverview:
-    if not lines:
-        raise ValueError("Empty overview response")
-    records, json_rows = _overview_rows(lines)
+    records = _overview_rows(lines)
     if not records:
         raise ValueError("Empty overview response")
-    parts = records[0][1:] if json_rows else records[0]
-    if len(parts) < 14:
-        raise ValueError(f"Overview response has {len(parts)} fields, expected >=14: {lines[0]}")
+    parts = records[0][1:]
+    if len(parts) != len(_MAIN_FIELDS):
+        raise ValueError(f"Overview response has {len(parts)} fields, expected {len(_MAIN_FIELDS)}: {lines[0]}")
     values = {
-        "score": 0, "diplomatic_favor": 0, "favor_per_turn": 0,
-        "total_population": 0, "gold_income": 0.0, "total_maintenance": 0.0,
         "unit_maintenance": 0, "unit_breakdown": None,
         "explored_land": 0, "total_land": 0, "religions_founded": 0,
         "religions_max": 0, "our_religion": None, "era_name": "",
@@ -349,8 +328,7 @@ def parse_overview_response(lines: list[str]) -> GameOverview:
         "game_speed": "", "game_speed_name": "", "speed_cost_multiplier": 100,
         "enabled_victories": set(),
     }
-    values.update({name: convert(parts[index]) for index, (name, convert) in enumerate(_MAIN_FIELDS)
-                   if index < len(parts)})
+    values.update({name: convert(parts[index]) for index, (name, convert) in enumerate(_MAIN_FIELDS)})
     player_id = values["player_id"]
     rankings, founded_religions, score_categories = [], [], []
     category_markers, identity_count = [], 0
@@ -395,8 +373,8 @@ def parse_overview_response(lines: list[str]) -> GameOverview:
                 values["current_age"] = p[5]
         elif tag == "MAXTURNS" and len(p) >= 2:
             values["max_turns"] = int(p[1])
-        elif tag == "DIFFICULTY":
-            values["difficulty"] = "|".join(p[1:])
+        elif tag == "DIFFICULTY" and len(p) == 2:
+            values["difficulty"] = p[1]
         elif tag == "SPEED" and len(p) >= 4:
             values["game_speed"], values["game_speed_name"] = p[1], p[2]
             try:
@@ -404,11 +382,11 @@ def parse_overview_response(lines: list[str]) -> GameOverview:
             except (TypeError, ValueError):
                 pass
         elif tag == "VENABLED":
-            enabled = p[1] if json_rows else "|".join(p[1:]).split(",")
+            enabled = p[1]
             values["enabled_victories"] = set(enabled) if enabled else {""}
         elif tag == "UNITBREAKDOWN" and len(p) >= 3:
             values["unit_breakdown"] = {}
-            pairs = p[1] if json_rows else p[1].split(",")
+            pairs = p[1]
             for pair in pairs:
                 if ":" in pair:
                     name, count = pair.rsplit(":", 1)

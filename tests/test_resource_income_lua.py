@@ -47,8 +47,12 @@ end end}
 Map={GetGridSize=function() return 0,0 end}
 ''')
     lua.execute(query())
-    stock, = lq.parse_stockpile_response(rows)
-    empire_stock, = lq.parse_empire_resources_response(rows)[0]
+    stockpiles = (lq.parse_empire_resources_response(rows)[0]
+                  if query is lq.build_empire_resources_query else lq.parse_stockpile_response(rows))
+    stock, = stockpiles
+    empire_stock = lq.ResourceStockpile(
+        "URANIUM", 0, 33, local_income + imported + bonus, unit_demand + power_demand, imported,
+    )
     assert stock == empire_stock
     assert stock.per_turn == local_income + imported + bonus
     assert stock.demand == unit_demand + power_demand

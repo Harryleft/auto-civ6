@@ -115,7 +115,7 @@ GameState 拥有完整会话替换；`game_launcher.py` 负责原生进程操作
 
 `lua/query_support.py` 共享原生 JSON 编码及完整、稳定的世界见证，领域查询显式选择原有数值精度，不修改共享源码字符串。`Observation` 将领域结果与完整性问题放在同一个接口中；原生完成标记、坏行与互斥结果由领域 reader 解释，`decision.py` 只组合观测并核对跨领域范围。观测完整不表示原生动作已确认，也不能退役未决请求。
 
-`lua/_json_wire.py` 为已迁移的只读领域查询提供版本化 JSON 行封装和严格解码；`null`、`false`、`0`、空数组与空对象保持各自含义，重复键、非有限数值和损坏封装不作为有效观测。领域 reader 仍负责字段 schema、身份与完整性，旧 TAG 行只在保留的兼容入口中解释。`lua/_query_lib.py` 按需提供共享 Lua 片段，不在游戏中安装常驻运行库。
+`lua/_json_wire.py` 为已迁移的只读领域查询提供版本化 JSON 行封装和严格解码；`null`、`false`、`0`、空数组与空对象保持各自含义，重复键、非有限数值和损坏封装不作为有效观测。领域 reader 仍负责字段 schema、身份与完整性；已迁移领域只接受对应 JSON 帧，不回退解释旧 TAG 行。`lua/_query_lib.py` 按需提供共享 Lua 片段，不在游戏中安装常驻运行库。
 
 `server.py` 对参数和转发形状相同的工具使用规格化注册，生成的函数仍向 FastMCP 暴露原名称、签名和 schema；特殊 GameState 方法映射、参数位置、日志和叙述仍由各领域入口明确声明。`render.py` 只共享文本行、字段和 section 的组合，不接管领域事实或状态。`pending.py` 只提供世界身份、冲突锁存和观察计时原语；`TurnProgress`、`DiplomacyProgress`、`CongressProgress` 继续分别持有原请求和未决状态。
 

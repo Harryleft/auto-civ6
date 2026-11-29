@@ -1,29 +1,35 @@
 """Domain readers own completeness; callers need not interpret wire markers."""
+import copy
+
 import pytest
 
 from civ_api import observe_end_turn_blocking, observe_notifications_response
 from civ_api import observe_gameover_response, parse_gameover_response
 from civ_api import observe_threat_scan_response, observe_units_response, parse_units_response
 from civ_api import observe_victory_progress_response
+from test_units_aux_json_wire import frame, threat_row
+from test_units_json_wire import unit_row
 
 
-UNIT = "65536|0|Warrior|UNIT_WARRIOR|1,2|2/2|100/100"
+UNIT = unit_row()
 
 
 def test_units_keep_available_values_without_certifying_a_dropped_row():
-    rows = [UNIT, "truncated"]
+    truncated = unit_row()[:-1]
+    rows = frame("UNITS_JSON", [UNIT, truncated])
     observation = observe_units_response(rows)
-    assert observation.value == parse_units_response(rows)
+    assert observation.value == parse_units_response(frame("UNITS_JSON", [UNIT]))
     assert len(observation.value) == 1 and not observation.complete
     with pytest.raises(ValueError, match="Unit rows"):
         observation.require_complete()
-    assert observe_units_response([UNIT]).require_complete() == parse_units_response([UNIT])
-    assert observe_units_response([]).require_complete() == []
+    assert observe_units_response(frame("UNITS_JSON", [UNIT])).require_complete() == parse_units_response(frame("UNITS_JSON", [UNIT]))
+    assert observe_units_response(frame("UNITS_JSON", [])).require_complete() == []
+    assert not observe_units_response([]).complete
 
 
 @pytest.mark.parametrize("reader,empty", [
-    (observe_threat_scan_response, ["NO_THREATS"]),
-    (observe_notifications_response, ["TOTAL|0|0"]),
+    (observe_threat_scan_response, frame("THREATS_JSON", [])),
+    (observe_notifications_response, frame("NOTIF", [["TOTAL", 0, 0]])),
     (observe_end_turn_blocking, ["NONE"]),
 ])
 def test_observed_empty_is_distinct_from_absent_response(reader, empty):
@@ -35,43 +41,57 @@ def test_observed_empty_is_distinct_from_absent_response(reader, empty):
 
 
 def test_threat_truncation_cannot_become_an_observed_empty_scan():
-    assert not observe_threat_scan_response(["THREAT|unreadable"]).complete
-    assert not observe_threat_scan_response(["NO_THREATS", "unexpected"]).complete
+    malformed = frame("THREATS_JSON", [["THREAT", "unreadable"]])
+    assert not observe_threat_scan_response(malformed).complete
+    assert not observe_threat_scan_response(["THREATS_JSON|{"]).complete
+    assert not observe_threat_scan_response(frame("THREATS_JSON", [["NO_THREATS"], ["unexpected"]])).complete
+    assert not observe_threat_scan_response(frame("THREATS_JSON", []) + ["unexpected"]).complete
 
 
-def test_active_game_and_missing_outcome_retain_legacy_value_but_different_completeness():
-    assert parse_gameover_response([]) is None
-    assert observe_gameover_response(["GAME_ACTIVE"]).require_complete() is None
+@pytest.mark.parametrize("rows", [
+    ["THREAT|unreadable"], ["NO_THREATS"], ["NO_THREATS", "unexpected"],
+])
+def test_legacy_threat_rows_cannot_become_an_observed_empty_scan(rows):
+    assert not observe_threat_scan_response(rows).complete
+
+
+def test_active_game_and_missing_outcome_have_different_completeness():
+    with pytest.raises(ValueError):
+        parse_gameover_response([])
+    active = frame("GAME_OVER", [["GAME_ACTIVE"]])
+    assert observe_gameover_response(active).require_complete() is None
     assert not observe_gameover_response([]).complete
-    assert not observe_gameover_response(["GAME_ACTIVE", "GAME_OVER|VICTORY|Rome"]).complete
-    rows = ["GAME_OVER|VICTORY|Rome|VICTORY_DOMINATION|alive|Trajan"]
+    terminal = ["GAME_OVER", "VICTORY", "Rome", "VICTORY_DOMINATION", "alive", "Trajan", 0]
+    assert not observe_gameover_response(frame("GAME_OVER", [["GAME_ACTIVE"], terminal])).complete
+    rows = frame("GAME_OVER", [terminal])
     assert observe_gameover_response(rows).require_complete() == parse_gameover_response(rows)
 
 
 def test_victory_reader_keeps_native_partial_facts_without_certifying_completion():
-    partial = observe_victory_progress_response(["VICTORY_CONTEXT|12|0"])
+    partial = observe_victory_progress_response(frame("VICTORY_JSON", [["VICTORY_CONTEXT", 12, 0]]))
     assert partial.value.turn == 12 and not partial.complete
     with pytest.raises(ValueError, match="Victory response incomplete"):
         partial.require_complete()
 
 
 @pytest.mark.parametrize('rows', [
-    ['TOTAL|broken', 'NOTIF|truncated'],
-    ['TOTAL|1|1'],
-    ['TOTAL|0|0', 'TOTAL|0|0'],
-    ['TOTAL|0|1'],
-    ['TOTAL|1|0', 'NOTIF|TYPE|message|bad|0,0'],
-    ['TOTAL|1|1', 'NOTIF|truncated'],
-    ['TOTAL|0|0', 'unexpected'],
+    [["TOTAL", "broken"], ["NOTIF", "truncated"]],
+    [["TOTAL", 1, 1]],
+    [["TOTAL", 0, 0], ["TOTAL", 0, 0]],
+    [["TOTAL", 0, 1]],
+    [["TOTAL", 1, 0], ["NOTIF", "TYPE", "message", "bad", 0, 0, ""]],
+    [["TOTAL", 1, 1], ["NOTIF", "truncated"]],
+    [["TOTAL", 0, 0], ["unexpected"]],
 ])
 def test_notification_counts_and_bad_rows_never_certify_an_empty_list(rows):
-    assert not observe_notifications_response(rows).complete
+    assert not observe_notifications_response(frame("NOTIF", rows)).complete
 
 
 def test_notification_total_includes_dismissed_entries_and_preserves_valid_neighbours():
-    row = 'NOTIF|NOTIFICATION_CHOOSE_TECH|Choose a technology|12|-1,-1|Research'
-    assert len(observe_notifications_response(['TOTAL|4|1', row]).require_complete()) == 1
-    partial = observe_notifications_response(['TOTAL|4|2', row, 'NOTIF|truncated'])
+    row = ["NOTIF", "NOTIFICATION_CHOOSE_TECH", "Choose a technology", 12, -1, -1, "Research"]
+    complete = frame("NOTIF", [["TOTAL", 4, 1], row])
+    assert len(observe_notifications_response(complete).require_complete()) == 1
+    partial = observe_notifications_response(frame("NOTIF", [["TOTAL", 4, 2], row, ["NOTIF", "truncated"]]))
     assert len(partial.value) == 1 and not partial.complete
 
 
@@ -88,46 +108,58 @@ def test_blocker_conflicts_or_truncation_do_not_clear_decisions(rows):
 
 
 @pytest.mark.parametrize('rows', [
-    ['GAME_OVER|'], ['GAME_OVER|garbage|Rome|VICTORY_DOMINATION|alive|Trajan'],
-    ['GAME_OVER|VICTORY|Rome|VICTORY_DOMINATION|unknown|Trajan'],
-    ['GAME_OVER|VICTORY|Rome|VICTORY_DOMINATION|alive|Trajan|bad'],
-    ['GAME_OVER|VICTORY|Rome|VICTORY_DOMINATION|alive|Trajan', 'GAME_ACTIVE'],
-    ['GAME_OVER|VICTORY|Rome|VICTORY_DOMINATION|alive|Trajan'] * 2,
+    [["GAME_OVER"]],
+    [["GAME_OVER", "garbage", "Rome", "VICTORY_DOMINATION", "alive", "Trajan", 0]],
+    [["GAME_OVER", "VICTORY", "Rome", "VICTORY_DOMINATION", "unknown", "Trajan", 0]],
+    [["GAME_OVER", "VICTORY", "Rome", "VICTORY_DOMINATION", "alive", "Trajan", 0, "bad"]],
+    [["GAME_OVER", "VICTORY", "Rome", "VICTORY_DOMINATION", "alive", "Trajan", 0], ["GAME_ACTIVE"]],
+    [["GAME_OVER", "VICTORY", "Rome", "VICTORY_DOMINATION", "alive", "Trajan", 0], ["GAME_OVER", "VICTORY", "Rome", "VICTORY_DOMINATION", "alive", "Trajan", 0]],
 ])
 def test_terminal_witness_must_be_unique_and_complete(rows):
-    observation = observe_gameover_response(rows)
+    observation = observe_gameover_response(frame("GAME_OVER", rows))
     assert not observation.complete and observation.value is None
 
 
+def changed_row(row, index, value):
+    changed = copy.deepcopy(row)
+    changed[index] = value
+    return changed
+
+
 @pytest.mark.parametrize('row', [
-    UNIT.replace('2/2', 'nan/2'), UNIT.replace('2/2', '2/inf'),
-    UNIT + '|0|0|0||maybe',
-    UNIT + '|0|0|0||0|0||unknown',
+    changed_row(UNIT, 7, 'nan'), changed_row(UNIT, 7, 'inf'),
+    changed_row(UNIT, 15, 'maybe'), changed_row(UNIT, 18, 'unknown'),
 ])
 def test_bad_unit_types_retain_other_entities_without_claiming_completion(row):
-    observation = observe_units_response([UNIT, row])
+    observation = observe_units_response(frame("UNITS_JSON", [UNIT, row]))
     assert len(observation.value) == 1 and not observation.complete
 
 
 @pytest.mark.parametrize('row', [
-    'THREAT|UNIT_WARRIOR|1,2|100/100|unknown|RS:0|dist:1',
-    'THREAT|1|Rome|UNIT_WARRIOR|1,2|100/100|CS:20|RS:0|dist:1|cs:unknown|uid:1',
-    'THREAT|1|Rome|UNIT_WARRIOR|1,2|100/100|CS:20|RS:0|dist:1|cs:0|bad:1',
+    changed_row(threat_row(), 6, 'unknown'),
+    changed_row(threat_row(), 11, 'unknown'),
+    changed_row(threat_row(), 12, 'bad:1'),
 ])
 def test_bad_threat_fields_do_not_default_to_zero_or_false(row):
-    assert not observe_threat_scan_response([row]).complete
+    assert not observe_threat_scan_response(frame("THREATS_JSON", [row])).complete
 
 
 @pytest.mark.parametrize('bad', [
-    'PLAYER|truncated', 'DEMO|science|0|nan|0|0|0',
-    'VICTORY_CONTACTS_KNOWN|unknown', 'CAPITAL|Rome|unknown',
-    'VFACT|1|Rival|garbage|33.5|0|0|0|0|1|0|0|0',
+    ["PLAYER", "truncated"],
+    ["DEMO", "science", 0, "nan", 0, 0, 0],
+    ["VICTORY_CONTACTS_KNOWN", "unknown"],
+    ["CAPITAL", "Rome", "unknown"],
+    ["VFACT", 1, "Rival", "garbage", 33.5, 0, 0, 0, 0, 1, 0, 0, 0, 0],
 ])
 def test_victory_completion_marker_cannot_hide_malformed_facts(bad):
-    rows = ['VICTORY_CONTEXT|12|0', 'VICTORY_ENABLED_KNOWN|true',
-            'VFACT|0|Rome|0|33.5|0|0|0|0|1|0|0|0', 'VICTORY_COMPLETE']
-    assert observe_victory_progress_response(rows).complete
-    assert not observe_victory_progress_response([*rows, bad]).complete
+    rows = [
+        ["VICTORY_CONTEXT", 12, 0],
+        ["VICTORY_ENABLED_KNOWN", True],
+        ["VFACT", 0, "Rome", 0, 33.5, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+        ["VICTORY_COMPLETE"],
+    ]
+    assert observe_victory_progress_response(frame("VICTORY_JSON", rows)).complete
+    assert not observe_victory_progress_response(frame("VICTORY_JSON", [*rows, bad])).complete
 
 
 def test_complete_native_lua_victory_rows_keep_optional_unknown_facts():
@@ -189,7 +221,7 @@ def test_dismissed_native_notification_is_still_a_known_empty_list():
     assert observe_notifications_response([row for row in rows if row != SENTINEL]).require_complete() == []
 
 
-def test_native_notification_failure_keeps_valid_neighbours_and_legacy_value():
+def test_native_notification_failure_keeps_valid_neighbours_and_partial_value():
     import asyncio
     from test_notification_details import NotificationConn
     from civ_api import build_notifications_query, parse_notifications_response

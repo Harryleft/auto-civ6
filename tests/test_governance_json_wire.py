@@ -8,6 +8,11 @@ from test_governor_confirmation import GovernorConn
 from test_policy_lua_execution import PolicyConn
 
 
+def frame(prefix, rows):
+    payload = json.dumps({"schema_version": 1, "rows": rows}, separators=(",", ":"))
+    return [f"{prefix}|{payload}", lq.SENTINEL]
+
+
 def test_policy_json_preserves_text_and_typed_unknown_eligibility():
     conn = PolicyConn()
     description = 'Culture | "quoted" \\ path\nnext\t☾'
@@ -56,17 +61,19 @@ def test_governor_json_preserves_text_and_typed_unknown_eligibility():
     assert status.can_appoint is True
 
 
-def test_legacy_rows_keep_exact_optional_defaults():
-    policy = lq.parse_policies_response(["AVAIL|POLICY_TEST|Name|Description|SLOT_WILDCARD"])
+def test_typed_rows_keep_exact_optional_defaults():
+    policy = lq.parse_policies_response(frame("POLICY_JSON", [
+        ["AVAIL", "POLICY_TEST", "Name", "Description", "SLOT_WILDCARD", None, None, "OBSERVATION_UNAVAILABLE"],
+    ]))
     candidate = policy.available_policies[0]
     assert candidate.obsolete is None and candidate.can_use_now is None
     assert candidate.reason == "OBSERVATION_UNAVAILABLE"
 
-    governors = lq.parse_governors_response([
-        "APPOINTED|GOVERNOR_TEST|Name|Title|-1|Unassigned|0",
-        "GOV_PROMO|GOVERNOR_TEST|PROMOTION_TEST|Base|Description",
-        "AVAILABLE|GOVERNOR_TEST|Name|Title",
-    ])
+    governors = lq.parse_governors_response(frame("GOVERNOR_JSON", [
+        ["APPOINTED", "GOVERNOR_TEST", "Name", "Title", -1, "Unassigned", False, 0],
+        ["GOV_PROMO", "GOVERNOR_TEST", "PROMOTION_TEST", "Base", "Description", 0, 0],
+        ["AVAILABLE", "GOVERNOR_TEST", "Name", "Title", "", None],
+    ]))
     assert governors.appointed[0].turns_to_establish == 0
     promotion = governors.available_to_appoint[0]
     assert promotion.description == "" and promotion.can_appoint is None

@@ -32,6 +32,8 @@ gp.CanPatronizePerson=function()return false end
     assert person.can_patronize_gold is False and person.can_patronize_faith is False
     frames = [row for row in conn.rows if row.startswith('GP_JSON|')]
     assert len(frames) == 1 and '\\n' in frames[0]
+    assert not any(row.startswith(('GP|', 'GP_EXHAUSTED|', 'GP_TIMELINE|', 'GP_TIMELINE_ERROR|'))
+                   for row in conn.rows)
     assert great_people.parse_great_people_response(conn.rows) == [person]
 
 
@@ -79,5 +81,5 @@ def test_native_rows_reject_truncation_and_stringified_booleans():
         ['GP_INFO', 'Scientist', 'GREAT_PERSON_CLASS_SCIENTIST', 'DISTRICT_CAMPUS', 0, 0, 0],
         ['GP_CITY', 'City', 1, 2, 3, 'false', 4, None, -1, -1], ['GP_SCAN', True],
     ]
-    with pytest.raises(ValueError, match='activation eligibility'):
+    with pytest.raises(ValueError, match='malformed advisor city'):
         great_people.parse_gp_advisor_response(_frame('GP_ADVISOR_JSON', *advisor))

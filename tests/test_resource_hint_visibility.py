@@ -7,6 +7,7 @@ import pytest
 
 from civ_api import GameState
 from civ_api import narrate_cities
+from city_fixtures import city_row, frame as city_frame
 
 
 class ResourceConn:
@@ -116,19 +117,19 @@ def test_hidden_resource_uses_ordinary_terrain_then_native_reveal_changes_both_q
 
 
 @pytest.mark.parametrize("resource_rows,repair_rows", [
-    ("SILK@1,-2;SILK@-3,4;BANANAS@0,2", "MINE@-1,-2;FARM@3,0"),
-    ("SILK@1,-2,SILK@-3,4,BANANAS@0,2", "MINE@-1,-2,FARM@3,0"),
-    ("SILK@1,-2,99,SILK@-3,4,BANANAS@0,2,INCOMPLETE@1", "MINE@-1,-2,99,FARM@3,0"),
+    (["SILK@1,-2", "SILK@-3,4", "BANANAS@0,2"], ["MINE@-1,-2", "FARM@3,0"]),
+    (["SILK@1,-2", "SILK@-3,4", "BANANAS@0,2"], ["MINE@-1,-2", "FARM@3,0"]),
+    (["SILK@1,-2", "99", "SILK@-3,4", "BANANAS@0,2", "INCOMPLETE@1"],
+     ["MINE@-1,-2", "99", "FARM@3,0"]),
 ])
 def test_city_hint_protocol_preserves_complete_coordinates_without_phantom_resources(
     resource_rows, repair_rows,
 ):
     class HintConn:
         async def execute_write(self, _source):
-            return [
-                "65536|Kish|0,0|3|2|2|2|2|2|2|5|1|3|nothing|0",
-                f"CITYTILES|65536|{resource_rows}|{repair_rows}",
-            ]
+            return city_frame([
+                city_row(), ["CITYTILES", 65536, resource_rows, repair_rows],
+            ])
 
     cities, _ = asyncio.run(GameState(HintConn()).get_cities())
     assert cities[0].unimproved_resources == ["SILK@1,-2", "SILK@-3,4", "BANANAS@0,2"]
@@ -293,16 +294,21 @@ plots[2].GetResourceType=function() return 8 end
     assert conn.lua.globals().native_requests == 0
 
 
-def test_legacy_resource_rows_remain_readable_with_explicit_unknown_completeness():
-    class LegacyConn:
-        async def execute_write(self, _source):
-            return ["TASK|normal|1,0|IMPROVEMENT_MINE||none|Kish|99|1",
-                    "BUILDER|99|99|0,0|3|2.0"]
+def test_json_resource_rows_remain_readable_with_explicit_unknown_completeness():
+    from test_units_aux_json_wire import frame
 
-    report = asyncio.run(GameState(LegacyConn()).get_builder_tasks())
+    class JsonConn:
+        async def execute_write(self, _source):
+            return frame("BUILDERS_JSON", [
+                ["TASK", "normal", 1, 0, "IMPROVEMENT_MINE", "", "none", "Kish", 99, 1,
+                 "NATIVE_ELIGIBILITY_UNCHECKED"],
+                ["BUILDER", 99, 99, 0, 0, 3, 2.0, None],
+            ])
+
+    report = asyncio.run(GameState(JsonConn()).get_builder_tasks())
     assert report.resource_visibility_known is None
     assert [(t.x, t.improvement) for t in report.tasks] == [(1, "IMPROVEMENT_MINE")]
     assert [b.unit_id for b in report.builders] == [99]
-    text = builder_tool_text(LegacyConn())
+    text = builder_tool_text(JsonConn())
     assert "Resource advice incomplete: native resource visibility unknown" in text
     assert "id:99" in text and "(1,0): build MINE" in text

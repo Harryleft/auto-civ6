@@ -16,6 +16,40 @@ from civ_api import GameOverview, GameOverStatus, PathingEstimate, TileInfo, Uni
 run = asyncio.run
 
 
+def _json_frame(prefix, rows):
+    return [prefix + "|" + json.dumps({"schema_version": 1, "rows": rows})]
+
+
+def _load_overview(turn, score=45, categories=()):
+    rows = [["OVERVIEW", turn, 0, "Rome", "Trajan", 100, 5, 3, 2, 10,
+             "Pottery", "Code of Laws", 1, 1, score, 0, 0, 0, 100, 0], *categories]
+    if categories:
+        rows.append(["SCORECATEGORIES", len(categories), turn, 0])
+    return _json_frame("OVERVIEW_JSON", rows)
+
+
+def _unit_row():
+    return [
+        "UNIT", 65536, 1, "Warrior", "UNIT_WARRIOR", 10, 20, 2.0, 2.0,
+        100, 100, 0, 0, 0, [], False, False, "", 0, [], "", None,
+    ]
+
+
+def _load_units():
+    return _json_frame("UNITS_JSON", [_unit_row()])
+
+
+def _load_cities():
+    return _json_frame("CITY_JSON", [
+        ["CITY", 123, "Capital", 10, 20, 2, 4, 3, 2, 1, 1, 0.5, 6, 1,
+         5, "BUILDING_MONUMENT", 3, 0, 0, 0, 0, 0, [], [], [],
+         0, 0, 0, 0, 0, 0, 0, [], ""],
+        ["CITYFACTS", 123, 0, "CIVILIZATION_ROME", 4242, []],
+        ["CITYRELIGION", 123, 0, 0, "CIVILIZATION_ROME", 4242, None, None],
+        ["CITY_COUNT", 1],
+    ])
+
+
 # ---------------------------------------------------------------------------
 # Fakes
 # ---------------------------------------------------------------------------
@@ -1204,14 +1238,12 @@ class TestSaveTools:
 
         async def native_score(query, timeout=None):
             if "local tr = p:GetTreasury()" in query:
-                return [
-                    "12|0|Rome|Trajan|100|5|3|2|10|Pottery|Code of Laws|1|1|76",
-                    "SCORECATEGORY|CATEGORY_CIVICS|Civics|1|21",
-                    "SCORECATEGORY|CATEGORY_EMPIRE|Empire|1|18",
-                    "SCORECATEGORY|CATEGORY_TECH|Technology|1|16",
-                    "SCORECATEGORY|CATEGORY_ERA_SCORE|Era Score|1|21",
-                    "SCORECATEGORIES|4|12|0",
-                ]
+                return _load_overview(12, 76, [
+                    ["SCORECATEGORY", "CATEGORY_CIVICS", "Civics", 1, 21],
+                    ["SCORECATEGORY", "CATEGORY_EMPIRE", "Empire", 1, 18],
+                    ["SCORECATEGORY", "CATEGORY_TECH", "Technology", 1, 16],
+                    ["SCORECATEGORY", "CATEGORY_ERA_SCORE", "Era Score", 1, 21],
+                ])
             return await write(query, timeout)
 
         gs.conn.execute_write = native_score
@@ -1241,15 +1273,15 @@ class TestSaveTools:
             if "GAMESEED|" in query:
                 return [f"GAMESEED|CIVILIZATION_{conn.identity[0].upper()}|{conn.identity[1]}"]
             if "local tr = p:GetTreasury()" in query:
-                return [f"{conn.overview_turn}|0|Rome|Trajan|100|5|3|2|10|Pottery|Code of Laws|1|1|45"]
+                return _load_overview(conn.overview_turn)
             if "local nm = Locale.Lookup(u:GetName())" in query:
                 if failed_query == "units":
                     raise LuaError("unit facts unavailable")
-                return ["65536|1|Warrior|UNIT_WARRIOR|10,20|2.0/2.0|100/100"]
+                return _load_units()
             if 'emit("CITYFACTS"' in query:
                 if failed_query == "cities":
                     raise ConnectionRefusedError("city facts unavailable")
-                return ["123|Capital|10,20|2|4|3|2|1|1|0.5|6|1|5|BUILDING_MONUMENT|3"]
+                return _load_cities()
             return []
 
         conn.execute_write = write

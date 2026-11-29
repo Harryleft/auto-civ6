@@ -1,6 +1,7 @@
 """Isolated checks for one-shot turn advancement and explicit uncertainty."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,29 @@ from civ_api import end_turn as et
 from civ_api import lua as lq
 from civ_api import LuaError
 from civ_api import GameState
+from test_units_json_wire import frame as unit_frame
+
+
+def _json_frame(prefix, rows):
+    return [prefix + "|" + json.dumps({"schema_version": 1, "rows": rows})]
+
+
+def _game_active():
+    return _json_frame("GAME_OVER", [["GAME_ACTIVE"]])
+
+
+def _game_over(result="DEFEAT", winner="Rome", victory="Unknown", leader="Trajan", player=2):
+    return _json_frame("GAME_OVER", [["GAME_OVER", result, winner, victory, "alive", leader, player]])
+
+
+def _victory_rows(turn):
+    return [
+        ["VICTORY_CONTEXT", turn, 0], ["VICTORY_ENABLED_KNOWN", True],
+        ["VENABLED", "VICTORY_TECHNOLOGY"], ["DIPLO_REQUIRED", 25],
+        ["VFACT", 0, "Babylon", 0, 33.5, 0, 0, 0, 0, 1, 0, 0, 3, 0],
+        ["VFACT", 1, "Known rival", 0, 33.5, 1, 2, 0, 1, 41, 0, 0, 3, 0],
+        ["VICTORY_COMPLETE"],
+    ]
 
 
 class FakeConn:
@@ -27,7 +51,7 @@ class FakeConn:
         self.blocking = ["NONE"]
         self.handler = ["HANDLER_SET"]
         self.congress_phase = ["WC_PHASE|false|NONE|50|NONE"]
-        self.game_over_status = ["GAME_ACTIVE"]
+        self.game_over_status = _game_active()
         self.ready = True
         self.readiness = None
         self.diplomacy_probe = ["DIPLOMACY_NONE"]
@@ -52,7 +76,10 @@ class FakeConn:
     async def execute_write(self, lua):
         self.calls.append(lua)
         if lua == lq.build_victory_proximity_query():
-            return [f"VICTORY_CONTEXT|{self.turn}|0", "VICTORY_ENABLED_KNOWN|true", "VICTORY_COMPLETE"]
+            return _json_frame("VICTORY_JSON", [
+                ["VICTORY_CONTEXT", self.turn, 0],
+                ["VICTORY_ENABLED_KNOWN", True], ["VICTORY_COMPLETE"],
+            ])
         if "TURN_LOCAL|" in lua:
             if self.local_readiness is not None:
                 return self.local_readiness(self) if callable(self.local_readiness) else self.local_readiness
@@ -79,7 +106,10 @@ class FakeConn:
         if "__civmcp_wc_handler" in lua:
             return self.handler
         if "NOTIF|" in lua:
-            return ["NOTIF|NOTIFICATION_CHOOSE_TECH|Choose research|51|-1,-1", "TOTAL|1|1"]
+            return _json_frame("NOTIF", [
+                ["NOTIF", "NOTIFICATION_CHOOSE_TECH", "Choose research", 51, -1, -1, ""],
+                ["TOTAL", 1, 1],
+            ])
         raise AssertionError(f"Unexpected write: {lua}")
 
     @property
@@ -398,7 +428,7 @@ def test_pending_terminal_game_is_confirmed_without_turn_advance(clock):
     gs._pending_end_turn = True
     gs._pending_end_turn_from = 50
     gs._turn_progress.world = ("CIVILIZATION_SUMERIA", 1, 0)
-    gs.conn.game_over_status = ["GAME_OVER|DEFEAT|Rome|Unknown|alive|Trajan|2"]
+    gs.conn.game_over_status = _game_over()
     result = play(gs)
     assert "GAME OVER — DEFEAT" in result
     assert "Trajan of Rome" in result
@@ -413,8 +443,8 @@ def test_terminal_game_during_polling_does_not_wait_for_timeout(clock):
     gs = FakeGameState()
     gs.conn.advance = False
     gs.conn.game_over_status = lambda conn: (
-        ["GAME_OVER|VICTORY|Rome|Unknown|alive|Trajan|0"]
-        if clock.now >= 10 else ["GAME_ACTIVE"]
+        _game_over("VICTORY", player=0)
+        if clock.now >= 10 else _game_active()
     )
     result = play(gs)
     assert "GAME OVER — VICTORY" in result
@@ -721,7 +751,7 @@ def test_advanced_ready_turn_popup_probe_timeout_does_not_fall_through_to_confir
 def test_native_terminal_outcome_precedes_advanced_turn_popup_visibility(clock):
     gs = FakeGameState()
     gs.conn.information_popups = ["INFORMATION_POPUPS|VISIBLE|ProjectBuiltPopup", "INFORMATION_POPUPS|DONE"]
-    gs.conn.game_over_status = ["GAME_OVER|VICTORY|Sumeria|VICTORY_TECHNOLOGY|alive|Gilgamesh|0"]
+    gs.conn.game_over_status = _game_over("VICTORY", "Sumeria", "VICTORY_TECHNOLOGY", "Gilgamesh", 0)
     result = play(gs)
     assert "VICTORY" in result and not gs.turn_pending
     assert not any("INFORMATION_POPUPS" in c for c in gs.conn.calls)
@@ -825,7 +855,7 @@ class GameStateConn(FakeConn):
         self.snapshot_error = False
         self.notification_error = False
         self.victory_error = None
-        self.victory_lines = None
+        self.victory_rows = None
 
     async def execute_write(self, lua):
         if lua == lq.build_overview_query():
@@ -834,23 +864,23 @@ class GameStateConn(FakeConn):
                 raise LuaError("Snapshot unavailable")
             turn = self.turn if self.snapshot_turn is None else self.snapshot_turn
             research = "Writing" if turn == 50 else "Currency"
-            return [f"{turn}|0|Babylon|Hammurabi|100|5|10|5|0|{research}|Craftsmanship|0|0|20"]
+            return _json_frame("OVERVIEW_JSON", [[
+                "OVERVIEW", turn, 0, "Babylon", "Hammurabi", 100, 5, 10, 5, 0,
+                research, "Craftsmanship", 0, 0, 20, 0, 0, 0, 100, 0,
+            ]])
         if lua == lq.build_victory_proximity_query():
             self.calls.append(lua)
             if self.victory_error:
                 raise self.victory_error
-            return self.victory_lines if self.victory_lines is not None else [
-                f"VICTORY_CONTEXT|{self.turn}|0", "VICTORY_ENABLED_KNOWN|true",
-                "VENABLED|VICTORY_TECHNOLOGY", "DIPLO_REQUIRED|25",
-                "VFACT|0|Babylon|0|33.5|0|0|0|0|1|0|0|3",
-                "VFACT|1|Known rival|0|33.5|1|2|0|1|41|0|0|3",
-                "VICTORY_COMPLETE",
-            ]
+            return _json_frame("VICTORY_JSON", self.victory_rows or _victory_rows(self.turn))
         responses = {
-            lq.build_gameover_check(): ["GAME_ACTIVE"],
-            lq.build_diplomacy_session_query(): ["CONTEXT|NONE|NO_OPEN_SESSION", "CONTEXT_COMPLETE"],
-            lq.build_units_query(): [],
-            lq.build_cities_query(): [],
+            lq.build_gameover_check(): _game_active(),
+            lq.build_diplomacy_session_query(): ["CONTEXT_COMPLETE", *_json_frame(
+                "DIPLOMACY_SESSION_JSON",
+                [["CONTEXT", "NONE", "NO_OPEN_SESSION"], ["CONTEXT_COMPLETE"]],
+            )],
+            lq.build_units_query(): unit_frame([]),
+            lq.build_cities_query(): _json_frame("CITY_JSON", [["CITY_COUNT", 0]]),
             lq.build_stockpile_query(): [],
         }
         if lua in responses:
@@ -1096,15 +1126,12 @@ def test_victory_read_failure_cannot_undo_confirmed_turn_or_resend(clock, error)
 @pytest.mark.parametrize("invalid", ["wrong_turn", "wrong_player", "incomplete", "duplicate", "malformed"])
 def test_unbound_or_incomplete_victory_read_is_unknown_after_confirmed_turn(clock, invalid):
     conn = GameStateConn()
-    context = "VICTORY_CONTEXT|51|0"
-    conn.victory_lines = [context, "VICTORY_ENABLED_KNOWN|true", "VENABLED|VICTORY_TECHNOLOGY",
-                          "VFACT|0|Babylon|0|33.5|0|0|0|0|1|0|0|3",
-                          "VFACT|1|Known rival|0|33.5|1|2|0|1|41|0|0|3", "VICTORY_COMPLETE"]
-    if invalid == "wrong_turn": conn.victory_lines[0] = "VICTORY_CONTEXT|52|0"
-    if invalid == "wrong_player": conn.victory_lines[0] = "VICTORY_CONTEXT|51|2"
-    if invalid == "incomplete": conn.victory_lines.pop()
-    if invalid == "duplicate": conn.victory_lines.insert(0, context)
-    if invalid == "malformed": conn.victory_lines[4] = "VFACT|1|Known rival|truncated"
+    conn.victory_rows = _victory_rows(51)
+    if invalid == "wrong_turn": conn.victory_rows[0] = ["VICTORY_CONTEXT", 52, 0]
+    if invalid == "wrong_player": conn.victory_rows[0] = ["VICTORY_CONTEXT", 51, 2]
+    if invalid == "incomplete": conn.victory_rows.pop()
+    if invalid == "duplicate": conn.victory_rows.insert(0, ["VICTORY_CONTEXT", 51, 0])
+    if invalid == "malformed": conn.victory_rows[4] = ["VFACT", 1, "Known rival", "truncated"]
     gs = GameState(conn)
     report = play(gs)
     assert "Turn 50 -> 51" in report and "Victory warnings unavailable" in report
@@ -1117,8 +1144,8 @@ def test_unconfirmed_paused_and_terminal_turns_do_not_read_victory_warnings(cloc
     conn = GameStateConn()
     gs = GameState(conn)
     if state == "terminal":
-        conn.game_over_status = lambda conn: (["GAME_OVER|DEFEAT|Rome|VICTORY_TECHNOLOGY|alive|Trajan|2"]
-                                               if conn.requests else ["GAME_ACTIVE"])
+        conn.game_over_status = lambda conn: (_game_over(victory="VICTORY_TECHNOLOGY")
+                                               if conn.requests else _game_active())
     else:
         conn.readiness = lambda conn: not conn.requests
         if state == "paused": conn.diplomacy_probe = ["DIPLOMACY|2"]
@@ -1173,7 +1200,7 @@ def test_changed_world_or_player_never_confirms_original_request(clock, field, v
     conn.send_error, conn.turn = None, turn
     setattr(conn, field, value)
     if terminal:
-        conn.game_over_status = ["GAME_OVER|DEFEAT|Rome|Unknown|alive|Trajan|2"]
+        conn.game_over_status = _game_over()
     result = asyncio.run(gs.end_turn())
     assert "OUTCOME_UNKNOWN" in result and "GAME OVER" not in result
     assert gs.turn_pending and gs._turn_progress.baseline is baseline

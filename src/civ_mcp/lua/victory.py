@@ -350,17 +350,15 @@ print("{SENTINEL}")
 
 
 def _bool(value):
-    return value if type(value) is bool else {"true": True, "false": False}.get(value)
+    return value if type(value) is bool else None
 
 
 def _same(value):
     return value
 
 
-def _fields(row, converters, defaults=None):
-    defaults = defaults or {}
-    return [convert(row[index]) if index < len(row) else defaults.get(index)
-            for index, convert in enumerate(converters, 1)]
+def _fields(row, converters):
+    return [convert(row[index]) for index, convert in enumerate(converters, 1)]
 
 
 _PLAYER_FIELDS = (
@@ -370,7 +368,7 @@ _PLAYER_FIELDS = (
 _PROJECT_FIELDS = (_same, _same, _same, _number, _number, _number, _same, _bool,
                    _same, _bool, _number)
 _SCHEMA = {
-    "PLAYER": "isnNNNnnnnnNBnnnn", "SPACE": "sns", "CULTURE": "sNNB",
+    "PLAYER": "isnNNNnnnnnNBnnnn", "CULTURE": "sNNB",
     "CULTURE_NATIVE": "iN", "CULTURE_DOMINANCE": "iiB", "CAPITAL": "sb",
     "RELMAJ": "ss", "RELFOUNDED": "ss", "RELSLOTS": "Nn",
     "SPACEPROJ": "sssNNNsBsBN", "DEMO": "snnnnn", "VICTORY_CONTEXT": "nn",
@@ -378,26 +376,21 @@ _SCHEMA = {
     "DIPLO_REQUIRED": "N", "VFACT": "isNNNNNNNNNNN", "VICTORY_COMPLETE": "",
     "VENABLED": "s",
 }
-_MIN_SIZES = {"PLAYER": 14, "SPACEPROJ": 9, "DEMO": 6, "VFACT": 13}
 _SINGLETONS = {"VICTORY_CONTEXT", "VICTORY_ENABLED_KNOWN", "VICTORY_CONTACTS_KNOWN",
                "VICTORY_COMPLETE", "DIPLO_REQUIRED", "RELSLOTS"}
 
 
 def _records(lines, strict=True):
-    if lines and isinstance(lines[0], list):
-        return lines
-    if any(isinstance(line, str) and line.startswith("VICTORY_JSON|") for line in lines):
-        records = decode_rows(lines, "VICTORY_JSON")
-        if strict:
-            if any(row[0] in _SCHEMA and len(row) != len(_SCHEMA[row[0]]) + 1 for row in records):
-                raise ValueError("Native victory JSON contains truncated rows")
-            if any(not _valid_victory_row(row) for row in records):
-                raise ValueError("Native victory JSON contains a malformed row")
-            singletons = [row[0] for row in records if row[0] in _SINGLETONS]
-            if len(set(singletons)) != len(singletons):
-                raise ValueError("Native victory JSON contains a duplicate singleton row")
-        return records
-    return [line.split("|") for line in lines]
+    records = decode_rows(lines, "VICTORY_JSON")
+    if strict:
+        if any(row[0] in _SCHEMA and len(row) != len(_SCHEMA[row[0]]) + 1 for row in records):
+            raise ValueError("Native victory JSON contains truncated rows")
+        if any(not _valid_victory_row(row) for row in records):
+            raise ValueError("Native victory JSON contains a malformed row")
+        singletons = [row[0] for row in records if row[0] in _SINGLETONS]
+        if len(set(singletons)) != len(singletons):
+            raise ValueError("Native victory JSON contains a duplicate singleton row")
+    return records
 
 
 def _parse_records(records) -> VictoryProgress:
@@ -411,16 +404,8 @@ def _parse_records(records) -> VictoryProgress:
     contexts = completions = enabled_markers = 0
     for p in records:
         tag = p[0]
-        if tag != "VFACT" and len(p) < _MIN_SIZES.get(tag, len(_SCHEMA.get(tag, "")) + 1):
-            continue
         if tag == "PLAYER":
-            players.append(VictoryPlayerProgress(*_fields(
-                p, _PLAYER_FIELDS, {14: 0, 15: 0.0, 16: 0.0, 17: 0.0})))
-        elif tag == "SPACE":
-            for player in players:
-                if player.name == p[1]:
-                    player.spaceports, player.space_progress = int(p[2]), p[3]
-                    break
+            players.append(VictoryPlayerProgress(*_fields(p, _PLAYER_FIELDS)))
         elif tag == "CULTURE":
             our_tourists[p[1]], their_stay[p[1]] = _number(p[2]), _number(p[3])
         elif tag == "CULTURE_NATIVE":
@@ -428,7 +413,7 @@ def _parse_records(records) -> VictoryProgress:
         elif tag == "CULTURE_DOMINANCE":
             culture_dominance.setdefault(int(p[1]), {})[int(p[2])] = _bool(p[3])
         elif tag == "CAPITAL":
-            capitals[p[1]] = p[2] is True or p[2] == "true"
+            capitals[p[1]] = p[2] is True
         elif tag == "RELMAJ":
             rel_majority[p[1]] = p[2]
         elif tag == "RELFOUNDED":
@@ -436,11 +421,9 @@ def _parse_records(records) -> VictoryProgress:
         elif tag == "RELSLOTS":
             religions_founded, religions_max = _number(p[1]), int(p[2])
         elif tag == "SPACEPROJ":
-            space_projects.append(SpaceProject(*_fields(
-                p, _PROJECT_FIELDS, {9: "", 10: None, 11: None})))
+            space_projects.append(SpaceProject(*_fields(p, _PROJECT_FIELDS)))
         elif tag == "DEMO":
-            values = _fields(p, (_same, int, float, float, float, float),
-                             {6: float(p[5])})
+            values = _fields(p, (_same, int, float, float, float, float))
             demographics[p[1]] = DemographicEntry(*values[1:])
         elif tag == "VICTORY_CONTEXT":
             contexts += 1
@@ -448,9 +431,9 @@ def _parse_records(records) -> VictoryProgress:
                 turn, local_player_id = _number(p[1]), _number(p[2])
         elif tag == "VICTORY_ENABLED_KNOWN":
             enabled_markers += 1
-            enabled_known = p[1] is True or p[1] == "true"
+            enabled_known = p[1] is True
         elif tag == "VICTORY_CONTACTS_KNOWN":
-            contacts_known = p[1] is True or p[1] == "true"
+            contacts_known = p[1] is True
         elif tag == "DIPLO_REQUIRED":
             diplomatic_vp_needed = _number(p[1])
         elif tag == "VFACT":
@@ -463,7 +446,7 @@ def _parse_records(records) -> VictoryProgress:
     seen = set()
     for fact in facts:
         identifier = _number(fact[1]) if len(fact) > 1 else None
-        if (len(fact) not in (13, 14) or identifier is None or not identifier.is_integer()
+        if (len(fact) != 14 or identifier is None or not identifier.is_integer()
                 or identifier > 62 or identifier in seen):
             complete = False
             continue
@@ -477,7 +460,7 @@ def _parse_records(records) -> VictoryProgress:
          player.science_rate, player.diplomatic_vp, player.culture_visiting,
          player.culture_required, player.completed_space_projects,
          player.religion_civilizations, player.religion_civilizations_required) = map(_number, fact[3:13])
-        player.spaceports_verified = (_number(fact[13]) or 0) if len(fact) == 14 else 0
+        player.spaceports_verified = _number(fact[13]) or 0
     complete = (complete and contexts == completions == enabled_markers == 1
                 and turn is not None and turn.is_integer()
                 and local_player_id is not None and local_player_id.is_integer()
@@ -500,12 +483,12 @@ def parse_victory_progress_response(lines: list[str]) -> VictoryProgress:
 
 
 def _valid_victory_row(row) -> bool:
-    fields = row.split("|") if isinstance(row, str) else row
+    fields = row
     if not fields or not isinstance(fields[0], str) or fields[0] not in _SCHEMA:
         return False
     tag, values = fields[0], fields[1:]
     schema = _SCHEMA[tag]
-    if not _MIN_SIZES.get(tag, len(schema) + 1) - 1 <= len(values) <= len(schema):
+    if len(values) != len(schema):
         return False
     if not valid_cells(values, schema):
         return False
@@ -522,7 +505,6 @@ def _valid_victory_row(row) -> bool:
 
 
 def observe_victory_progress_response(lines: list[str]) -> Observation[VictoryProgress]:
-    native = any(isinstance(line, str) and line.startswith("VICTORY_JSON|") for line in lines)
     try:
         records = _records(lines, strict=False)
     except (ValueError, TypeError, IndexError, OverflowError) as exc:
@@ -530,8 +512,7 @@ def observe_victory_progress_response(lines: list[str]) -> Observation[VictoryPr
     valid, problems, singletons = [], [], set()
     for row in records:
         tag = row[0] if row else ""
-        if ((native and tag in _SCHEMA and len(row) != len(_SCHEMA[tag]) + 1)
-                or not _valid_victory_row(row)):
+        if not _valid_victory_row(row):
             problems.append(f"Victory response incomplete: malformed {tag} row")
             continue
         if tag in _SINGLETONS:

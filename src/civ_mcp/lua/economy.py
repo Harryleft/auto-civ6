@@ -297,14 +297,10 @@ def _parse_compact_yields(s: str) -> str:
     return " ".join(parts)
 
 
-def _records(lines: list[str], prefix: str) -> list[list]:
-    if any(line.startswith(prefix + "|") for line in lines):
-        return decode_rows(lines, prefix)
-    return [line.split("|") for line in lines]
-
-
 def _flag(value) -> bool:
-    return value is True or value == "1"
+    if type(value) is not bool:
+        raise ValueError("Malformed native boolean")
+    return value
 
 
 def _pressure(value) -> float:
@@ -345,7 +341,7 @@ def _destination(parts: list) -> TradeDestination:
 def parse_trade_routes_response(lines: list[str]) -> TradeRouteStatus:
     capacity = active = ghost = 0
     traders: list[TraderInfo] = []
-    for parts in _records(lines, "TRADE_ROUTES_JSON"):
+    for parts in decode_rows(lines, "TRADE_ROUTES_JSON"):
         tag = parts[0]
         if tag == "TRADE_STATUS" and len(parts) >= 4:
             capacity, active, ghost = int(parts[1]), int(parts[2]), int(parts[3])
@@ -366,7 +362,10 @@ def parse_trade_routes_response(lines: list[str]) -> TradeRouteStatus:
 
 
 def parse_trade_destinations_response(lines: list[str]) -> list[TradeDestination]:
-    records = _records(lines, "TRADE_DESTINATIONS_JSON")
+    try:
+        records = decode_rows(lines, "TRADE_DESTINATIONS_JSON")
+    except ValueError as exc:
+        raise ValueError(f"TRADE_DESTINATIONS_UNKNOWN|{exc}") from exc
     receipts = [parts for parts in records if parts[0] == "TDEST_STATUS"]
     if len(receipts) > 1:
         raise ValueError("TRADE_DESTINATIONS_UNKNOWN|Conflicting native query receipts")
