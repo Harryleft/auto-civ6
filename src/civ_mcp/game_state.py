@@ -112,7 +112,6 @@ def _guard_pending_mutation(method):
 
 
 class GameState:
-
     def __init__(self, connection: GameConnection):
         self.conn = connection
         self.record_native_action = None
@@ -424,7 +423,6 @@ class GameState:
         self._game_identity = new_id
         return self._game_identity
 
-
     async def get_game_overview(self, *, require_snapshot: bool = False) -> lq.GameOverview:
         await self._diplomacy_progress.ensure_observer(self.conn)
         lines = await self.conn.execute_write(lq.build_overview_query())
@@ -438,7 +436,6 @@ class GameState:
             except Exception:
                 log.debug("Failed to bootstrap snapshot", exc_info=True)
         return ov
-
 
     async def check_game_over(self) -> lq.GameOverStatus | None:
         try:
@@ -545,25 +542,16 @@ class GameState:
         from civ_mcp.city_yields import read_context
         return await read_context(self, city_id, view)
 
-    async def get_pathing_estimate(
-        self, unit_index: int, target_x: int, target_y: int
-    ) -> lq.PathingEstimate:
-        lines = await self.conn.execute_write(
-            lq.build_pathing_estimate_query(unit_index, target_x, target_y)
-        )
-        return lq.parse_pathing_estimate(lines)
+    async def get_pathing_estimate(self, unit_index: int, target_x: int, target_y: int) -> lq.PathingEstimate:
+        return await self._query(lq.build_pathing_estimate_query(unit_index, target_x, target_y), lq.parse_pathing_estimate)
 
     async def get_victory_progress(self) -> lq.VictoryProgress:
-        lines = await self.conn.execute_write(lq.build_victory_progress_query())
-        return lq.parse_victory_progress_response(lines)
+        return await self._query(lq.build_victory_progress_query(), lq.parse_victory_progress_response)
 
-    async def get_cities(
-        self, *, on_confirmation: Callable[[str], None] | None = None,
-    ) -> tuple[list[lq.CityInfo], list[str]]:
+    async def get_cities(self, *, on_confirmation: Callable[[str], None] | None = None) -> tuple[list[lq.CityInfo], list[str]]:
         return (await self.observe_cities(on_confirmation=on_confirmation, require_count=False)).value
 
-    async def observe_cities(self, *, on_confirmation: Callable[[str], None] | None = None,
-                             require_count: bool = True):
+    async def observe_cities(self, *, on_confirmation: Callable[[str], None] | None = None, require_count: bool = True):
         if self._actions.view is not None and self.pending_action_confirmation_entry is None:
             confirmation = await self.confirm_pending_action(wait=False)
             if self._actions.view is None and on_confirmation is not None:
@@ -571,25 +559,17 @@ class GameState:
         lines = await self.conn.execute_write(lq.build_cities_query())
         return observe_cities_response(lines, require_count=require_count)
 
-    async def get_map_area(
-        self, center_x: int, center_y: int, radius: int = 2
-    ) -> list[lq.TileInfo]:
-        lines = await self.conn.execute_read(
-            lq.build_map_area_query(center_x, center_y, radius)
-        )
-        return lq.parse_map_response(lines)
+    async def get_map_area(self, center_x: int, center_y: int, radius: int = 2) -> list[lq.TileInfo]:
+        return lq.parse_map_response(await self.conn.execute_read(lq.build_map_area_query(center_x, center_y, radius)))
 
     async def get_strategic_map(self) -> lq.StrategicMapData:
-        lines = await self.conn.execute_read(lq.build_strategic_map_query())
-        return lq.parse_strategic_map_response(lines)
+        return lq.parse_strategic_map_response(await self.conn.execute_read(lq.build_strategic_map_query()))
 
     async def get_diplomacy(self) -> list[lq.CivInfo]:
-        lines = await self.conn.execute_write(lq.build_diplomacy_query())
-        return lq.parse_diplomacy_response(lines)
+        return await self._query(lq.build_diplomacy_query(), lq.parse_diplomacy_response)
 
     async def get_tech_civics(self) -> lq.TechCivicStatus:
-        lines = await self.conn.execute_write(lq.build_tech_civics_query())
-        return lq.parse_tech_civics_response(lines)
+        return await self._query(lq.build_tech_civics_query(), lq.parse_tech_civics_response)
 
     async def get_city_growth(self, city_id=None, view="brief") -> dict:
         from civ_mcp.city_growth import read_context
@@ -624,7 +604,6 @@ class GameState:
         markers=[r for r in lines if r.startswith('RESOURCE_SCAN|')]
         known={'RESOURCE_SCAN|true|true':True,'RESOURCE_SCAN|true|false':False}.get(markers[0]) if len(markers)==1 else None
         return (*lq.parse_empire_resources_response(lines),known)
-
 
     @_guard_pending_mutation
     async def move_unit(self, unit_index: int, target_x: int, target_y: int) -> str:
@@ -1354,7 +1333,6 @@ class GameState:
 
         return await self._execute_action(ActionIntent(operation, entity, intent=intent), prepare)
 
-
     async def _read_diplomacy_context(self) -> lq.DiplomacyContext:
         lua = lq.build_diplomacy_session_query()
         lines = await self.conn.execute_write(lua)
@@ -1434,7 +1412,6 @@ class GameState:
 
         return await self._execute_action(ActionIntent("relationship", entity, intent=intent), prepare)
 
-
     async def get_deal_options(self, other_player_id: int) -> lq.DealOptions:
         lua = lq.build_deal_options_query(other_player_id)
         lines = await self.conn.execute_write(lua)
@@ -1474,7 +1451,6 @@ class GameState:
     async def form_alliance(self, other_player_id: int, alliance_type: str) -> str:
         return await self._relationship_action("form_alliance", other_player_id, "ALLIANCE_" + alliance_type.upper())
 
-
     async def get_policies(self, policy_type: str | None = None) -> lq.GovernmentStatus:
         lua = lq.build_policies_query(policy_type)
         lines = await self.conn.execute_write(lua)
@@ -1509,7 +1485,6 @@ class GameState:
             return plan, lq.build_policy_plan(dict(intent), token)
 
         return await self._execute_action(ActionIntent("set_policies", entity, intent=intent), prepare)
-
 
     async def get_governors(self, include_ineligible: bool = False) -> lq.GovernorStatus:
         lua = lq.build_governors_query(include_ineligible)
@@ -1570,7 +1545,6 @@ class GameState:
     async def promote_governor(self, governor_type: str, promotion_type: str) -> str:
         return await self._governor_action("promote_governor", governor_type, promotion_type=promotion_type)
 
-
     async def get_unit_promotions(self, unit_id: int) -> lq.UnitPromotionStatus:
         from civ_mcp.lua import unit_promotions
         lua = lq.build_unit_promotions_query(unit_id)
@@ -1603,7 +1577,6 @@ class GameState:
             return plan, transforms.build_promote(unit_id, promotion_type, token)
 
         return await self._execute_action(ActionIntent("promote_unit", entity, intent=intent), prepare, preflight=preflight)
-
 
     @_guard_pending_mutation
     async def close_diplomacy_session(self, other_player_id: int) -> str:
@@ -1673,11 +1646,8 @@ class GameState:
 
         return await self._execute_action(ActionIntent("envoy", entity), prepare)
 
-
     async def get_pantheon_status(self) -> lq.PantheonStatus:
-        lua = lq.build_pantheon_status_query()
-        lines = await self.conn.execute_write(lua)
-        return lq.parse_pantheon_status_response(lines)
+        return await self._query(lq.build_pantheon_status_query(), lq.parse_pantheon_status_response)
 
     @_guard_pending_mutation
     async def choose_pantheon(self, belief_type: str) -> str:
@@ -1700,11 +1670,8 @@ class GameState:
 
         return await self._execute_action(ActionIntent(kind, entity, intent=intent), prepare)
 
-
     async def get_religion_founding_status(self) -> lq.ReligionFoundingStatus:
-        lua = lq.build_religion_beliefs_query()
-        lines = await self.conn.execute_write(lua)
-        return lq.parse_religion_beliefs_response(lines)
+        return await self._query(lq.build_religion_beliefs_query(), lq.parse_religion_beliefs_response)
 
     @_guard_pending_mutation
     async def found_religion(
@@ -1732,7 +1699,6 @@ class GameState:
             return plan, lq.build_religion_plan(*intent, token)
 
         return await self._execute_action(ActionIntent(kind, entity, intent=intent), prepare)
-
 
     async def check_unit_upgrade(self, unit_id: int) -> str:
         unit_index = unit_id % 65536
@@ -1764,45 +1730,31 @@ class GameState:
 
         return await self._execute_action(ActionIntent("upgrade_unit", entity, intent=intent), prepare, preflight=preflight)
 
+    async def _query(self, lua: str, parser, *, err_mode: str = "none"):
+        lines = await self.conn.execute_write(lua)
+        if err_mode != "none":
+            for line in lines:
+                if line.startswith("ERR:"):
+                    if err_mode == "raise":
+                        raise ValueError(line)
+                    return line
+        return parser(lines)
 
     async def get_dedications(self) -> lq.DedicationStatus:
-        lua = lq.build_dedications_query()
-        lines = await self.conn.execute_write(lua)
-        return lq.parse_dedications_response(lines)
+        return await self._query(lq.build_dedications_query(), lq.parse_dedications_response)
 
     @_guard_pending_mutation
     async def choose_dedication(self, dedication_index: int) -> str:
         return await self._player_choice("choose_dedication", dedication_index)
 
+    async def get_district_advisor(self, city_id: int, district_type: str) -> list[lq.DistrictPlacement] | str:
+        return await self._query(lq.build_district_advisor_query(city_id, district_type), lq.parse_district_advisor_response, err_mode="return")
 
-    async def get_district_advisor(
-        self, city_id: int, district_type: str
-    ) -> list[lq.DistrictPlacement] | str:
-        lua = lq.build_district_advisor_query(city_id, district_type)
-        lines = await self.conn.execute_write(lua)
-        for line in lines:
-            if line.startswith("ERR:"):
-                return line
-        return lq.parse_district_advisor_response(lines)
-
-    async def get_wonder_advisor(
-        self, city_id: int, wonder_name: str
-    ) -> list[lq.WonderPlacement] | str:
-        lua = lq.build_wonder_advisor_query(city_id, wonder_name)
-        lines = await self.conn.execute_write(lua)
-        for line in lines:
-            if line.startswith("ERR:"):
-                return line
-        return lq.parse_wonder_advisor_response(lines)
-
+    async def get_wonder_advisor(self, city_id: int, wonder_name: str) -> list[lq.WonderPlacement] | str:
+        return await self._query(lq.build_wonder_advisor_query(city_id, wonder_name), lq.parse_wonder_advisor_response, err_mode="return")
 
     async def get_purchasable_tiles(self, city_id: int) -> list[lq.PurchasableTile] | str:
-        lua = lq.build_purchasable_tiles_query(city_id)
-        lines = await self.conn.execute_write(lua)
-        for line in lines:
-            if line.startswith("ERR:"):
-                return line
-        return lq.parse_purchasable_tiles_response(lines)
+        return await self._query(lq.build_purchasable_tiles_query(city_id), lq.parse_purchasable_tiles_response, err_mode="return")
 
     @_guard_pending_mutation
     async def purchase_tile(self, city_id: int, x: int, y: int, *, journal_id: int | None = None) -> str:
@@ -1828,34 +1780,19 @@ class GameState:
 
         return await self._execute_action(ActionIntent("purchase_tile", entity, intent=intent), prepare)
 
-
     @_guard_pending_mutation
     async def change_government(self, government_type: str) -> str:
         return await self._player_choice("change_government", government_type)
 
-
     async def get_great_people(self) -> list[lq.GreatPersonInfo]:
-        lua = lq.build_great_people_query()
-        lines = await self.conn.execute_write(lua)
-        for line in lines:
-            if line.startswith("ERR:"):
-                raise ValueError(line)
-        return lq.parse_great_people_response(lines)
+        return await self._query(lq.build_great_people_query(), lq.parse_great_people_response, err_mode="raise")
 
     async def get_great_people_report(self, individual_id=None, class_type=None):
         from civ_mcp.lua.great_people import build_great_people_query, parse_great_people_report
-        lines=await self.conn.execute_write(build_great_people_query(individual_id,class_type))
-        for line in lines:
-            if line.startswith('ERR:'):raise ValueError(line)
-        return parse_great_people_report(lines)
+        return await self._query(build_great_people_query(individual_id, class_type), parse_great_people_report, err_mode="raise")
 
     async def get_gp_advisor(self, unit_index: int) -> lq.GPAdvisorResult | str | None:
-        lua = lq.build_gp_advisor_query(unit_index)
-        lines = await self.conn.execute_write(lua)
-        for line in lines:
-            if line.startswith("ERR:"):
-                return line
-        return lq.parse_gp_advisor_response(lines)
+        return await self._query(lq.build_gp_advisor_query(unit_index), lq.parse_gp_advisor_response, err_mode="return")
 
     @_guard_pending_mutation
     async def recruit_great_person(self, individual_id: int) -> str:
@@ -1910,7 +1847,6 @@ class GameState:
     async def reject_great_person(self, individual_id: int) -> str:
         return await self._great_person_pool_action("reject_great_person", individual_id)
 
-
     async def get_trade_routes(self) -> lq.TradeRouteStatus:
         lua = lq.build_trade_routes_query()
         lines = await self.conn.execute_write(
@@ -1930,7 +1866,6 @@ class GameState:
         self, unit_index: int, target_x: int, target_y: int
     ) -> str:
         return await self._trader_action("trade_route", "make_trade_route", unit_index, target_x, target_y)
-
 
     async def get_artifact_choices(self) -> str:
         from civ_mcp.lua import archaeology
@@ -2089,7 +2024,6 @@ class GameState:
     async def launch_inquisition(self, unit_index: int) -> str:
         return await self._unit_effect("launch_inquisition", unit_index)
 
-
     @_guard_pending_mutation
     async def teleport_to_city(
         self, unit_index: int, target_x: int, target_y: int
@@ -2115,7 +2049,6 @@ class GameState:
             return plan, lq.build_trader_action(kind, unit_id, x, y, token)
 
         return await self._execute_action(ActionIntent(kind, entity, intent=intent), prepare)
-
 
     async def get_world_congress(self) -> lq.WorldCongressStatus:
         lua = lq.build_world_congress_query()
@@ -2151,7 +2084,6 @@ class GameState:
             return "ERR:OUTCOME_UNKNOWN|Load/save must be confirmed before Congress voting."
         return await self._congress_progress.submit(
             self.conn, 'votes', votes, allows_world=self._turn_progress.allows_diplomacy_world)
-
 
     @_guard_pending_mutation
     async def set_city_focus(self, city_id: int, focus: str) -> str:
@@ -2191,7 +2123,6 @@ class GameState:
 
         return await self._execute_action(ActionIntent("city_focus", ("city", city_id), details={'item': name}), prepare)
 
-
     async def get_notifications(self) -> list[lq.GameNotification]:
         return (await self.observe_notifications()).value
 
@@ -2200,7 +2131,6 @@ class GameState:
 
         lines = await self.conn.execute_write(lq.build_notifications_query())
         return observe_notifications_response(lines)
-
 
     async def _take_snapshot(
         self, overview: lq.GameOverview | None = None, *, require_complete: bool = False
@@ -2475,7 +2405,6 @@ class GameState:
                 lines.append(f"  - {narrate_notification_message(n)}")
 
         return "\n".join(lines)
-
 
     async def capture_turn_snapshot(self) -> lq.TurnSnapshot:
         snapshot = await self._take_snapshot()

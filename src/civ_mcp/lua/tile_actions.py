@@ -1,17 +1,13 @@
 import json
 
-from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
+from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE, _LUA_ASSERT_NONNEG_INT
 
 
 _OPERATIONS = {'improve': ('BUILD_IMPROVEMENT', 'IMPROVED'), 'repair': ('REPAIR', 'REPAIRED'),
     'remove_feature': ('REMOVE_FEATURE', 'REMOVED_FEATURE'),
     'remove_improvement': ('REMOVE_IMPROVEMENT', 'REMOVED_IMPROVEMENT'),
     'build_route': ('BUILD_ROUTE', 'ROUTE_BUILT')}
-_CONTEXT = _LUA_ACTION_SCOPE + '''
-local function integer(v)
- assert(type(v)=="number" and v>=0 and v<math.huge and v==math.floor(v),"NUMBER_UNAVAILABLE")
- return v
-end
+_CONTEXT = _LUA_ACTION_SCOPE + _LUA_ASSERT_NONNEG_INT + '''
 local function unitFor(owner,id)
  local unit=UnitManager.GetUnit(owner,id%65536)
  assert(unit and unit:GetOwner()==owner,"UNIT_ID_CHANGED")

@@ -29,13 +29,3 @@ def get_latest_autosave() -> str | None:
 
     saves.sort(key=os.path.getmtime, reverse=True)
     return os.path.splitext(os.path.basename(saves[0]))[0]
-
-
-def get_autosave_for_turn(turn: int) -> str:
-    if _IS_LINUX:
-        return f"AutoSave_{turn:04d}"
-    return f"0_MCP_{turn:04d}"
-
-
-def saves_work_on_this_platform() -> bool:
-    return not _IS_LINUX

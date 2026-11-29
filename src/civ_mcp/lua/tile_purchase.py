@@ -2,15 +2,11 @@ import json
 import math
 import re
 
-from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
+from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE, _LUA_ASSERT_FINITE_NUM
 from civ_mcp.lua.tile_facts import LUA_TILE_PURCHASE_FACTS
 
 
-_CONTEXT = _LUA_ACTION_SCOPE + LUA_TILE_PURCHASE_FACTS + '''
-local function number(value)
- assert(type(value)=="number" and value==value and value~=math.huge and value~=-math.huge,"NUMBER_UNAVAILABLE")
- return value
-end
+_CONTEXT = _LUA_ACTION_SCOPE + LUA_TILE_PURCHASE_FACTS + _LUA_ASSERT_FINITE_NUM + '''
 local function cityFor(owner,id)
  local city=CityManager.GetCity(owner,id%65536)
  assert(city and city:GetOwner()==owner and city:GetID()==id,"CITY_ID_CHANGED")

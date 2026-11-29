@@ -366,7 +366,7 @@ def registered_names() -> list[str]:
                 or (data.get("civilization"), data.get("seed")) != run.identity):
             continue
         name, turn = data.get("name"), data.get("turn")
-        if isinstance(name, str) and isinstance(turn, int) and data.get("sha256"):
+        if isinstance(name, str) and type(turn) is int and data.get("sha256"):
             found.append((turn, name))
     return [name for _turn, name in sorted(found)]
 

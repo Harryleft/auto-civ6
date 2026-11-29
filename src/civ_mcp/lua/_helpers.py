@@ -50,21 +50,6 @@ def _bail_lua(lua_expr: str) -> str:
     return f'print({lua_expr}); print("{SENTINEL}"); return'
 
 
-def _lua_close_diplo_session() -> str:
-    return (
-        "for r = 1, 5 do "
-        "sid = DiplomacyManager.FindOpenSessionID(me, target) "
-        "if not sid or sid < 0 then break end "
-        'DiplomacyManager.AddResponse(sid, me, "NEGATIVE") '
-        "sid = DiplomacyManager.FindOpenSessionID(me, target) "
-        "if not sid or sid < 0 then break end "
-        "DiplomacyManager.CloseSession(sid) "
-        "end "
-        "LuaEvents.DiplomacyActionView_ShowIngameUI() "
-        "pcall(function() Events.HideLeaderScreen() end)"
-    )
-
-
 def _lua_get_unit(unit_index: int) -> str:
     return (
         f"local me = Game.GetLocalPlayer() "
@@ -117,6 +102,20 @@ end
 """
 
 _LUA_YIELD_LABELS = 'local yN = {"F","P","G","S","C","A"}'
+
+_LUA_ASSERT_NONNEG_INT = (
+    'local function integer(v)\n'
+    ' assert(type(v)=="number" and v>=0 and v<math.huge and v==math.floor(v),"NUMBER_UNAVAILABLE")\n'
+    ' return v\n'
+    'end'
+)
+
+_LUA_ASSERT_FINITE_NUM = (
+    'local function number(value)\n'
+    ' assert(type(value)=="number" and value==value and value~=math.huge and value~=-math.huge,"NUMBER_UNAVAILABLE")\n'
+    ' return value\n'
+    'end'
+)
 
 _LUA_FMT_Y = """\
 local function fmtY(tbl)

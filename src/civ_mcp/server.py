@@ -425,74 +425,76 @@ async def probe_runtime_action(ctx: Context, journal_id: Annotated[int, Field(st
                               submitted=None)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_game_snapshot"))
+def _tool(name: str):
+    return result_tool(mcp, annotations=tool_annotations(name))
+
+
+async def _json_read(
+    ctx: Context, name: str, params: dict[str, Any], fn: Callable[[], Awaitable[dict[str, Any]]],
+    *, exc_types: tuple[type[BaseException], ...] = (LuaError, OSError, ValueError, TimeoutError),
+    extra: dict[str, Any] | None = None,
+) -> str:
+    async def read():
+        try:
+            return query_result(await fn())
+        except exc_types as exc:
+            return query_result({"schema_version": 1, **(extra or {}), "status": "unknown", "error": f"{type(exc).__name__}: {exc}"})
+    return await _logged(ctx, name, params, read)
+
+
+async def _narrate_tool(
+    ctx: Context, name: str, params: dict[str, Any], fn: Callable[[], Awaitable[Any]],
+    narrator: Callable[..., str], *narrate_args: Any, str_err: bool = False,
+) -> str:
+    async def run():
+        res = await fn()
+        if str_err and isinstance(res, str):
+            return f"Error: {res}"
+        return narrator(res, *narrate_args)
+    return await _logged(ctx, name, params, run)
+
+
+@_tool("get_game_snapshot")
 async def get_game_snapshot(ctx: Context) -> str:
-    async def read():
-        try:
-            return query_result(await read_snapshot(_get_game(ctx)))
-        except (LuaError, OSError, ValueError, TimeoutError) as exc:
-            return query_result({"schema_version": 1, "scope": "current_player", "status": "unknown",
-                               "error": f"{type(exc).__name__}: {exc}"})
-    return await _logged(ctx, "get_game_snapshot", {}, read)
+    return await _json_read(ctx, "get_game_snapshot", {}, lambda: read_snapshot(_get_game(ctx)), extra={"scope": "current_player"})
 
 
-@result_tool(mcp, annotations=tool_annotations("get_decision_context"))
+@_tool("get_decision_context")
 async def get_decision_context(
-    ctx: Context,
-    include: list[Literal["research", "diplomacy", "trade"]] | None = None,
-    city_ids: list[EntityId] | None = None,
-    view: Literal["brief", "compact", "structured"] = "brief",
+    ctx: Context, include: list[Literal["research", "diplomacy", "trade"]] | None = None,
+    city_ids: list[EntityId] | None = None, view: Literal["brief", "compact", "structured"] = "brief",
 ) -> str:
-    async def read():
-        try:
-            result = await _get_game(ctx).get_decision_context(include or (), city_ids or (), view)
-            return query_result(result)
-        except (LuaError, OSError, ValueError, TimeoutError) as exc:
-            result = {"schema_version": 1, "status": "unknown", "error": f"{type(exc).__name__}: {exc}"}
-        return query_result(result)
-    return await _logged(ctx, "get_decision_context", {"include": include, "city_ids": city_ids, "view": view}, read)
+    return await _json_read(
+        ctx, "get_decision_context", {"include": include, "city_ids": city_ids, "view": view},
+        lambda: _get_game(ctx).get_decision_context(include or (), city_ids or (), view),
+    )
 
 
-@result_tool(mcp, annotations=tool_annotations("get_city_yields"))
-async def get_city_yields(ctx: Context,
-    city_id: EntityId | None = None,
-    view: Literal["brief", "structured", "evidence"] = "brief",
-) -> str:
-    async def read():
-        try:
-            result = await _get_game(ctx).get_city_yields(city_id, view)
-        except (LuaError, OSError, ValueError, KeyError, IndexError, TimeoutError) as exc:
-            result = dict(schema_version=1, status="unknown", error=f"{type(exc).__name__}: {exc}")
-        return query_result(result)
-    return await _logged(ctx, "get_city_yields", {"city_id": city_id, "view": view}, read)
+@_tool("get_city_yields")
+async def get_city_yields(ctx: Context, city_id: EntityId | None = None, view: Literal["brief", "structured", "evidence"] = "brief") -> str:
+    return await _json_read(
+        ctx, "get_city_yields", {"city_id": city_id, "view": view},
+        lambda: _get_game(ctx).get_city_yields(city_id, view),
+        exc_types=(LuaError, OSError, ValueError, KeyError, IndexError, TimeoutError),
+    )
 
 
-@result_tool(mcp, annotations=tool_annotations("get_city_growth"))
-async def get_city_growth(ctx: Context,
-    city_id: EntityId | None = None,
-    view: Literal["brief", "structured", "evidence"] = "brief",
-) -> str:
-    async def read():
-        try:
-            result=await _get_game(ctx).get_city_growth(city_id, view)
-        except (LuaError, OSError, ValueError, KeyError, TimeoutError) as exc:
-            result=dict(schema_version=1,status="unknown",error=f"{type(exc).__name__}: {exc}")
-        return query_result(result)
-    return await _logged(ctx,"get_city_growth",{"city_id":city_id,"view":view},read)
+@_tool("get_city_growth")
+async def get_city_growth(ctx: Context, city_id: EntityId | None = None, view: Literal["brief", "structured", "evidence"] = "brief") -> str:
+    return await _json_read(
+        ctx, "get_city_growth", {"city_id": city_id, "view": view},
+        lambda: _get_game(ctx).get_city_growth(city_id, view),
+        exc_types=(LuaError, OSError, ValueError, KeyError, TimeoutError),
+    )
 
 
-@result_tool(mcp, annotations=tool_annotations("get_city_workforce"))
-async def get_city_workforce(ctx: Context,
-    city_id: EntityId,
-    view: Literal["brief", "structured", "evidence"] = "brief",
-) -> str:
-    async def read():
-        try:
-            result=await _get_game(ctx).get_city_workforce(city_id,view)
-        except (LuaError,OSError,ValueError,KeyError,TimeoutError) as exc:
-            result=dict(schema_version=1,status="unknown",error=f"{type(exc).__name__}: {exc}")
-        return query_result(result)
-    return await _logged(ctx,"get_city_workforce",{"city_id":city_id,"view":view},read)
+@_tool("get_city_workforce")
+async def get_city_workforce(ctx: Context, city_id: EntityId, view: Literal["brief", "structured", "evidence"] = "brief") -> str:
+    return await _json_read(
+        ctx, "get_city_workforce", {"city_id": city_id, "view": view},
+        lambda: _get_game(ctx).get_city_workforce(city_id, view),
+        exc_types=(LuaError, OSError, ValueError, KeyError, TimeoutError),
+    )
 
 
 @result_tool(mcp, annotations=tool_annotations("search_knowledge"))
@@ -719,37 +721,20 @@ async def get_map_area(
     return result
 
 
-@result_tool(mcp, annotations=tool_annotations("get_settle_advisor"))
+@_tool("get_settle_advisor")
 async def get_settle_advisor(ctx: Context, unit_id: EntityId) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "get_settle_advisor",
-        {"unit_id": unit_id},
-        lambda: gs.get_settle_advisor(unit_id),
+    return await _logged(ctx, "get_settle_advisor", {"unit_id": unit_id}, lambda: _get_game(ctx).get_settle_advisor(unit_id))
+
+
+@_tool("get_pathing_estimate")
+async def get_pathing_estimate(ctx: Context, unit_id: EntityId, target_x: int, target_y: int) -> str:
+    return await _narrate_tool(
+        ctx, "get_pathing_estimate", {"unit_id": unit_id, "target_x": target_x, "target_y": target_y},
+        lambda: _get_game(ctx).get_pathing_estimate(unit_id % 65536, target_x, target_y), nr.narrate_pathing_estimate,
     )
 
 
-@result_tool(mcp, annotations=tool_annotations("get_pathing_estimate"))
-async def get_pathing_estimate(
-    ctx: Context, unit_id: EntityId, target_x: int, target_y: int
-) -> str:
-    gs = _get_game(ctx)
-    unit_index = unit_id % 65536
-
-    async def _run():
-        est = await gs.get_pathing_estimate(unit_index, target_x, target_y)
-        return nr.narrate_pathing_estimate(est)
-
-    return await _logged(
-        ctx,
-        "get_pathing_estimate",
-        {"unit_id": unit_id, "target_x": target_x, "target_y": target_y},
-        _run,
-    )
-
-
-@result_tool(mcp, annotations=tool_annotations("get_global_settle_advisor"))
+@_tool("get_global_settle_advisor")
 async def get_global_settle_advisor(ctx: Context,
     limit: Annotated[int, Field(ge=1, le=200, strict=True)] = 20,
     offset: Annotated[int, Field(ge=0, strict=True)] = 0,
@@ -757,311 +742,174 @@ async def get_global_settle_advisor(ctx: Context,
     center_y: Annotated[int, Field(strict=True)] | None = None,
     radius: Annotated[int, Field(ge=0, le=20, strict=True)] | None = None,
 ) -> str:
-    gs = _get_game(ctx)
-
     async def _run():
-        region={} if all(v is None for v in (center_x,center_y,radius)) else dict(center_x=center_x,center_y=center_y,radius=radius)
-        candidates = await gs.get_global_settle_scan(**region)
-        page=candidates[offset:offset+limit]
-        total=len(candidates)
-        return json.dumps(dict(schema_version=1,total=total,shown=len(page),offset=offset,limit=limit,
-            omitted=total-len(page),truncated=offset+len(page)<total,
-            next_offset=offset+len(page) if offset+len(page)<total else None,
+        region = {} if all(v is None for v in (center_x, center_y, radius)) else dict(center_x=center_x, center_y=center_y, radius=radius)
+        candidates = await _get_game(ctx).get_global_settle_scan(**region)
+        page, total = candidates[offset:offset + limit], len(candidates)
+        return json.dumps(dict(
+            schema_version=1, total=total, shown=len(page), offset=offset, limit=limit,
+            omitted=total - len(page), truncated=offset + len(page) < total,
+            next_offset=offset + len(page) if offset + len(page) < total else None,
             scope=region or 'revealed terrain possibilities; ownership may be unknown',
             scope_note='Current dynamic yields/resources require visibility; incomplete coverage has observed subtotals, not complete yields.',
             order='map scan order; unranked',
-            report=nr.narrate_settle_candidates(page) if page else 'No candidates in this page; inspect total and offset.'),ensure_ascii=False)
+            report=nr.narrate_settle_candidates(page) if page else 'No candidates in this page; inspect total and offset.',
+        ), ensure_ascii=False)
+    return await _logged(ctx, "get_global_settle_advisor", dict(limit=limit, offset=offset, center_x=center_x, center_y=center_y, radius=radius), _run)
 
-    params=dict(limit=limit,offset=offset,center_x=center_x,center_y=center_y,radius=radius)
-    return await _logged(ctx, "get_global_settle_advisor", params, _run)
 
-
-@result_tool(mcp, annotations=tool_annotations("get_builder_tasks"))
+@_tool("get_builder_tasks")
 async def get_builder_tasks(ctx: Context) -> str:
-    gs = _get_game(ctx)
-
-    async def _run():
-        report = await gs.get_builder_tasks()
-        return nr.narrate_builder_tasks(report)
-
-    return await _logged(ctx, "get_builder_tasks", {}, _run)
+    return await _narrate_tool(ctx, "get_builder_tasks", {}, _get_game(ctx).get_builder_tasks, nr.narrate_builder_tasks)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_empire_resources"))
+@_tool("get_empire_resources")
 async def get_empire_resources(ctx: Context) -> str:
-    gs = _get_game(ctx)
-
     async def _run():
-        stockpiles, owned, nearby, luxuries, known = await gs.get_empire_resources()
+        stockpiles, owned, nearby, luxuries, known = await _get_game(ctx).get_empire_resources()
         return nr.narrate_empire_resources(stockpiles, owned, nearby, luxuries, visibility_known=known)
-
     return await _logged(ctx, "get_empire_resources", {}, _run)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_strategic_map"))
+@_tool("get_strategic_map")
 async def get_strategic_map(ctx: Context) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "get_strategic_map",
-        {},
-        lambda: _narrate(gs.get_strategic_map, nr.narrate_strategic_map),
-    )
+    return await _narrate_tool(ctx, "get_strategic_map", {}, _get_game(ctx).get_strategic_map, nr.narrate_strategic_map)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_diplomacy"))
+@_tool("get_diplomacy")
 async def get_diplomacy(ctx: Context) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "get_diplomacy",
-        {},
-        lambda: _narrate(gs.get_diplomacy, nr.narrate_diplomacy),
-    )
+    return await _narrate_tool(ctx, "get_diplomacy", {}, _get_game(ctx).get_diplomacy, nr.narrate_diplomacy)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_tech_civics"))
+@_tool("get_tech_civics")
 async def get_tech_civics(ctx: Context) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "get_tech_civics",
-        {},
-        lambda: _narrate(gs.get_tech_civics, nr.narrate_tech_civics),
-    )
+    return await _narrate_tool(ctx, "get_tech_civics", {}, _get_game(ctx).get_tech_civics, nr.narrate_tech_civics)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_pending_trades"))
+@_tool("get_pending_trades")
 async def get_pending_trades(ctx: Context) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "get_pending_trades",
-        {},
-        lambda: _narrate(gs.get_pending_deals, nr.narrate_pending_deals),
-    )
+    return await _narrate_tool(ctx, "get_pending_trades", {}, _get_game(ctx).get_pending_deals, nr.narrate_pending_deals)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_policies"))
+@_tool("get_policies")
 async def get_policies(ctx: Context, policy_type: Annotated[str, Field(pattern=r"^POLICY_[A-Z0-9_]+$")] | None = None) -> str:
     gs = _get_game(ctx)
-    return await _logged(
-        ctx, "get_policies", {}, lambda: _narrate(gs.get_policies if policy_type is None else lambda: gs.get_policies(policy_type), nr.narrate_policies)
-    )
+    return await _narrate_tool(ctx, "get_policies", {}, gs.get_policies if policy_type is None else lambda: gs.get_policies(policy_type), nr.narrate_policies)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_notifications"))
+@_tool("get_notifications")
 async def get_notifications(ctx: Context) -> str:
-    gs = _get_game(ctx)
-
     async def read():
-        observation = await gs.observe_notifications()
+        observation = await _get_game(ctx).observe_notifications()
         if observation.complete:
             return nr.narrate_notifications(observation.value)
         status = "partial" if observation.value else "unknown"
         problems = "; ".join(observation.problems)
         details = "\n\n" + nr.narrate_notifications(observation.value) if observation.value else ""
-        return ResultText(f"Notifications {status}: {problems}. No new game action was submitted. "
-                          "Run notifications show to recheck." + details,
-                          kind="query", status=status, code="NOTIFICATIONS_INCOMPLETE",
-                          data={"submitted": False, "next_command": "notifications show",
-                                "problems": list(observation.problems)})
-
+        return ResultText(
+            f"Notifications {status}: {problems}. No new game action was submitted. Run notifications show to recheck." + details,
+            kind="query", status=status, code="NOTIFICATIONS_INCOMPLETE",
+            data={"submitted": False, "next_command": "notifications show", "problems": list(observation.problems)},
+        )
     return await _logged(ctx, "get_notifications", {}, read)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_pending_diplomacy"))
+@_tool("get_pending_diplomacy")
 async def get_pending_diplomacy(ctx: Context) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "get_pending_diplomacy",
-        {},
-        lambda: _narrate(gs.get_diplomacy_sessions, nr.narrate_diplomacy_sessions),
-    )
+    return await _narrate_tool(ctx, "get_pending_diplomacy", {}, _get_game(ctx).get_diplomacy_sessions, nr.narrate_diplomacy_sessions)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_governors"))
+@_tool("get_governors")
 async def get_governors(ctx: Context, include_ineligible: bool = False) -> str:
     gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "get_governors",
-        {} if not include_ineligible else {"include_ineligible":True},
-        lambda: _narrate(gs.get_governors if not include_ineligible else lambda: gs.get_governors(include_ineligible=True), nr.narrate_governors),
+    return await _narrate_tool(
+        ctx, "get_governors", {"include_ineligible": True} if include_ineligible else {},
+        gs.get_governors if not include_ineligible else lambda: gs.get_governors(include_ineligible=True), nr.narrate_governors,
     )
 
 
-@result_tool(mcp, annotations=tool_annotations("appoint_governor"))
+@_tool("appoint_governor")
 async def appoint_governor(ctx: Context, governor_type: str) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "appoint_governor",
-        {"governor_type": governor_type},
-        lambda: gs.appoint_governor(governor_type),
-    )
+    return await _logged(ctx, "appoint_governor", {"governor_type": governor_type}, lambda: _get_game(ctx).appoint_governor(governor_type))
 
 
-@result_tool(mcp, annotations=tool_annotations("assign_governor"))
+@_tool("assign_governor")
 async def assign_governor(
     ctx: Context, governor_type: str, city_id: EntityId,
     target_owner: Annotated[int, Field(ge=0, le=63, strict=True)] | None = None,
 ) -> str:
-    gs = _get_game(ctx)
     return await _logged(
-        ctx,
-        "assign_governor",
-        {"governor_type": governor_type, "city_id": city_id, "target_owner": target_owner},
-        lambda: gs.assign_governor(governor_type, city_id, target_owner=target_owner),
+        ctx, "assign_governor", {"governor_type": governor_type, "city_id": city_id, "target_owner": target_owner},
+        lambda: _get_game(ctx).assign_governor(governor_type, city_id, target_owner=target_owner),
     )
 
 
-@result_tool(mcp, annotations=tool_annotations("promote_governor"))
-async def promote_governor(
-    ctx: Context, governor_type: str, promotion_type: str
-) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "promote_governor",
-        {"governor_type": governor_type, "promotion_type": promotion_type},
-        lambda: gs.promote_governor(governor_type, promotion_type),
-    )
+@_tool("promote_governor")
+async def promote_governor(ctx: Context, governor_type: str, promotion_type: str) -> str:
+    return await _logged(ctx, "promote_governor", {"governor_type": governor_type, "promotion_type": promotion_type}, lambda: _get_game(ctx).promote_governor(governor_type, promotion_type))
 
 
-@result_tool(mcp, annotations=tool_annotations("get_unit_promotions"))
+@_tool("get_unit_promotions")
 async def get_unit_promotions(ctx: Context, unit_id: EntityId) -> str:
-    gs = _get_game(ctx)
-
-    async def _run():
-        status = await gs.get_unit_promotions(unit_id)
-        return nr.narrate_unit_promotions(status)
-
-    return await _logged(ctx, "get_unit_promotions", {"unit_id": unit_id}, _run)
+    return await _narrate_tool(ctx, "get_unit_promotions", {"unit_id": unit_id}, lambda: _get_game(ctx).get_unit_promotions(unit_id), nr.narrate_unit_promotions)
 
 
-@result_tool(mcp, annotations=tool_annotations("promote_unit"))
+@_tool("promote_unit")
 async def promote_unit(ctx: Context, unit_id: EntityId, promotion_type: str) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "promote_unit",
-        {"unit_id": unit_id, "promotion_type": promotion_type},
-        lambda: gs.promote_unit(unit_id, promotion_type),
-    )
+    return await _logged(ctx, "promote_unit", {"unit_id": unit_id, "promotion_type": promotion_type}, lambda: _get_game(ctx).promote_unit(unit_id, promotion_type))
 
 
-@result_tool(mcp, annotations=tool_annotations("get_city_states"))
+@_tool("get_city_states")
 async def get_city_states(ctx: Context) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "get_city_states",
-        {},
-        lambda: _narrate(gs.get_city_states, nr.narrate_city_states),
-    )
+    return await _narrate_tool(ctx, "get_city_states", {}, _get_game(ctx).get_city_states, nr.narrate_city_states)
 
 
-@result_tool(mcp, annotations=tool_annotations("send_envoy"))
+@_tool("send_envoy")
 async def send_envoy(ctx: Context, player_id: EntityId) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx, "send_envoy", {"player_id": player_id}, lambda: gs.send_envoy(player_id)
-    )
+    return await _logged(ctx, "send_envoy", {"player_id": player_id}, lambda: _get_game(ctx).send_envoy(player_id))
 
 
-@result_tool(mcp, annotations=tool_annotations("get_pantheon_beliefs"))
+@_tool("get_pantheon_beliefs")
 async def get_pantheon_beliefs(ctx: Context) -> str:
-    gs = _get_game(ctx)
-
-    async def _run():
-        status = await gs.get_pantheon_status()
-        return nr.narrate_pantheon_status(status)
-
-    return await _logged(ctx, "get_pantheon_beliefs", {}, _run)
+    return await _narrate_tool(ctx, "get_pantheon_beliefs", {}, _get_game(ctx).get_pantheon_status, nr.narrate_pantheon_status)
 
 
-@result_tool(mcp, annotations=tool_annotations("choose_pantheon"))
+@_tool("choose_pantheon")
 async def choose_pantheon(ctx: Context, belief_type: str) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "choose_pantheon",
-        {"belief_type": belief_type},
-        lambda: gs.choose_pantheon(belief_type),
-    )
+    return await _logged(ctx, "choose_pantheon", {"belief_type": belief_type}, lambda: _get_game(ctx).choose_pantheon(belief_type))
 
 
-@result_tool(mcp, annotations=tool_annotations("get_religion_beliefs"))
+@_tool("get_religion_beliefs")
 async def get_religion_beliefs(ctx: Context) -> str:
-    gs = _get_game(ctx)
-
-    async def _run():
-        status = await gs.get_religion_founding_status()
-        return nr.narrate_religion_founding_status(status)
-
-    return await _logged(ctx, "get_religion_beliefs", {}, _run)
+    return await _narrate_tool(ctx, "get_religion_beliefs", {}, _get_game(ctx).get_religion_founding_status, nr.narrate_religion_founding_status)
 
 
-@result_tool(mcp, annotations=tool_annotations("found_religion"))
-async def found_religion(
-    ctx: Context, religion_type: str, follower_belief: str, founder_belief: str
-) -> str:
-    gs = _get_game(ctx)
+@_tool("found_religion")
+async def found_religion(ctx: Context, religion_type: str, follower_belief: str, founder_belief: str) -> str:
     return await _logged(
-        ctx,
-        "found_religion",
-        {
-            "religion_type": religion_type,
-            "follower_belief": follower_belief,
-            "founder_belief": founder_belief,
-        },
-        lambda: gs.found_religion(religion_type, follower_belief, founder_belief),
+        ctx, "found_religion", {"religion_type": religion_type, "follower_belief": follower_belief, "founder_belief": founder_belief},
+        lambda: _get_game(ctx).found_religion(religion_type, follower_belief, founder_belief),
     )
 
 
-@result_tool(mcp, annotations=tool_annotations("upgrade_unit"))
+@_tool("upgrade_unit")
 async def upgrade_unit(ctx: Context, unit_id: EntityId) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx, "upgrade_unit", {"unit_id": unit_id}, lambda: gs.upgrade_unit(unit_id)
-    )
+    return await _logged(ctx, "upgrade_unit", {"unit_id": unit_id}, lambda: _get_game(ctx).upgrade_unit(unit_id))
 
 
-@result_tool(mcp, annotations=tool_annotations("get_dedications"))
+@_tool("get_dedications")
 async def get_dedications(ctx: Context) -> str:
-    gs = _get_game(ctx)
-
-    async def _run():
-        status = await gs.get_dedications()
-        return nr.narrate_dedications(status)
-
-    return await _logged(ctx, "get_dedications", {}, _run)
+    return await _narrate_tool(ctx, "get_dedications", {}, _get_game(ctx).get_dedications, nr.narrate_dedications)
 
 
-@result_tool(mcp, annotations=tool_annotations("choose_dedication"))
+@_tool("choose_dedication")
 async def choose_dedication(ctx: Context, dedication_index: EntityId) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "choose_dedication",
-        {"dedication_index": dedication_index},
-        lambda: gs.choose_dedication(dedication_index),
-    )
+    return await _logged(ctx, "choose_dedication", {"dedication_index": dedication_index}, lambda: _get_game(ctx).choose_dedication(dedication_index))
 
 
-@result_tool(mcp, annotations=tool_annotations("get_trade_options"))
+@_tool("get_trade_options")
 async def get_trade_options(ctx: Context, other_player_id: EntityId) -> str:
-    gs = _get_game(ctx)
-
-    async def _run():
-        opts = await gs.get_deal_options(other_player_id)
-        return nr.narrate_deal_options(opts)
-
-    return await _logged(
-        ctx, "get_trade_options", {"other_player_id": other_player_id}, _run
-    )
+    return await _narrate_tool(ctx, "get_trade_options", {"other_player_id": other_player_id}, lambda: _get_game(ctx).get_deal_options(other_player_id), nr.narrate_deal_options)
 
 
 @result_tool(mcp, annotations=tool_annotations("respond_to_trade"))
@@ -1294,14 +1142,25 @@ async def city_action(
             return f"Error: Unknown city action '{action}'. Available: attack, keep, reject, raze, liberate_founder, liberate_previous"
 
 
-@result_tool(mcp, annotations=tool_annotations("unit_action"))
+_UNIT_SIMPLE_ACTIONS = {
+    "cancel_move": "cancel_unit_move", "pillage": "pillage_unit", "excavate": "excavate_unit",
+    "fortify": "fortify_unit", "skip": "skip_unit", "found_city": "found_city",
+    "repair": "repair_improvement", "remove_improvement": "remove_improvement",
+    "remove_feature": "remove_feature", "build_route": "build_route", "automate": "automate_explore",
+    "heal": "heal_unit", "alert": "alert_unit", "sleep": "sleep_unit", "delete": "delete_unit",
+    "activate": "activate_great_person", "sacrifice_charges": "sacrifice_builder_charges",
+    "remove_heresy": "remove_heresy", "launch_inquisition": "launch_inquisition", "condemn_heretic": "condemn_heretic",
+}
+_UNIT_XY_ACTIONS = {
+    "move": "move_unit", "rebase": "rebase_unit", "attack": "attack_unit",
+    "trade_route": "make_trade_route", "religious_attack": "religious_attack", "teleport": "teleport_to_city",
+}
+
+
+@_tool("unit_action")
 async def unit_action(
-    ctx: Context,
-    unit_id: EntityId,
-    action: str,
-    target_x: Optional[int] = None,
-    target_y: Optional[int] = None,
-    improvement: Optional[str] = None,
+    ctx: Context, unit_id: EntityId, action: str,
+    target_x: Optional[int] = None, target_y: Optional[int] = None, improvement: Optional[str] = None,
 ) -> str:
     """Unit action (remove_heresy, religious_attack)."""
     gs = _get_game(ctx)
@@ -1315,9 +1174,10 @@ async def unit_action(
 
     async def _run():
         unit_index = unit_id % 65536
+        act = action.lower()
         if (
             getattr(gs, "pending_action_tool", None) != "unit_action"
-            and action.lower() not in {"move", "rebase", "attack", "found_city", "cancel_move", "pillage", "sacrifice_charges", "delete"}
+            and act not in {"move", "rebase", "attack", "found_city", "cancel_move", "pillage", "sacrifice_charges", "delete"}
             and (getattr(gs, "pending_action_entity", None) == ("unit", unit_index)
                  or getattr(gs, "pending_action_kind", None) in ("pillage", "contribution"))
         ):
@@ -1325,74 +1185,19 @@ async def unit_action(
             if (gs.pending_action_entity == ("unit", unit_index)
                     or getattr(gs, "pending_action_kind", None) in ("pillage", "contribution")):
                 return confirmation
-        match action.lower():
-            case "move":
-                return await gs.move_unit(unit_id, target_x, target_y)
-            case "rebase":
-                return await gs.rebase_unit(unit_id, target_x, target_y)
-            case "cancel_move":
-                return await gs.cancel_unit_move(unit_id)
-            case "pillage":
-                return await gs.pillage_unit(unit_id)
-            case "excavate":
-                return await gs.excavate_unit(unit_id)
-            case "attack":
-                return await gs.attack_unit(unit_id, target_x, target_y)
-            case "fortify":
-                return await gs.fortify_unit(unit_id)
-            case "skip":
-                return await gs.skip_unit(unit_id)
-            case "found_city":
-                return await gs.found_city(unit_id)
-            case "improve":
-                if target_x is not None:
-                    return await gs.improve_tile(unit_id, improvement, target_x=target_x, target_y=target_y)
-                return await gs.improve_tile(unit_id, improvement)
-            case "repair":
-                return await gs.repair_improvement(unit_id)
-            case "remove_improvement":
-                return await gs.remove_improvement(unit_id)
-            case "remove_feature":
-                return await gs.remove_feature(unit_id)
-            case "build_route":
-                return await gs.build_route(unit_id)
-            case "automate":
-                return await gs.automate_explore(unit_id)
-            case "heal":
-                return await gs.heal_unit(unit_id)
-            case "alert":
-                return await gs.alert_unit(unit_id)
-            case "sleep":
-                return await gs.sleep_unit(unit_id)
-            case "delete":
-                return await gs.delete_unit(unit_id)
-            case "trade_route":
-                return await gs.make_trade_route(unit_id, target_x, target_y)
-            case "activate":
-                return await gs.activate_great_person(unit_id)
-            case "sacrifice_charges":
-                return await gs.sacrifice_builder_charges(unit_id)
-            case "remove_heresy":
-                return await gs.remove_heresy(unit_id)
-            case "spread_religion":
-                if target_x is None and target_y is None:
-                    return await gs.spread_religion(unit_id)
-                return await gs.spread_religion(unit_id, target_x, target_y)
-            case "launch_inquisition":
-                return await gs.launch_inquisition(unit_id)
-            case "religious_attack":
-                return await gs.religious_attack(unit_id, target_x, target_y)
-            case "condemn_heretic":
-                return await gs.condemn_heretic(unit_id)
-            case "teleport":
-                return await gs.teleport_to_city(unit_id, target_x, target_y)
-            case _:
-                return f"Error: Unknown action '{action}'. Valid: move, rebase, cancel_move, pillage, excavate, attack, fortify, skip, found_city, improve, repair, remove_improvement, remove_feature, build_route, automate, heal, alert, sleep, delete, trade_route, activate, sacrifice_charges, teleport, spread_religion, launch_inquisition, condemn_heretic, remove_heresy, religious_attack"
+        if act in _UNIT_SIMPLE_ACTIONS:
+            return await getattr(gs, _UNIT_SIMPLE_ACTIONS[act])(unit_id)
+        if act in _UNIT_XY_ACTIONS:
+            return await getattr(gs, _UNIT_XY_ACTIONS[act])(unit_id, target_x, target_y)
+        if act == "improve":
+            return await (gs.improve_tile(unit_id, improvement, target_x=target_x, target_y=target_y) if target_x is not None else gs.improve_tile(unit_id, improvement))
+        if act == "spread_religion":
+            return await (gs.spread_religion(unit_id) if target_x is None and target_y is None else gs.spread_religion(unit_id, target_x, target_y))
+        return f"Error: Unknown action '{action}'. Valid: move, rebase, cancel_move, pillage, excavate, attack, fortify, skip, found_city, improve, repair, remove_improvement, remove_feature, build_route, automate, heal, alert, sleep, delete, trade_route, activate, sacrifice_charges, teleport, spread_religion, launch_inquisition, condemn_heretic, remove_heresy, religious_attack"
 
     issues = validate_arguments("unit_action", params)
-    result = await _logged(ctx, "unit_action", params, _run,
-                           validation_error="Error: " + issues[0]["message"] if issues else None)
-    return result
+    return await _logged(ctx, "unit_action", params, _run,
+                         validation_error="Error: " + issues[0]["message"] if issues else None)
 
 
 @result_tool(mcp, annotations=tool_annotations("get_artifact_choices"))
@@ -1488,335 +1293,185 @@ async def end_turn(ctx: Context) -> str:
     return await _logged(ctx, "end_turn", {}, _get_game(ctx).end_turn)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_trade_routes"))
+@_tool("get_trade_routes")
 async def get_trade_routes(ctx: Context) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "get_trade_routes",
-        {},
-        lambda: _narrate(gs.get_trade_routes, nr.narrate_trade_routes),
-    )
+    return await _narrate_tool(ctx, "get_trade_routes", {}, _get_game(ctx).get_trade_routes, nr.narrate_trade_routes)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_trade_destinations"))
+@_tool("get_trade_destinations")
 async def get_trade_destinations(ctx: Context, unit_id: EntityId) -> str:
-    gs = _get_game(ctx)
-    unit_index = unit_id % 65536
-
-    async def _run():
-        dests = await gs.get_trade_destinations(unit_index)
-        return nr.narrate_trade_destinations(dests)
-
-    return await _logged(ctx, "get_trade_destinations", {"unit_id": unit_id}, _run)
+    return await _narrate_tool(ctx, "get_trade_destinations", {"unit_id": unit_id}, lambda: _get_game(ctx).get_trade_destinations(unit_id % 65536), nr.narrate_trade_destinations)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_district_advisor"))
+@_tool("get_district_advisor")
 async def get_district_advisor(ctx: Context, city_id: EntityId, district_type: str) -> str:
-    gs = _get_game(ctx)
-
-    async def _run():
-        result = await gs.get_district_advisor(city_id, district_type)
-        if isinstance(result, str):
-            return f"Error: {result}"
-        narrated = nr.narrate_district_advisor(result, district_type)
-        return narrated
-
-    return await _logged(
-        ctx,
-        "get_district_advisor",
-        {"city_id": city_id, "district_type": district_type},
-        _run,
-    )
+    return await _narrate_tool(ctx, "get_district_advisor", {"city_id": city_id, "district_type": district_type}, lambda: _get_game(ctx).get_district_advisor(city_id, district_type), nr.narrate_district_advisor, district_type, str_err=True)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_wonder_advisor"))
+@_tool("get_wonder_advisor")
 async def get_wonder_advisor(ctx: Context, city_id: EntityId, wonder_name: str) -> str:
-    gs = _get_game(ctx)
-
-    async def _run():
-        placements = await gs.get_wonder_advisor(city_id, wonder_name)
-        if isinstance(placements, str):
-            return f"Error: {placements}"
-        narrated = nr.narrate_wonder_advisor(placements, wonder_name)
-        return narrated
-
-    return await _logged(
-        ctx,
-        "get_wonder_advisor",
-        {"city_id": city_id, "wonder_name": wonder_name},
-        _run,
-    )
+    return await _narrate_tool(ctx, "get_wonder_advisor", {"city_id": city_id, "wonder_name": wonder_name}, lambda: _get_game(ctx).get_wonder_advisor(city_id, wonder_name), nr.narrate_wonder_advisor, wonder_name, str_err=True)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_purchasable_tiles"))
+@_tool("get_purchasable_tiles")
 async def get_purchasable_tiles(ctx: Context, city_id: EntityId) -> str:
-    gs = _get_game(ctx)
-
-    async def _run():
-        tiles = await gs.get_purchasable_tiles(city_id)
-        if isinstance(tiles, str):
-            return f"Error: {tiles}"
-        return nr.narrate_purchasable_tiles(tiles)
-
-    return await _logged(ctx, "get_purchasable_tiles", {"city_id": city_id}, _run)
+    return await _narrate_tool(ctx, "get_purchasable_tiles", {"city_id": city_id}, lambda: _get_game(ctx).get_purchasable_tiles(city_id), nr.narrate_purchasable_tiles, str_err=True)
 
 
-@result_tool(mcp, annotations=tool_annotations("purchase_tile"))
+@_tool("purchase_tile")
 async def purchase_tile(ctx: Context, city_id: EntityId, x: int, y: int) -> str:
-    gs = _get_game(ctx)
-    result = await _logged(
-        ctx,
-        "purchase_tile",
-        {"city_id": city_id, "x": x, "y": y},
-        lambda journal_id: gs.purchase_tile(city_id, x, y, journal_id=journal_id),
-        pass_journal_id=True,
-    )
-    return result
+    return await _logged(ctx, "purchase_tile", {"city_id": city_id, "x": x, "y": y}, lambda journal_id: _get_game(ctx).purchase_tile(city_id, x, y, journal_id=journal_id), pass_journal_id=True)
 
 
-@result_tool(mcp, annotations=tool_annotations("change_government"))
+@_tool("change_government")
 async def change_government(ctx: Context, government_type: str) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "change_government",
-        {"government_type": government_type},
-        lambda: gs.change_government(government_type),
-    )
+    return await _logged(ctx, "change_government", {"government_type": government_type}, lambda: _get_game(ctx).change_government(government_type))
 
 
-@result_tool(mcp, annotations=tool_annotations("get_great_people"))
-async def get_great_people(ctx: Context,
-    individual_id: EntityId | None = None,
-    class_type: Annotated[str, Field(pattern=r'^GREAT_PERSON_CLASS_[A-Z0-9_]+$')] | None = None,
-) -> str:
-    gs = _get_game(ctx)
-
-    async def _run():
-        report = await gs.get_great_people_report(individual_id,class_type)
-        return nr.narrate_great_people(report.people,report=report)
-
-    return await _logged(ctx, "get_great_people", {"individual_id":individual_id,"class_type":class_type}, _run)
+@_tool("get_great_people")
+async def get_great_people(ctx: Context, individual_id: EntityId | None = None, class_type: Annotated[str, Field(pattern=r'^GREAT_PERSON_CLASS_[A-Z0-9_]+$')] | None = None) -> str:
+    return await _narrate_tool(ctx, "get_great_people", {"individual_id": individual_id, "class_type": class_type}, lambda: _get_game(ctx).get_great_people_report(individual_id, class_type), lambda r: nr.narrate_great_people(r.people, report=r))
 
 
-@result_tool(mcp, annotations=tool_annotations("get_gp_advisor"))
+@_tool("get_gp_advisor")
 async def get_gp_advisor(ctx: Context, unit_index: EntityId) -> str:
-    gs = _get_game(ctx)
-
     async def _run():
-        result = await gs.get_gp_advisor(unit_index)
+        result = await _get_game(ctx).get_gp_advisor(unit_index)
         if isinstance(result, str):
             return f"Error: {result}"
-        if result is None:
-            return "Could not get GP advisor info. Is this a Great Person unit?"
-        return nr.narrate_gp_advisor(result)
-
+        return "Could not get GP advisor info. Is this a Great Person unit?" if result is None else nr.narrate_gp_advisor(result)
     return await _logged(ctx, "get_gp_advisor", {"unit": unit_index}, _run)
 
 
-@result_tool(mcp, annotations=tool_annotations("recruit_great_person"))
+@_tool("recruit_great_person")
 async def recruit_great_person(ctx: Context, individual_id: EntityId) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "recruit_great_person",
-        {"id": individual_id},
-        lambda: gs.recruit_great_person(individual_id),
-    )
+    return await _logged(ctx, "recruit_great_person", {"id": individual_id}, lambda: _get_game(ctx).recruit_great_person(individual_id))
 
 
-@result_tool(mcp, annotations=tool_annotations("patronize_great_person"))
-async def patronize_great_person(
-    ctx: Context, individual_id: EntityId, yield_type: str = "YIELD_GOLD"
-) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "patronize_great_person",
-        {"id": individual_id, "yield": yield_type},
-        lambda: gs.patronize_great_person(individual_id, yield_type),
-    )
+@_tool("patronize_great_person")
+async def patronize_great_person(ctx: Context, individual_id: EntityId, yield_type: str = "YIELD_GOLD") -> str:
+    return await _logged(ctx, "patronize_great_person", {"id": individual_id, "yield": yield_type}, lambda: _get_game(ctx).patronize_great_person(individual_id, yield_type))
 
 
-@result_tool(mcp, annotations=tool_annotations("reject_great_person"))
+@_tool("reject_great_person")
 async def reject_great_person(ctx: Context, individual_id: EntityId) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "reject_great_person",
-        {"id": individual_id},
-        lambda: gs.reject_great_person(individual_id),
-    )
+    return await _logged(ctx, "reject_great_person", {"id": individual_id}, lambda: _get_game(ctx).reject_great_person(individual_id))
 
 
-@result_tool(mcp, annotations=tool_annotations("get_world_congress"))
+@_tool("get_world_congress")
 async def get_world_congress(ctx: Context) -> str:
-    gs = _get_game(ctx)
-
-    async def _run():
-        status = await gs.get_world_congress()
-        return nr.narrate_world_congress(status)
-
-    return await _logged(ctx, "get_world_congress", {}, _run)
+    return await _narrate_tool(ctx, "get_world_congress", {}, _get_game(ctx).get_world_congress, nr.narrate_world_congress)
 
 
-@result_tool(mcp, annotations=tool_annotations("open_world_congress"))
+@_tool("open_world_congress")
 async def open_world_congress(ctx: Context) -> str:
-    gs = _get_game(ctx)
-    return await _logged(ctx, "open_world_congress", {}, gs.open_world_congress)
+    return await _logged(ctx, "open_world_congress", {}, _get_game(ctx).open_world_congress)
 
 
-@result_tool(mcp, annotations=tool_annotations("queue_wc_votes"))
+@_tool("queue_wc_votes")
 async def queue_wc_votes(ctx: Context, votes: str) -> str:
-    gs = _get_game(ctx)
-
-    async def _run():
-        vote_list = json.loads(votes)
-        return await gs.queue_wc_votes(vote_list)
-
     params = {"votes": votes}
     issues = validate_arguments("queue_wc_votes", params)
-    return await _logged(ctx, "queue_wc_votes", params, _run,
+    return await _logged(ctx, "queue_wc_votes", params, lambda: _get_game(ctx).queue_wc_votes(json.loads(votes)),
                          validation_error=f"Error: {issues[0]['message']}" if issues else None)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_victory_progress"))
+@_tool("get_victory_progress")
 async def get_victory_progress(ctx: Context) -> str:
-    gs = _get_game(ctx)
-
-    async def _run():
-        vp = await gs.get_victory_progress()
-        return nr.narrate_victory_progress(vp)
-
-    return await _logged(ctx, "get_victory_progress", {}, _run)
+    return await _narrate_tool(ctx, "get_victory_progress", {}, _get_game(ctx).get_victory_progress, nr.narrate_victory_progress)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_religion_defense"))
+@_tool("get_religion_defense")
 async def get_religion_defense(ctx: Context) -> str:
     from civ_mcp.lua.religion_defense import narrate
-    gs = _get_game(ctx)
-
-    async def _run():
-        return narrate(await gs.get_religion_defense())
-
-    return await _logged(ctx, "get_religion_defense", {}, _run)
+    return await _narrate_tool(ctx, "get_religion_defense", {}, _get_game(ctx).get_religion_defense, narrate)
 
 
-@result_tool(mcp, annotations=tool_annotations("get_religion_spread"))
+@_tool("get_religion_spread")
 async def get_religion_spread(ctx: Context) -> str:
-    gs = _get_game(ctx)
-
-    async def _run():
-        rs = await gs.get_religion_status()
-        return nr.narrate_religion_status(rs)
-
-    return await _logged(ctx, "get_religion_spread", {}, _run)
+    return await _narrate_tool(ctx, "get_religion_spread", {}, _get_game(ctx).get_religion_status, nr.narrate_religion_status)
 
 
-@result_tool(mcp, annotations=tool_annotations("set_city_focus"))
+@_tool("set_city_focus")
 async def set_city_focus(ctx: Context, city_id: EntityId, focus: str) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "set_city_focus",
-        {"city_id": city_id, "focus": focus},
-        lambda: gs.set_city_focus(city_id, focus),
-    )
+    return await _logged(ctx, "set_city_focus", {"city_id": city_id, "focus": focus}, lambda: _get_game(ctx).set_city_focus(city_id, focus))
 
 
-@result_tool(mcp, annotations=tool_annotations("dismiss_popup"))
+@_tool("dismiss_popup")
 async def dismiss_popup(ctx: Context) -> str:
-    gs = _get_game(ctx)
-    return await _logged(ctx, "dismiss_popup", {}, gs.dismiss_popup)
+    return await _logged(ctx, "dismiss_popup", {}, _get_game(ctx).dismiss_popup)
 
 
-@result_tool(mcp, annotations=tool_annotations("run_lua"))
+@_tool("run_lua")
 async def run_lua(ctx: Context, code: str, context: str = "gamecore") -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx, "run_lua", {"context": context}, lambda: gs.execute_lua(code, context)
-    )
+    return await _logged(ctx, "run_lua", {"context": context}, lambda: _get_game(ctx).execute_lua(code, context))
 
 
-@result_tool(mcp, annotations=tool_annotations("save_game"))
+@_tool("save_game")
 async def save_game(ctx: Context, save_name: str) -> str:
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx, "save_game", {"save_name": save_name}, lambda: gs.save_game(save_name)
-    )
+    return await _logged(ctx, "save_game", {"save_name": save_name}, lambda: _get_game(ctx).save_game(save_name))
 
 
-@result_tool(mcp, annotations=tool_annotations("list_saves"))
+@_tool("list_saves")
 async def list_saves(ctx: Context) -> str:
-    gs = _get_game(ctx)
-    return await _logged(ctx, "list_saves", {}, gs.list_saves)
+    return await _logged(ctx, "list_saves", {}, _get_game(ctx).list_saves)
 
 
-@result_tool(mcp, annotations=tool_annotations("load_save"))
+@_tool("load_save")
 async def load_save(ctx: Context, save_index: EntityId) -> str:
-    gs = _get_game(ctx)
-    return await _logged(ctx, "load_save", {"save_index": save_index}, lambda: gs.load_save(save_index))
+    return await _logged(ctx, "load_save", {"save_index": save_index}, lambda: _get_game(ctx).load_save(save_index))
 
 
-@result_tool(mcp, annotations=tool_annotations("load_game_save"))
+@_tool("load_game_save")
 async def load_game_save(ctx: Context, save_name: str,
                          source_run_id: Annotated[str, Field(pattern=r'^[0-9a-f]{32}$')] | None = None,
                          expected_sha256: Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')] | None = None) -> str:
-    options = {key: value for key, value in {'source_run_id': source_run_id, 'expected_sha256': expected_sha256}.items() if value is not None}
-    return await _logged(ctx, "load_game_save", {"save_name": save_name, **options},
-                         lambda: _get_game(ctx).load_game_save(save_name, **options))
+    options = {k: v for k, v in {'source_run_id': source_run_id, 'expected_sha256': expected_sha256}.items() if v is not None}
+    return await _logged(ctx, "load_game_save", {"save_name": save_name, **options}, lambda: _get_game(ctx).load_game_save(save_name, **options))
 
 
-@result_tool(mcp, annotations=tool_annotations("reload_game_save"))
+@_tool("reload_game_save")
 async def reload_game_save(ctx: Context, save_name: str) -> str:
-    return await _logged(ctx, "reload_game_save", {"save_name": save_name},
-                         lambda: _get_game(ctx).reload_game_save(save_name))
+    return await _logged(ctx, "reload_game_save", {"save_name": save_name}, lambda: _get_game(ctx).reload_game_save(save_name))
 
 
-@result_tool(mcp, annotations=tool_annotations("kill_game"))
+@_tool("kill_game")
 async def kill_game(ctx: Context) -> str:
     return await _logged(ctx, "kill_game", {}, _get_game(ctx).kill_game)
 
 
-@result_tool(mcp, annotations=tool_annotations("return_to_main_menu"))
+@_tool("return_to_main_menu")
 async def return_to_main_menu(ctx: Context) -> str:
     return await _logged(ctx, "return_to_main_menu", {}, _get_game(ctx).return_to_main_menu)
 
 
-@result_tool(mcp, annotations=tool_annotations("launch_game"))
+@_tool("launch_game")
 async def launch_game(ctx: Context) -> str:
     return await _logged(ctx, "launch_game", {}, _get_game(ctx).launch_game)
 
 
-@result_tool(mcp, annotations=tool_annotations("load_save_from_menu"))
+@_tool("load_save_from_menu")
 async def load_save_from_menu(ctx: Context, save_name: str | None = None) -> str:
-    name = save_name
-    if not name:
+    if not save_name:
         return "Error: Provide an explicit confirmed checkpoint save_name; autosave guessing is disabled."
-    return await _logged(ctx, "load_save_from_menu", {"save_name": name}, lambda: _get_game(ctx).load_game_save(name))
+    return await _logged(ctx, "load_save_from_menu", {"save_name": save_name}, lambda: _get_game(ctx).load_game_save(save_name))
 
 
-@result_tool(mcp, annotations=tool_annotations("restart_run"))
+@_tool("restart_run")
 async def restart_run(ctx: Context, baseline: str, abandon_current_run: Annotated[bool, Field(strict=True)]) -> str:
     params = {"baseline": baseline, "abandon_current_run": abandon_current_run}
     issues = validate_arguments("restart_run", params)
-    return await _logged(ctx, "restart_run", params,
-                         lambda: _get_game(ctx).restart_run(baseline, abandon_current_run=abandon_current_run),
+    return await _logged(ctx, "restart_run", params, lambda: _get_game(ctx).restart_run(baseline, abandon_current_run=abandon_current_run),
                          validation_error="Error: " + issues[0]["message"] if issues else None)
 
 
-@result_tool(mcp, annotations=tool_annotations("restart_and_load"))
+@_tool("restart_and_load")
 async def restart_and_load(ctx: Context, save_name: str | None = None) -> str:
-    return await _logged(ctx, "restart_and_load", {"save_name": save_name},
-                         lambda: _get_game(ctx).restart_and_load(save_name))
+    return await _logged(ctx, "restart_and_load", {"save_name": save_name}, lambda: _get_game(ctx).restart_and_load(save_name))
 
 
-async def _narrate(
-    query_fn: Callable[[], Awaitable[Any]], narrate_fn: Callable[..., str]
-) -> str:
-    data = await query_fn()
-    return narrate_fn(data)
+async def _narrate(query_fn: Callable[[], Awaitable[Any]], narrate_fn: Callable[..., str]) -> str:
+    return narrate_fn(await query_fn())
 
 
 def main():

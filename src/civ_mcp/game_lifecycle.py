@@ -22,7 +22,6 @@ SAVE_POLL_INTERVAL = 0.2
 
 @dataclass(frozen=True)
 class NativeTransition:
-
     status: Literal["confirmed", "not_submitted", "submitted", "unknown"]
     message: str
     submitted: bool | None = None
@@ -30,7 +29,6 @@ class NativeTransition:
 
 
 class DiplomacyViewCleanup:
-
     def __init__(self) -> None:
         self.token: str | None = None
         self._scope_invalid = False
@@ -164,7 +162,6 @@ INFORMATION_POPUPS = (
 
 @dataclass
 class PopupAttempt:
-
     token: str | None = None
     context: str = "InGame"
     scope_invalid: bool = False
@@ -820,7 +817,6 @@ def _list_saves_filesystem() -> str:
 
 
 def _validate_save_name(save_name: str) -> str | None:
-
     if not isinstance(save_name, str) or not save_name.strip():
         return "Error: save name must be a non-empty filename."
     stem = save_name.removesuffix(".Civ6Save")
@@ -1053,7 +1049,6 @@ async def load_save_from_frontend(conn: GameConnection, save_name: str) -> str:
 
 
 async def load_game_save(conn: GameConnection, save_name: str) -> str:
-
     validation_error = _validate_save_name(save_name)
     if validation_error:
         return validation_error

@@ -20,7 +20,8 @@ class NativePurchaseWitness:
         values = tuple(arguments.get(field) for field in fields)
         if tool == "purchase_tile":
             return all(type(value) is int for value in values) and self.args == values
-        return self.args == tuple(value.upper() if isinstance(value, str) else value for value in values)
+        return (type(values[0]) is int
+                and self.args == tuple(value.upper() if isinstance(value, str) else value for value in values))
 
     @classmethod
     def decode(cls, record: dict):

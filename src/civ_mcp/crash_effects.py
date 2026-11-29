@@ -16,12 +16,16 @@ class NativeEffectWitness:
     token: str
 
     def command_matches(self, tool: str, arguments: dict) -> bool:
+        if not isinstance(arguments, dict):
+            return False
         if self.kind in _UNIT_INTENTS:
             action = arguments.get("action")
-            return tool == "unit_action" and isinstance(action, str) and action.lower() == self.kind and self.args == (
-                arguments.get("unit_id"), arguments.get("target_x"), arguments.get("target_y"))
+            values = (arguments.get("unit_id"), arguments.get("target_x"), arguments.get("target_y"))
+            return (tool == "unit_action" and isinstance(action, str) and action.lower() == self.kind
+                    and all(type(value) is int for value in values) and self.args == values)
         if self.kind == "city_attack":
-            return tool == self.kind and self.args == (arguments.get("city_id"), arguments.get("x"), arguments.get("y"))
+            values = (arguments.get("city_id"), arguments.get("x"), arguments.get("y"))
+            return tool == self.kind and all(type(value) is int for value in values) and self.args == values
         return self.kind == "end_turn" and tool == self.kind and self.args == () and arguments == {}
 
 
