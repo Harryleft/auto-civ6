@@ -1,28 +1,20 @@
 from __future__ import annotations
+import asyncio, logging, uuid
 
-import asyncio
-import logging
-import uuid
-
-from civ_mcp.submission import enter_untracked_send
 from civ_mcp import tuner_client
 from civ_mcp.lua._helpers import SENTINEL
+from civ_mcp.submission import enter_untracked_send
 
 log = logging.getLogger(__name__)
 
 
-class LuaError(Exception):
-    pass
-
-
-class LuaStateUnavailable(ConnectionError):
-    pass
+class LuaError(Exception): pass
+class LuaStateUnavailable(ConnectionError): pass
 
 
 class GameConnection:
     def __init__(self, host: str = "127.0.0.1", port: int = 4318):
-        self.host = host
-        self.port = port
+        self.host, self.port = host, port
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._lock = asyncio.Lock()
@@ -41,26 +33,17 @@ class GameConnection:
         try:
             self._reader, self._writer = await tuner_client.connect(self.host, self.port)
             app_identity, raw_states = await tuner_client.handshake(self._reader, self._writer)
-            self.lua_states = {}
-            self.gamecore_index = None
-            self.ingame_index = None
+            self.lua_states, self.gamecore_index, self.ingame_index = {}, None, None
             i = 0
             while i + 1 < len(raw_states):
-                try:
-                    index = int(raw_states[i])
-                except ValueError:
-                    i += 1
-                    continue
-                name = raw_states[i + 1]
-                i += 2
-                previous = self.lua_states.get(index)
-                if previous is not None and previous != name:
-                    raise ConnectionError(f"conflicting Lua context names for index {index}: {previous!r}, {name!r}")
+                try: index = int(raw_states[i])
+                except ValueError: i += 1; continue
+                name, i = raw_states[i + 1], i + 2
+                if (prev := self.lua_states.get(index)) is not None and prev != name:
+                    raise ConnectionError(f"conflicting Lua context names for index {index}: {prev!r}, {name!r}")
                 self.lua_states[index] = name
-                if name == "GameCore_Tuner" and self.gamecore_index is None:
-                    self.gamecore_index = index
-                if name == "InGame" and self.ingame_index is None:
-                    self.ingame_index = index
+                if name == "GameCore_Tuner" and self.gamecore_index is None: self.gamecore_index = index
+                if name == "InGame" and self.ingame_index is None: self.ingame_index = index
             log.info("Connected: %s, GameCore=%s, InGame=%s", app_identity, self.gamecore_index, self.ingame_index)
         except (OSError, asyncio.IncompleteReadError) as exc:
             await self.disconnect()
@@ -76,36 +59,27 @@ class GameConnection:
 
     async def disconnect(self) -> None:
         writer = self._writer
-        self._writer = None
-        self._reader = None
+        self._writer = self._reader = self.gamecore_index = self.ingame_index = None
         self.lua_states = {}
-        self.gamecore_index = None
-        self.ingame_index = None
         if writer and not writer.is_closing():
             writer.close()
-            try:
-                await writer.wait_closed()
-            except OSError:
-                pass
+            try: await writer.wait_closed()
+            except OSError: pass
 
     async def ensure_connected(self) -> None:
-        if self.is_connected:
-            return
-        log.info("Connecting to Civ 6...")
-        await self.connect()
+        if not self.is_connected:
+            log.info("Connecting to Civ 6...")
+            await self.connect()
 
     async def reconnect(self) -> None:
         await self.disconnect()
         await self.connect()
 
     async def rediscover_states(self, timeout: float = 5.0) -> None:
-        async with asyncio.timeout(timeout):
-            async with self._lock:
-                try:
-                    await self.reconnect()
-                except (OSError, LuaError, asyncio.IncompleteReadError, asyncio.CancelledError):
-                    await self.disconnect()
-                    raise
+        async with asyncio.timeout(timeout), self._lock:
+            try: await self.reconnect()
+            except (OSError, LuaError, asyncio.IncompleteReadError, asyncio.CancelledError):
+                await self.disconnect(); raise
 
     async def _ensure_game_states(self) -> None:
         await self.ensure_connected()
@@ -113,10 +87,7 @@ class GameConnection:
             log.info("Game states not found, reconnecting to re-discover...")
             await self.reconnect()
         if self.gamecore_index is None or self.ingame_index is None:
-            raise ConnectionError(
-                "GameCore_Tuner/InGame states not found. "
-                "Make sure a game is in progress (not at the main menu)."
-            )
+            raise ConnectionError("GameCore_Tuner/InGame states not found. Make sure a game is in progress (not at the main menu).")
 
     async def execute_read(self, lua_code: str, timeout: float = 5.0) -> list[str]:
         return await self._execute_and_collect("GameCore_Tuner", lua_code, timeout)
@@ -139,10 +110,10 @@ class GameConnection:
                         await self._ensure_game_states()
                         index = self.gamecore_index if state_index == "GameCore_Tuner" else self.ingame_index
                     else:
-                        indexes = [idx for idx, name in self.lua_states.items() if name == state_index]
+                        indexes = [idx for idx, n in self.lua_states.items() if n == state_index]
                         if not indexes:
                             await self.reconnect()
-                            indexes = [idx for idx, name in self.lua_states.items() if name == state_index]
+                            indexes = [idx for idx, n in self.lua_states.items() if n == state_index]
                         if len(indexes) != 1:
                             raise LuaStateUnavailable(f"Exact native context {state_index} unavailable or ambiguous; no command submitted")
                         index = indexes[0]
@@ -150,15 +121,10 @@ class GameConnection:
                     index = state_index
                 return await self._locked_execute(index, lua_code, timeout)
             except (OSError, LuaError, asyncio.IncompleteReadError, asyncio.CancelledError):
-                await self.disconnect()
-                raise
+                await self.disconnect(); raise
 
-    async def _locked_execute(
-        self, state_index: int, lua_code: str, timeout: float
-    ) -> list[str]:
-        assert self._reader is not None
-        assert self._writer is not None
-
+    async def _locked_execute(self, state_index: int, lua_code: str, timeout: float) -> list[str]:
+        assert self._reader is not None and self._writer is not None
         if self.controller_epoch is None:
             token = uuid.uuid4().hex
         else:
@@ -167,53 +133,28 @@ class GameConnection:
                 raise LuaError("FireTuner request sequence exhausted")
             token = f"D{self.controller_epoch:016x}{self._wire_sequence:016x}"
         prefix = f"CIVMCP|{token}|"
-        output_prefix = prefix + "OUT|"
-        completion = prefix + "END"
-        wrapped = f"""do
-local native_print = print
-local function print(...)
-    local values = {{}}
-    for i = 1, select("#", ...) do values[i] = tostring(select(i, ...)) end
-    native_print("{output_prefix}" .. table.concat(values, "\\t"))
-end
-(function()
-{lua_code}
-end)()
-native_print("{completion}")
-end"""
-
+        output_prefix, completion = prefix + "OUT|", prefix + "END"
+        wrapped = (f'do\nlocal native_print = print\nlocal function print(...)\n'
+                   f'    local values = {{}}\n    for i = 1, select("#", ...) do values[i] = tostring(select(i, ...)) end\n'
+                   f'    native_print("{output_prefix}" .. table.concat(values, "\\t"))\nend\n'
+                   f'(function()\n{lua_code}\nend)()\nnative_print("{completion}")\nend')
         lines: list[str] = []
         try:
             async with asyncio.timeout(timeout):
                 enter_untracked_send()
                 self.send_attempts += 1
-                await tuner_client.send_message(
-                    self._writer, tuner_client.TAG_COMMAND, f"CMD:{state_index}:{wrapped}"
-                )
+                await tuner_client.send_message(self._writer, tuner_client.TAG_COMMAND, f"CMD:{state_index}:{wrapped}")
                 while True:
                     msg = await tuner_client.recv_message(self._reader)
-                    if msg.payload.startswith("ERR:"):
-                        raise LuaError(msg.payload)
+                    if msg.payload.startswith("ERR:"): raise LuaError(msg.payload)
                     text = _parse_output(msg.payload)
-                    if text == completion:
-                        return lines
+                    if text == completion: return lines
                     if text is not None and text.startswith(output_prefix):
-                        value = text[len(output_prefix):]
-                        if value.strip() != SENTINEL:
-                            lines.append(value)
+                        if (val := text[len(output_prefix):]).strip() != SENTINEL: lines.append(val)
         except TimeoutError as exc:
-            raise TimeoutError(
-                f"Incomplete response from Civ 6 within {timeout:.1f}s "
-                f"(Lua state {state_index}); command outcome is unknown."
-            ) from exc
+            raise TimeoutError(f"Incomplete response from Civ 6 within {timeout:.1f}s (Lua state {state_index}); command outcome is unknown.") from exc
 
 
 def _parse_output(payload: str) -> str | None:
-    if not payload.startswith("O"):
-        return None
-
-    sep = payload.find(": ", 2)
-    if sep >= 0:
-        return payload[sep + 2 :]
-
-    return payload.lstrip("O").lstrip("\x00").strip()
+    if not payload.startswith("O"): return None
+    return payload[sep + 2:] if (sep := payload.find(": ", 2)) >= 0 else payload.lstrip("O").lstrip("\x00").strip()

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import glob
 import json
+import logging
+import os
 import sys
 import uuid
-import logging
 from collections.abc import Callable
-from pathlib import Path
 from dataclasses import dataclass
 from typing import Literal
 
@@ -18,6 +19,17 @@ from civ_mcp.submission import complete_submission, continue_submission, enter_s
 log = logging.getLogger(__name__)
 SAVE_CONFIRM_TIMEOUT = 10.0
 SAVE_POLL_INTERVAL = 0.2
+INFORMATION_POPUPS = (
+    "TechCivicCompletedPopup", "NaturalWonderPopup", "NaturalDisasterPopup", "WonderBuiltPopup",
+    "EraCompletePopup", "HistoricMoments", "MomentPopup", "ProjectBuiltPopup", "RockBandPopup", "RockBandMoviePopup",
+)
+_SAVE_REFUSALS = {
+    "MCP_SAVE_UNAVAILABLE": "Error: Native save operation or completion event unavailable; no save submitted.",
+    "MCP_SAVE_TERMINAL": "Error: GAME_OVER|Saving is unavailable at the confirmed terminal boundary; no save submitted. Keep the last confirmed checkpoint and terminal evidence.",
+    "MCP_SAVE_STATE_UNAVAILABLE": "Error: SAVE_STATE_UNAVAILABLE|Native terminal state unavailable; no save submitted.",
+    "MCP_SAVE_UI_UNAVAILABLE": "Error: SAVE_UI_UNAVAILABLE|Native popup visibility unavailable; no save submitted.",
+}
+_filesystem_save_names: list[str] = []
 
 
 @dataclass(frozen=True)
@@ -26,6 +38,30 @@ class NativeTransition:
     message: str
     submitted: bool | None = None
     code: str | None = None
+
+
+def _state_index(conn: GameConnection, *names: str) -> int | None:
+    return next((idx for t in names for idx, n in conn.lua_states.items() if n == t), None)
+
+
+def _lua_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def clear_save_listing() -> None:
+    _filesystem_save_names.clear()
+
+
+def listed_save_name(index: int) -> str | None:
+    return _filesystem_save_names[index - 1] if 1 <= index <= len(_filesystem_save_names) else None
+
+
+def _path_fingerprint(path):
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+    except FileNotFoundError:
+        return None
 
 
 class DiplomacyViewCleanup:
@@ -42,6 +78,11 @@ class DiplomacyViewCleanup:
     def pending(self) -> bool:
         return self.token is not None
 
+    def _retire(self, status: Literal["confirmed", "not_submitted"], message: str) -> NativeTransition:
+        complete_submission(self.journal_id)
+        self.token = None
+        return NativeTransition(status, message)
+
     async def close(self, conn: GameConnection, *, journal_id: int | None = None) -> NativeTransition:
         if self._scope_invalid:
             return NativeTransition("unknown", "Diplomacy UI cleanup unknown: world changed; only explicit protected replacement can retire this attempt.")
@@ -49,69 +90,28 @@ class DiplomacyViewCleanup:
         if confirming:
             observe_submission(self.journal_id)
         token = self.token or uuid.uuid4().hex
-        source = f"""
--- DIPLOMACY_NATIVE_CLOSE
-local token = {json.dumps(token)}
-local confirming = {str(confirming).lower()}
-local function report(status, detail)
-    print("DIPLO_CLEANUP|" .. status .. "|" .. detail)
-end
-local okID, id = pcall(function() return ContextPtr:GetID() end)
-if not okID or id ~= "DiplomacyActionView" then report("NOT_SUBMITTED", "CONTEXT_UNKNOWN"); return end
-local function noPending()
-    local me = Game.GetLocalPlayer()
-    if type(me) ~= "number" or me < 0 or not Players[me] then return false, "IDENTITY_UNKNOWN" end
-    local queued = DiplomacyManager.HasQueuedSession(me)
-    if type(queued) ~= "boolean" then return false, "QUEUED_UNKNOWN" end
-    if queued then return false, "QUEUED_SESSION" end
-    for other = 0, 63 do
-        if other ~= me and Players[other] then
-            local sid = DiplomacyManager.FindOpenSessionID(me, other)
-            if sid ~= nil and type(sid) ~= "number" then return false, "SESSION_UNKNOWN" end
-            if sid and sid >= 0 then return false, "OPEN_SESSION" end
-            local pending = DealManager.HasPendingDeal(me, other)
-            if type(pending) ~= "boolean" then return false, "DEAL_UNKNOWN" end
-            if pending then return false, "PENDING_DEAL" end
-        end
-    end
-    return true, "NONE"
-end
-local ok, safe, reason = pcall(noPending)
-if not ok then
-    report(confirming and "UNKNOWN" or "NOT_SUBMITTED", "SESSION_READ_UNKNOWN"); return
-end
-if not safe then
-    report(confirming and "UNKNOWN" or "NOT_SUBMITTED", reason); return
-end
-local okScope, scope = pcall(function()
-    local me = Game.GetLocalPlayer()
-    local civilization = PlayerConfigurations[me]:GetCivilizationTypeName()
-    local seed = GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")
-    if type(civilization) ~= "string" or type(seed) ~= "number" then return nil end
-    return tostring(me) .. "|" .. civilization .. "|" .. tostring(seed)
-end)
-if not okScope or not scope then report(confirming and "UNKNOWN" or "NOT_SUBMITTED", "WORLD_UNKNOWN"); return end
-if confirming then
-    if not __civmcp_diplo_close or __civmcp_diplo_close.token ~= token or __civmcp_diplo_close.scope ~= scope or __civmcp_diplo_close.done ~= true then
-        report("UNKNOWN", "NATIVE_CALLBACK_NOT_CONFIRMED"); return
-    end
-else
-    if type(Close) ~= "function" then report("NOT_SUBMITTED", "NATIVE_CLOSE_UNAVAILABLE"); return end
-    __civmcp_diplo_close = {{token=token, scope=scope, done=false}}
-    local called, err = pcall(Close)
-    if not called then report("UNKNOWN", "NATIVE_CLOSE_FAILED:" .. tostring(err)); return end
-    __civmcp_diplo_close.done = true
-end
-local okAfter, safeAfter, afterReason = pcall(noPending)
-local okHidden, hidden = pcall(function() return ContextPtr:IsHidden() end)
-local okProcessing, processing = pcall(UI.IsProcessingMessages)
-if okAfter and safeAfter and okHidden and hidden == true and okProcessing and processing == false then
-    report("CONFIRMED", "NATIVE_CLOSE_RETURNED;hidden=true;ui_processing=false")
-else
-    report("UNKNOWN", "POST_CLOSE_NOT_CONFIRMED")
-end
-print("{SENTINEL}")
-"""
+        source = (
+            f'-- DIPLOMACY_NATIVE_CLOSE\nlocal token, confirming = {json.dumps(token)}, {str(confirming).lower()}\n'
+            'local function report(s, d) print("DIPLO_CLEANUP|" .. s .. "|" .. d) end\n'
+            'local okID, id = pcall(function() return ContextPtr:GetID() end)\n'
+            'if not okID or id ~= "DiplomacyActionView" then report("NOT_SUBMITTED", "CONTEXT_UNKNOWN"); return end\n'
+            'local function noPending() local me = Game.GetLocalPlayer()\n'
+            'if type(me) ~= "number" or me < 0 or not Players[me] then return false, "IDENTITY_UNKNOWN" end\n'
+            'local q = DiplomacyManager.HasQueuedSession(me); if type(q) ~= "boolean" then return false, "QUEUED_UNKNOWN" end; if q then return false, "QUEUED_SESSION" end\n'
+            'for o = 0, 63 do if o ~= me and Players[o] then\n'
+            'local sid = DiplomacyManager.FindOpenSessionID(me, o); if sid ~= nil and type(sid) ~= "number" then return false, "SESSION_UNKNOWN" end; if sid and sid >= 0 then return false, "OPEN_SESSION" end\n'
+            'local p = DealManager.HasPendingDeal(me, o); if type(p) ~= "boolean" then return false, "DEAL_UNKNOWN" end; if p then return false, "PENDING_DEAL" end end end\nreturn true, "NONE" end\n'
+            'local ok, safe, reason = pcall(noPending); if not ok or not safe then report(confirming and "UNKNOWN" or "NOT_SUBMITTED", ok and reason or "SESSION_READ_UNKNOWN"); return end\n'
+            'local okS, scope = pcall(function() local me = Game.GetLocalPlayer(); local c, s = PlayerConfigurations[me]:GetCivilizationTypeName(), GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"); '
+            'if type(c) ~= "string" or type(s) ~= "number" then return nil end; return tostring(me) .. "|" .. c .. "|" .. tostring(s) end)\n'
+            'if not okS or not scope then report(confirming and "UNKNOWN" or "NOT_SUBMITTED", "WORLD_UNKNOWN"); return end\n'
+            'if confirming then if not __civmcp_diplo_close or __civmcp_diplo_close.token ~= token or __civmcp_diplo_close.scope ~= scope or __civmcp_diplo_close.done ~= true then report("UNKNOWN", "NATIVE_CALLBACK_NOT_CONFIRMED"); return end\n'
+            'else if type(Close) ~= "function" then report("NOT_SUBMITTED", "NATIVE_CLOSE_UNAVAILABLE"); return end; __civmcp_diplo_close = {token=token, scope=scope, done=false}\n'
+            'local called, err = pcall(Close); if not called then report("UNKNOWN", "NATIVE_CLOSE_FAILED:" .. tostring(err)); return end; __civmcp_diplo_close.done = true end\n'
+            'local okA, safeA = pcall(noPending); local okH, hidden = pcall(function() return ContextPtr:IsHidden() end); local okP, proc = pcall(UI.IsProcessingMessages)\n'
+            'if okA and safeA and okH and hidden == true and okP and proc == false then report("CONFIRMED", "NATIVE_CLOSE_RETURNED;hidden=true;ui_processing=false") else report("UNKNOWN", "POST_CLOSE_NOT_CONFIRMED") end\n'
+            f'print("{SENTINEL}")'
+        )
         if not confirming:
             if journal_id is None:
                 self.journal_id = enter_submission()
@@ -122,10 +122,8 @@ print("{SENTINEL}")
         try:
             lines = await conn.execute_in_named_state("DiplomacyActionView", source)
         except LuaStateUnavailable as exc:
-            if not confirming:
-                complete_submission(self.journal_id)
-                self.token = None
-            return NativeTransition("unknown" if confirming else "not_submitted", f"Diplomacy UI cleanup: {exc}")
+            msg = f"Diplomacy UI cleanup: {exc}"
+            return NativeTransition("unknown", msg) if confirming else self._retire("not_submitted", msg)
         except (OSError, TimeoutError, LuaError) as exc:
             return NativeTransition("unknown", f"Diplomacy UI cleanup unknown: {exc}; no callback was replayed.")
         rows = [line.split("|", 2) for line in lines if line.startswith("DIPLO_CLEANUP|")]
@@ -133,31 +131,10 @@ print("{SENTINEL}")
             return NativeTransition("unknown", "Diplomacy UI cleanup unknown: no valid native receipt; no callback was replayed.")
         _, status, detail = rows[0]
         if status == "CONFIRMED":
-            complete_submission(self.journal_id)
-            self.token = None
-            return NativeTransition("confirmed", "Diplomacy UI cleanup confirmed: " + detail)
+            return self._retire("confirmed", f"Diplomacy UI cleanup confirmed: {detail}")
         if status == "NOT_SUBMITTED" and not confirming:
-            complete_submission(self.journal_id)
-            self.token = None
-            return NativeTransition("not_submitted", "Diplomacy UI cleanup not submitted: " + detail + "; inspect pending diplomacy/trades.")
-        return NativeTransition("unknown", "Diplomacy UI cleanup unknown: " + detail + "; use dismiss_popup only to confirm this callback, or explicit recovery.")
-
-
-def clear_save_listing() -> None:
-    _filesystem_save_names.clear()
-
-
-def listed_save_name(index: int) -> str | None:
-    if 1 <= index <= len(_filesystem_save_names):
-        return _filesystem_save_names[index - 1]
-    return None
-
-
-INFORMATION_POPUPS = (
-    "TechCivicCompletedPopup", "NaturalWonderPopup", "NaturalDisasterPopup",
-    "WonderBuiltPopup", "EraCompletePopup", "HistoricMoments", "MomentPopup",
-    "ProjectBuiltPopup", "RockBandPopup", "RockBandMoviePopup",
-)
+            return self._retire("not_submitted", f"Diplomacy UI cleanup not submitted: {detail}; inspect pending diplomacy/trades.")
+        return NativeTransition("unknown", f"Diplomacy UI cleanup unknown: {detail}; use dismiss_popup only to confirm this callback, or explicit recovery.")
 
 
 @dataclass
@@ -168,9 +145,7 @@ class PopupAttempt:
     journal_id: int | None = None
 
     def arm(self, context: str) -> str:
-        self.context = context
-        self.token = uuid.uuid4().hex
-        self.scope_invalid = False
+        self.context, self.token, self.scope_invalid = context, uuid.uuid4().hex, False
         return self.token
 
     async def confirm(self, conn: GameConnection) -> dict | None:
@@ -178,68 +153,39 @@ class PopupAttempt:
         if self.token is None or self.scope_invalid:
             return None
         token = self.token
-        source = f"""
--- POPUP_RECEIPT_READ
-local receipt = __civmcpPopupReceipt
-if receipt and receipt.token == "{token}" then
-    local status = receipt.status
-    if status == "callback_returned" then
-        local ok, hidden = pcall(function() return ContextPtr:GetID() == {json.dumps(self.context)}
-            and ContextPtr:IsHidden() == true end)
-        if ok and hidden then status = "closed" end
-    elseif status == "batch_waiting" then
-        local ok, closed = pcall(function()
-            for _, name in ipairs(receipt.controls) do
-                local control = ContextPtr:LookUpControl("/InGame/" .. name)
-                if not control or control:IsHidden() ~= true then return false end
-            end
-            return true
-        end)
-        if ok and closed then status = "batch_dismissed" end
-    end
-    if status then print("POPUP_RECEIPT|" .. receipt.token .. "|" .. status) end
-end
-print("{SENTINEL}")
-"""
+        source = (
+            f'-- POPUP_RECEIPT_READ\nlocal r = __civmcpPopupReceipt\nif r and r.token == "{token}" then local st = r.status\n'
+            f'  if st == "callback_returned" then local ok, h = pcall(function() return ContextPtr:GetID() == {json.dumps(self.context)} and ContextPtr:IsHidden() == true end); if ok and h then st = "closed" end\n'
+            f'  elseif st == "batch_waiting" then local ok, cl = pcall(function() for _, n in ipairs(r.controls) do local c = ContextPtr:LookUpControl("/InGame/" .. n); if not c or c:IsHidden() ~= true then return false end end; return true end); if ok and cl then st = "batch_dismissed" end end\n'
+            f'  if st then print("POPUP_RECEIPT|" .. r.token .. "|" .. st) end end\nprint("{SENTINEL}")'
+        )
         try:
             async with asyncio.timeout(5.0):
                 if self.context == "InGame":
                     lines = await conn.execute_write(source)
                 else:
-                    indexes = [index for index, name in conn.lua_states.items() if name == self.context]
+                    indexes = [i for i, n in conn.lua_states.items() if n == self.context]
                     if len(indexes) != 1:
                         return None
                     lines = await conn.execute_in_state(indexes[0], source)
         except (OSError, TimeoutError, LuaError):
             return None
         rows = [line.split("|") for line in lines if line.startswith("POPUP_RECEIPT|")]
-        if len(rows) != 1 or len(rows[0]) != 3 or rows[0][1] != token:
+        submitted = {"closed": True, "hidden_before": False, "batch_dismissed": True,
+                     "batch_returned": None, "callback_returned": True, "batch_waiting": True}
+        if len(rows) != 1 or len(rows[0]) != 3 or rows[0][1] != token or rows[0][2] not in submitted:
             return None
-        status = rows[0][2]
-        submitted = {"closed": True, "hidden_before": False,
-                     "batch_dismissed": True, "batch_returned": None,
-                     "callback_returned": True, "batch_waiting": True}
-        if status not in submitted:
-            return None
-        return {"request_id": token, "context": self.context, "status": status, "submitted": submitted[status]}
+        return {"request_id": token, "context": self.context, "status": rows[0][2], "submitted": submitted[rows[0][2]]}
 
 
 async def visible_information_popups(conn: GameConnection) -> list[str] | None:
-    names = ", ".join(json.dumps(name) for name in INFORMATION_POPUPS)
-    lines = await conn.execute_write(f"""
--- INFORMATION_POPUPS
-local known = true
-for _, name in ipairs({{{names}}}) do
-    local ok, visible = pcall(function()
-        local c = ContextPtr:LookUpControl("/InGame/" .. name)
-        return c ~= nil and not c:IsHidden()
-    end)
-    if not ok then known = false
-    elseif visible then print("INFORMATION_POPUPS|VISIBLE|" .. name) end
-end
-print(known and "INFORMATION_POPUPS|DONE" or "INFORMATION_POPUPS|UNKNOWN")
-print("{lq.SENTINEL}")
-""")
+    names = ", ".join(json.dumps(n) for n in INFORMATION_POPUPS)
+    lines = await conn.execute_write(
+        f'-- INFORMATION_POPUPS\nlocal known = true\n'
+        f'for _, name in ipairs({{{names}}}) do local ok, vis = pcall(function() local c = ContextPtr:LookUpControl("/InGame/" .. name); return c ~= nil and not c:IsHidden() end); '
+        f'if not ok then known = false elseif vis then print("INFORMATION_POPUPS|VISIBLE|" .. name) end end\n'
+        f'print(known and "INFORMATION_POPUPS|DONE" or "INFORMATION_POPUPS|UNKNOWN"); print("{lq.SENTINEL}")'
+    )
     visible = []
     for line in lines:
         if line.startswith("INFORMATION_POPUPS|VISIBLE|"):
@@ -247,165 +193,65 @@ print("{lq.SENTINEL}")
             if name not in INFORMATION_POPUPS or name in visible:
                 return None
             visible.append(name)
-    if "INFORMATION_POPUPS|DONE" not in lines or "INFORMATION_POPUPS|UNKNOWN" in lines:
-        return None
-    return visible
+    return visible if "INFORMATION_POPUPS|DONE" in lines and "INFORMATION_POPUPS|UNKNOWN" not in lines else None
 
 
 def _native_popup_close(name: str, token: str) -> str:
-    callback = "OnClose" if name == "TechCivicCompletedPopup" else "Close"
-    fallback = "" if name == "TechCivicCompletedPopup" else 'if type(callback) ~= "function" then callback = OnClose end'
-    return f"""
-local expected = {json.dumps(name)}
-local receipt = {{token={json.dumps(token)}}}
-__civmcpPopupReceipt = receipt
-local okID, id = pcall(function() return ContextPtr:GetID() end)
-if not okID or id ~= expected then
-    print("POPUP_UNKNOWN|" .. expected .. "|context mismatch")
-    return
-end
-local okHidden, hidden = pcall(function() return ContextPtr:IsHidden() end)
-if not okHidden or type(hidden) ~= "boolean" then
-    print("POPUP_UNKNOWN|" .. expected .. "|visibility unavailable")
-    return
-end
-if hidden then receipt.status = "hidden_before"; print("POPUP_HIDDEN|" .. expected); return end
-local callback = {callback}
-{fallback}
-if type(callback) ~= "function" then
-    print("POPUP_UNKNOWN|" .. expected .. "|native callback unavailable")
-    return
-end
-local ok, err = pcall(callback)
-if not ok then
-    print("POPUP_UNKNOWN|" .. expected .. "|native callback failed: " .. tostring(err))
-    return
-end
-receipt.status = "callback_returned"
-local verified, nowHidden = pcall(function() return ContextPtr:IsHidden() end)
-if verified and nowHidden == true then receipt.status = "closed"; print("POPUP_CLOSED|" .. expected)
-elseif verified and nowHidden == false then print("POPUP_VISIBLE|" .. expected)
-else print("POPUP_UNKNOWN|" .. expected .. "|visibility unavailable") end
-print("{lq.SENTINEL}")
-"""
+    cb = "OnClose" if name == "TechCivicCompletedPopup" else "Close"
+    fb = "" if name == "TechCivicCompletedPopup" else '; if type(callback) ~= "function" then callback = OnClose end'
+    return (
+        f'local expected = {json.dumps(name)}\nlocal receipt = {{token={json.dumps(token)}}}\n__civmcpPopupReceipt = receipt\n'
+        'local okID, id = pcall(function() return ContextPtr:GetID() end); if not okID or id ~= expected then print("POPUP_UNKNOWN|" .. expected .. "|context mismatch"); return end\n'
+        'local okH, hidden = pcall(function() return ContextPtr:IsHidden() end); if not okH or type(hidden) ~= "boolean" then print("POPUP_UNKNOWN|" .. expected .. "|visibility unavailable"); return end\n'
+        'if hidden then receipt.status = "hidden_before"; print("POPUP_HIDDEN|" .. expected); return end\n'
+        f'local callback = {cb}{fb}; if type(callback) ~= "function" then print("POPUP_UNKNOWN|" .. expected .. "|native callback unavailable"); return end\n'
+        'local ok, err = pcall(callback); if not ok then print("POPUP_UNKNOWN|" .. expected .. "|native callback failed: " .. tostring(err)); return end\n'
+        'receipt.status = "callback_returned"; local v, nowHidden = pcall(function() return ContextPtr:IsHidden() end)\n'
+        'if v and nowHidden == true then receipt.status = "closed"; print("POPUP_CLOSED|" .. expected) elseif v and nowHidden == false then print("POPUP_VISIBLE|" .. expected) '
+        f'else print("POPUP_UNKNOWN|" .. expected .. "|visibility unavailable") end\nprint("{lq.SENTINEL}")'
+    )
 
 
-async def dismiss_popup_result(conn: GameConnection, diplomacy_cleanup: DiplomacyViewCleanup | None = None,
-                               attempt: PopupAttempt | None = None) -> NativeTransition:
-    dismissed = []
-    attempt = attempt or PopupAttempt()
-    cleanup = diplomacy_cleanup or DiplomacyViewCleanup()
-    cleanup_result = None
-
-    popup_names = [
-        "InGamePopup",
-        "GenericPopup",
-        "PopupDialog",
-        "BoostUnlockedPopup",
-        "GreatWorkShowcase",
-    ]
-    checks = ["""
-do
-    local me = Game.GetLocalPlayer()
-    local reviewType = EndTurnBlockingTypes.ENDTURN_BLOCKING_WORLD_CONGRESS_LOOK
-    local review = {}
-    local sessionPending = false
-    local list = NotificationManager.GetList(me)
-    for _, nid in ipairs(list or {}) do
-        local entry = NotificationManager.Find(me, nid)
-        if entry and not entry:IsDismissed() then
-            local blocking = entry:GetEndTurnBlocking()
-            if reviewType and blocking == reviewType then
-                table.insert(review, nid)
-            elseif blocking == EndTurnBlockingTypes.ENDTURN_BLOCKING_WORLD_CONGRESS_SESSION
-                or blocking == EndTurnBlockingTypes.ENDTURN_BLOCKING_WORLD_CONGRESS_SPECIAL_SESSION then
-                sessionPending = true
-            end
-        end
-    end
-    if #review > 0 then
-        local requested = UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_LOOKED_AT_AVAILABLE, {})
-        if requested ~= false then
-            local dismissed = 0
-            for _, nid in ipairs(review) do
-                local entry = NotificationManager.Find(me, nid)
-                if entry and not entry:IsDismissed() then NotificationManager.Dismiss(me, nid) end
-                entry = NotificationManager.Find(me, nid)
-                if not entry or entry:IsDismissed() then dismissed = dismissed + 1 end
-            end
-            if dismissed > 0 then
-                print("DISMISSED|WorldCongressResults")
-                if not sessionPending then
-                    for _, name in ipairs({"WorldCongressIntro", "WorldCongressPopup"}) do
-                        local popup = ContextPtr:LookUpControl("/InGame/" .. name)
-                        if popup then popup:SetHide(true) end
-                    end
-                end
-            end
-        end
-    end
-end
-"""]
+async def dismiss_popup_result(
+    conn: GameConnection, diplomacy_cleanup: DiplomacyViewCleanup | None = None, attempt: PopupAttempt | None = None,
+) -> NativeTransition:
     from civ_mcp.lua.unit_transforms import build_stale_promotion_cleanup
-    checks.append(build_stale_promotion_cleanup())
-    for name in popup_names:
-        checks.append(
-            f'do local c = ContextPtr:LookUpControl("/InGame/{name}") '
-            f"if c and not c:IsHidden() then "
-            f"  pcall(function() UIManager:DequeuePopup(c) end) "
-            f"  pcall(function() Input.PopContext() end) "
-            f"  c:SetHide(true) "
-            f'  if c:IsHidden() == true then print("DISMISSED|{name}") '
-            f'  else table.insert(receipt.controls, "{name}"); print("POPUP_BATCH_WAITING") end '
-            f"end end"
-        )
-    checks.append(
-        'do local dv = ContextPtr:LookUpControl("/InGame/DiplomacyActionView") '
-        'if dv then print("DIPLOMACY_VIEW_PRESENT") end '
-        "if dv and not dv:IsHidden() then "
-        '  print("PENDING|DiplomacyActionView") '
-        "end end"
-    )
-    checks.append(
-        'do local ddv = ContextPtr:LookUpControl("/InGame/DiplomacyDealView") '
-        "if ddv and not ddv:IsHidden() then "
-        '  print("PENDING|DiplomacyDealView") '
-        "end end"
-    )
-    checks.append(
-        "local mode = UI.GetInterfaceMode() "
-        "if mode == InterfaceModeTypes.CINEMATIC then "
-        '  pcall(function() UI.ClearTemporaryPlotVisibility("NaturalDisaster") end) '
-        '  pcall(function() UI.ClearTemporaryPlotVisibility("NaturalWonder") end) '
-        "  pcall(function() Events.StopAllCameraAnimations() end) "
-        "  pcall(function() UILens.RestoreActiveLens() end) "
-        "  UI.SetInterfaceMode(InterfaceModeTypes.SELECTION) "
-        '  print("DISMISSED|cinematic_camera") '
-        "end"
-    )
-    pending_deal = False
-    pending_promotion = False
-    pending_diplomacy = False
-    diplomacy_view_present = False
+    from . import game_launcher
+
+    dismissed, attempt, cleanup = [], attempt or PopupAttempt(), diplomacy_cleanup or DiplomacyViewCleanup()
+    cleanup_result = None
+    checks = [
+        'do local me = Game.GetLocalPlayer(); local reviewType = EndTurnBlockingTypes.ENDTURN_BLOCKING_WORLD_CONGRESS_LOOK; local review, sessionPending = {}, false\n'
+        'for _, nid in ipairs(NotificationManager.GetList(me) or {}) do local entry = NotificationManager.Find(me, nid)\n'
+        'if entry and not entry:IsDismissed() then local blocking = entry:GetEndTurnBlocking()\n'
+        'if reviewType and blocking == reviewType then table.insert(review, nid)\n'
+        'elseif blocking == EndTurnBlockingTypes.ENDTURN_BLOCKING_WORLD_CONGRESS_SESSION or blocking == EndTurnBlockingTypes.ENDTURN_BLOCKING_WORLD_CONGRESS_SPECIAL_SESSION then sessionPending = true end end end\n'
+        'if #review > 0 then if UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_LOOKED_AT_AVAILABLE, {}) ~= false then local dismissed = 0\n'
+        'for _, nid in ipairs(review) do local entry = NotificationManager.Find(me, nid); if entry and not entry:IsDismissed() then NotificationManager.Dismiss(me, nid) end; entry = NotificationManager.Find(me, nid); if not entry or entry:IsDismissed() then dismissed = dismissed + 1 end end\n'
+        'if dismissed > 0 then print("DISMISSED|WorldCongressResults"); if not sessionPending then for _, name in ipairs({"WorldCongressIntro", "WorldCongressPopup"}) do local popup = ContextPtr:LookUpControl("/InGame/" .. name); if popup then popup:SetHide(true) end end end end end end end',
+        build_stale_promotion_cleanup(),
+        *(
+            f'do local c = ContextPtr:LookUpControl("/InGame/{name}") if c and not c:IsHidden() then '
+            f'pcall(function() UIManager:DequeuePopup(c) end) pcall(function() Input.PopContext() end) c:SetHide(true) '
+            f'if c:IsHidden() == true then print("DISMISSED|{name}") else table.insert(receipt.controls, "{name}"); print("POPUP_BATCH_WAITING") end end end'
+            for name in ("InGamePopup", "GenericPopup", "PopupDialog", "BoostUnlockedPopup", "GreatWorkShowcase")
+        ),
+        'do local dv = ContextPtr:LookUpControl("/InGame/DiplomacyActionView") if dv then print("DIPLOMACY_VIEW_PRESENT") end if dv and not dv:IsHidden() then print("PENDING|DiplomacyActionView") end end',
+        'do local ddv = ContextPtr:LookUpControl("/InGame/DiplomacyDealView") if ddv and not ddv:IsHidden() then print("PENDING|DiplomacyDealView") end end',
+        'if UI.GetInterfaceMode() == InterfaceModeTypes.CINEMATIC then pcall(function() UI.ClearTemporaryPlotVisibility("NaturalDisaster") end) '
+        'pcall(function() UI.ClearTemporaryPlotVisibility("NaturalWonder") end) pcall(function() Events.StopAllCameraAnimations() end) '
+        'pcall(function() UILens.RestoreActiveLens() end) UI.SetInterfaceMode(InterfaceModeTypes.SELECTION) print("DISMISSED|cinematic_camera") end',
+    ]
+    pending_deal = pending_promotion = pending_diplomacy = diplomacy_view_present = False
     try:
         token = attempt.arm("InGame")
-        lua = f"""
-local receipt = {{token={json.dumps(token)}, controls={{}}}}
-__civmcpPopupReceipt = receipt
-local writeLine = print
-local dismissed = false
-local function print(line)
-    if string.sub(line, 1, 10) == "DISMISSED|" then dismissed = true end
-    writeLine(line)
-end
-""" + " ".join(checks) + f'''
-if #receipt.controls > 0 then receipt.status = "batch_waiting"
-else receipt.status = dismissed and "batch_dismissed" or "batch_returned" end
-print("{lq.SENTINEL}")
-'''
+        lua = (
+            f'local receipt = {{token={json.dumps(token)}, controls={{}}}}\n__civmcpPopupReceipt = receipt\nlocal writeLine, dismissed = print, false\n'
+            'local function print(line) if string.sub(line, 1, 10) == "DISMISSED|" then dismissed = true end; writeLine(line) end\n'
+            + "\n".join(checks) + f'\nreceipt.status = #receipt.controls > 0 and "batch_waiting" or (dismissed and "batch_dismissed" or "batch_returned")\nprint("{lq.SENTINEL}")'
+        )
         attempt.journal_id = enter_submission()
-        lines = await conn.execute_write(lua)
-        for line in lines:
+        for line in await conn.execute_write(lua):
             if line.startswith("DISMISSED|"):
                 dismissed.append(line.split("|", 1)[1])
             elif line == "DIPLOMACY_VIEW_PRESENT":
@@ -413,12 +259,9 @@ print("{lq.SENTINEL}")
             elif line == "POPUP_BATCH_WAITING":
                 return NativeTransition("unknown", "An information overlay still reports visible after its close request.")
             elif line.startswith("PENDING|"):
-                if "DiplomacyDealView" in line:
-                    pending_deal = True
-                elif "DiplomacyActionView" in line:
-                    pending_diplomacy = True
-                elif "UnitPromotion" in line:
-                    pending_promotion = True
+                pending_deal |= "DiplomacyDealView" in line
+                pending_diplomacy |= "DiplomacyActionView" in line
+                pending_promotion |= "UnitPromotion" in line
     except ConnectionError:
         raise
     except Exception as e:
@@ -428,37 +271,28 @@ print("{lq.SENTINEL}")
     if diplomacy_view_present or pending_diplomacy or cleanup.pending:
         cleanup_result = await cleanup.close(conn)
         if cleanup_result.status == "unknown":
-            notice = ". Also: diplomacy session active — use respond_to_diplomacy." if pending_diplomacy else ""
-            return NativeTransition("unknown", cleanup_result.message + notice)
+            return NativeTransition("unknown", cleanup_result.message + (". Also: diplomacy session active — use respond_to_diplomacy." if pending_diplomacy else ""))
 
     unknown = None
     try:
         async with asyncio.timeout(15.0):
-            visible = await visible_information_popups(conn)
-            if visible is None:
+            if (visible := await visible_information_popups(conn)) is None:
                 unknown = "Information popup visibility unavailable; outcome unknown."
             elif visible:
                 if any(name not in conn.lua_states.values() for name in visible):
                     await conn.rediscover_states(timeout=5.0)
                 for name in visible:
-                    indexes = [idx for idx, found in conn.lua_states.items() if found == name]
-                    if not indexes:
-                        unknown = f"Popup still visible: {name}; native state unavailable; outcome unknown."
-                        break
-                    index = indexes[0]
+                    if not (indexes := [idx for idx, found in conn.lua_states.items() if found == name]):
+                        unknown = f"Popup still visible: {name}; native state unavailable; outcome unknown."; break
                     for _ in range(20):
                         continue_submission(attempt.journal_id)
-                        lines = await conn.execute_in_state(
-                            index, _native_popup_close(name, attempt.arm(name)), timeout=3.0,
-                        )
+                        lines = await conn.execute_in_state(indexes[0], _native_popup_close(name, attempt.arm(name)), timeout=3.0)
                         if f"POPUP_CLOSED|{name}" in lines:
-                            dismissed.append(name)
-                            break
+                            dismissed.append(name); break
                         if f"POPUP_HIDDEN|{name}" in lines:
                             break
                         if f"POPUP_VISIBLE|{name}" not in lines:
-                            unknown = f"Popup {name}: native close not confirmed; outcome unknown."
-                            break
+                            unknown = f"Popup {name}: native close not confirmed; outcome unknown."; break
                     else:
                         unknown = f"Popup still visible: {name}; native information queue remains; outcome unknown."
                     if unknown:
@@ -471,37 +305,24 @@ print("{lq.SENTINEL}")
         dismissed.append("DiplomacyActionView (native Close)")
         pending_diplomacy = False
     elif cleanup_result is not None:
-        uncertain = uncertain or cleanup_result.status == "unknown"
-        unknown = (unknown + " " if unknown else "") + cleanup_result.message
-
+        uncertain |= cleanup_result.status == "unknown"
+        unknown = f"{unknown} {cleanup_result.message}" if unknown else cleanup_result.message
     if pending_promotion:
-        unknown = (unknown + " " if unknown else "") + "Promotion notification retained: a choice remains or eligibility is unavailable; use get_unit_promotions."
-
-    from . import game_launcher
+        unknown = (f"{unknown} " if unknown else "") + "Promotion notification retained: a choice remains or eligibility is unavailable; use get_unit_promotions."
 
     lua_token = attempt.token
     if sys.platform == "win32":
         enter_submission(external=True)
         attempt.token = None
-    crash_dismissed = await game_launcher.dismiss_crash_dialogs()
+    dismissed.extend(await game_launcher.dismiss_crash_dialogs())
     attempt.token = lua_token
-    dismissed.extend(crash_dismissed)
 
+    diplo_note = ". Also: diplomacy session active — use respond_to_diplomacy." if pending_diplomacy else ""
     if dismissed:
-        msg = f"Dismissed: {', '.join(dismissed)}"
-        if unknown:
-            msg += ". " + unknown
-        if pending_diplomacy:
-            msg += ". Also: diplomacy session active — use respond_to_diplomacy."
-        if pending_deal:
-            msg += " (incoming trade deal pending — use get_pending_trades)"
-        return NativeTransition("unknown" if uncertain else "confirmed", msg)
+        msg = f"Dismissed: {', '.join(dismissed)}" + (f". {unknown}" if unknown else "") + diplo_note
+        return NativeTransition("unknown" if uncertain else "confirmed", msg + (" (incoming trade deal pending — use get_pending_trades)" if pending_deal else ""))
     if unknown:
-        if pending_diplomacy:
-            unknown += ". Also: diplomacy session active — use respond_to_diplomacy."
-        if pending_deal:
-            unknown += ". Incoming trade deal pending — use get_pending_trades."
-        return NativeTransition("unknown" if uncertain else "not_submitted", unknown)
+        return NativeTransition("unknown" if uncertain else "not_submitted", unknown + diplo_note + (". Incoming trade deal pending — use get_pending_trades." if pending_deal else ""))
     if pending_diplomacy:
         return NativeTransition("not_submitted", "Diplomacy session active — use respond_to_diplomacy to handle it.")
     if pending_deal:
@@ -513,192 +334,94 @@ async def dismiss_popup(conn: GameConnection, diplomacy_cleanup: DiplomacyViewCl
     return (await dismiss_popup_result(conn, diplomacy_cleanup)).message
 
 
-def _lua_escape(value: str) -> str:
-    return value.replace("\\", "\\\\").replace('"', '\\"')
-
-
-_filesystem_save_names: list[str] = []
-
-
 async def save_game_result(conn: GameConnection, name: str) -> NativeTransition:
     from civ_mcp import checkpoints
 
-    error = _validate_save_name(name)
-    if error:
+    if error := _validate_save_name(name):
         return NativeTransition("not_submitted", error)
     name = name.removesuffix(".Civ6Save")
     if checkpoints.is_original_baseline_name(name):
         return NativeTransition("not_submitted", "Error: An original baseline cannot be overwritten.")
-
-    def fingerprint():
-        try:
-            stat = path.stat()
-            return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
-        except FileNotFoundError:
-            return None
-
     try:
         path = checkpoints.check_overwrite_target(name)
-        before = fingerprint()
+        before = _path_fingerprint(path)
     except (ValueError, OSError) as exc:
-        return NativeTransition("not_submitted", f"Error: Save path unavailable; no save submitted: {exc}",
-                                submitted=False, code="SAVE_PATH_UNAVAILABLE")
-    token = uuid.uuid4().hex
-    popup_names = ", ".join(json.dumps(name) for name in INFORMATION_POPUPS)
-    code = f"""
-local prior = __civmcpSaveCompletion;
-if prior and not prior.done then print("MCP_SAVE_PENDING"); print("{lq.SENTINEL}"); return; end;
-local stateOK, terminal = pcall(function()
-  local winner = Game.GetWinningTeam();
-  assert(winner == nil or type(winner) == "number" and winner == winner
-    and math.abs(winner) < math.huge and winner == math.floor(winner));
-  if winner ~= nil and winner >= 0 then return true; end;
-  local alive = Players[Game.GetLocalPlayer()]:IsAlive();
-  assert(type(alive) == "boolean");
-  return not alive;
-end);
-if not stateOK then print("MCP_SAVE_STATE_UNAVAILABLE"); print("{lq.SENTINEL}"); return; end;
-if terminal then print("MCP_SAVE_TERMINAL"); print("{lq.SENTINEL}"); return; end;
-local uiKnown, blockingPopup = pcall(function()
-  for _, name in ipairs({{{popup_names}}}) do
-    local c = ContextPtr:LookUpControl("/InGame/" .. name);
-    if c ~= nil then
-      local hidden = c:IsHidden(); assert(type(hidden) == "boolean");
-      if not hidden then return name; end;
-    end;
-  end;
-  local mode = UI.GetInterfaceMode();
-  assert(type(mode) == "number" and type(InterfaceModeTypes.CINEMATIC) == "number");
-  if mode == InterfaceModeTypes.CINEMATIC then return "cinematic_camera"; end;
-end);
-if not uiKnown then print("MCP_SAVE_UI_UNAVAILABLE"); print("{lq.SENTINEL}"); return; end;
-if blockingPopup then
-  print("MCP_SAVE_POPUP_BLOCKED"); print("MCP_SAVE_POPUP|" .. blockingPopup);
-  print("{lq.SENTINEL}"); return;
-end;
-local available = pcall(function()
-  assert(type(Network.SaveGame) == "function");
-  assert(SaveLocations.LOCAL_STORAGE ~= nil and SaveTypes.SINGLE_PLAYER ~= nil);
-  assert(type(Events.SaveComplete.Add) == "function" and type(Events.SaveComplete.Remove) == "function");
-end);
-if not available then print("MCP_SAVE_UNAVAILABLE"); print("{lq.SENTINEL}"); return; end;
-if prior and prior.handler then pcall(function() Events.SaveComplete.Remove(prior.handler); end); end;
-local q = {{token="{token}", done=false}};
-__civmcpSaveCompletion = q;
-q.handler = function()
-  if __civmcpSaveCompletion == q then q.done = true; end;
-  Events.SaveComplete.Remove(q.handler);
-end;
-local armed = pcall(function() Events.SaveComplete.Add(q.handler); end);
-if not armed then
-  pcall(function() Events.SaveComplete.Remove(q.handler); end);
-  __civmcpSaveCompletion = nil;
-  print("MCP_SAVE_UNAVAILABLE"); print("{lq.SENTINEL}"); return;
-end;
-local gf = {{}};
-gf.Name = "{_lua_escape(name)}";
-gf.Location = SaveLocations.LOCAL_STORAGE;
-gf.Type = SaveTypes.SINGLE_PLAYER;
-gf.IsAutosave = false;
-gf.IsQuicksave = false;
-local ok, result = pcall(function() return Network.SaveGame(gf); end);
-print("MCP_SAVE|" .. tostring(ok and result ~= false));
-if not ok then print("MCP_SAVE_ERROR|" .. tostring(result)); end;
-print("{lq.SENTINEL}");
-"""
-    status = f"""
--- MCP_SAVE_COMPLETION_STATUS
-local q = __civmcpSaveCompletion;
-print("MCP_SAVE_COMPLETE|" .. tostring(q and q.token == "{token}" and q.done == true));
-print("{lq.SENTINEL}");
-"""
+        return NativeTransition("not_submitted", f"Error: Save path unavailable; no save submitted: {exc}", submitted=False, code="SAVE_PATH_UNAVAILABLE")
+    token, popup_names = uuid.uuid4().hex, ", ".join(json.dumps(n) for n in INFORMATION_POPUPS)
+    code = (
+        f'local prior = __civmcpSaveCompletion; if prior and not prior.done then print("MCP_SAVE_PENDING"); print("{lq.SENTINEL}"); return; end;\n'
+        'local stateOK, terminal = pcall(function() local w = Game.GetWinningTeam(); '
+        'assert(w == nil or type(w) == "number" and w == w and math.abs(w) < math.huge and w == math.floor(w)); '
+        'if w ~= nil and w >= 0 then return true; end; local a = Players[Game.GetLocalPlayer()]:IsAlive(); assert(type(a) == "boolean"); return not a; end);\n'
+        f'if not stateOK then print("MCP_SAVE_STATE_UNAVAILABLE"); print("{lq.SENTINEL}"); return; end;\nif terminal then print("MCP_SAVE_TERMINAL"); print("{lq.SENTINEL}"); return; end;\n'
+        f'local uiKnown, blockingPopup = pcall(function() for _, nm in ipairs({{{popup_names}}}) do '
+        'local c = ContextPtr:LookUpControl("/InGame/" .. nm); if c ~= nil then local h = c:IsHidden(); assert(type(h) == "boolean"); if not h then return nm; end; end; end; '
+        'local m = UI.GetInterfaceMode(); assert(type(m) == "number" and type(InterfaceModeTypes.CINEMATIC) == "number"); if m == InterfaceModeTypes.CINEMATIC then return "cinematic_camera"; end; end);\n'
+        f'if not uiKnown then print("MCP_SAVE_UI_UNAVAILABLE"); print("{lq.SENTINEL}"); return; end;\n'
+        f'if blockingPopup then print("MCP_SAVE_POPUP_BLOCKED"); print("MCP_SAVE_POPUP|" .. blockingPopup); print("{lq.SENTINEL}"); return; end;\n'
+        'local available = pcall(function() assert(type(Network.SaveGame) == "function" and SaveLocations.LOCAL_STORAGE ~= nil and SaveTypes.SINGLE_PLAYER ~= nil and '
+        'type(Events.SaveComplete.Add) == "function" and type(Events.SaveComplete.Remove) == "function"); end);\n'
+        f'if not available then print("MCP_SAVE_UNAVAILABLE"); print("{lq.SENTINEL}"); return; end;\n'
+        'if prior and prior.handler then pcall(function() Events.SaveComplete.Remove(prior.handler); end); end;\n'
+        f'local q = {{token="{token}", done=false}}; __civmcpSaveCompletion = q; q.handler = function() if __civmcpSaveCompletion == q then q.done = true; end; Events.SaveComplete.Remove(q.handler); end;\n'
+        f'if not pcall(function() Events.SaveComplete.Add(q.handler); end) then pcall(function() Events.SaveComplete.Remove(q.handler); end); __civmcpSaveCompletion = nil; print("MCP_SAVE_UNAVAILABLE"); print("{lq.SENTINEL}"); return; end;\n'
+        f'local gf = {{}}; gf.Name = "{_lua_escape(name)}"; gf.Location = SaveLocations.LOCAL_STORAGE; gf.Type = SaveTypes.SINGLE_PLAYER; gf.IsAutosave = false; gf.IsQuicksave = false;\n'
+        f'local ok, result = pcall(function() return Network.SaveGame(gf); end); print("MCP_SAVE|" .. tostring(ok and result ~= false)); if not ok then print("MCP_SAVE_ERROR|" .. tostring(result)); end; print("{lq.SENTINEL}");'
+    )
+    status = f'-- MCP_SAVE_COMPLETION_STATUS\nlocal q = __civmcpSaveCompletion; print("MCP_SAVE_COMPLETE|" .. tostring(q and q.token == "{token}" and q.done == true)); print("{lq.SENTINEL}");'
     try:
         previous = checkpoints.disarm_checkpoint(name)
     except OSError as exc:
-        return NativeTransition(
-            "not_submitted", f"Error: CHECKPOINT_RECORD_UNWRITABLE|Cannot retire the previous checkpoint record: {exc}. "
-            "No save was submitted. Run save list. Restore access to the checkpoint registry before retrying this name.",
-            submitted=False, code="CHECKPOINT_RECORD_UNWRITABLE",
-        )
-    deadline = asyncio.get_running_loop().time() + SAVE_CONFIRM_TIMEOUT
-    cleanup_budget = min(0.5, SAVE_CONFIRM_TIMEOUT / 4)
-    submitted = None
+        return NativeTransition("not_submitted", f"Error: CHECKPOINT_RECORD_UNWRITABLE|Cannot retire the previous checkpoint record: {exc}. No save was submitted. Run save list. Restore access to the checkpoint registry before retrying this name.",
+                                submitted=False, code="CHECKPOINT_RECORD_UNWRITABLE")
+    deadline, submitted = asyncio.get_running_loop().time() + SAVE_CONFIRM_TIMEOUT, None
     try:
-        async with asyncio.timeout(SAVE_CONFIRM_TIMEOUT - cleanup_budget):
+        async with asyncio.timeout(SAVE_CONFIRM_TIMEOUT - min(0.5, SAVE_CONFIRM_TIMEOUT / 4)):
             lines = []
             try:
                 enter_submission()
                 lines = await conn.execute_write(code)
             except (OSError, TimeoutError, LuaError):
                 pass
-            unsubmitted = {"MCP_SAVE_UNAVAILABLE", "MCP_SAVE_TERMINAL", "MCP_SAVE_STATE_UNAVAILABLE",
-                           "MCP_SAVE_POPUP_BLOCKED", "MCP_SAVE_UI_UNAVAILABLE"}
-            statuses = [row for row in lines if row.startswith(("MCP_SAVE_", "MCP_SAVE|"))
-                        and not row.startswith("MCP_SAVE_POPUP|")]
+            statuses = [r for r in lines if r.startswith(("MCP_SAVE_", "MCP_SAVE|")) and not r.startswith("MCP_SAVE_POPUP|")]
             submitted = True if statuses == ["MCP_SAVE|true"] else None
             refusal = statuses[0] if len(statuses) == 1 else None
-            if refusal in unsubmitted and previous:
+            if (refusal in _SAVE_REFUSALS or refusal == "MCP_SAVE_POPUP_BLOCKED") and previous:
                 try:
                     checkpoints.restore_unsubmitted_checkpoint(previous)
                 except OSError as exc:
-                    return NativeTransition(
-                        "not_submitted", f"Error: CHECKPOINT_RECORD_UNWRITABLE|Native save was refused before submission, "
-                        f"and the previous checkpoint record could not be restored: {exc}. Run save list.",
-                        submitted=False, code="CHECKPOINT_RECORD_UNWRITABLE",
-                    )
+                    return NativeTransition("not_submitted", f"Error: CHECKPOINT_RECORD_UNWRITABLE|Native save was refused before submission, and the previous checkpoint record could not be restored: {exc}. Run save list.",
+                                            submitted=False, code="CHECKPOINT_RECORD_UNWRITABLE")
             if refusal == "MCP_SAVE_PENDING":
-                return NativeTransition("unknown", "ERR:OUTCOME_UNKNOWN|Earlier native save completion is unresolved; no new save submitted. Run save list.",
-                                        submitted=False, code="OUTCOME_UNKNOWN")
-            if refusal == "MCP_SAVE_UNAVAILABLE":
-                return NativeTransition("not_submitted", "Error: Native save operation or completion event unavailable; no save submitted.")
-            if refusal == "MCP_SAVE_TERMINAL":
-                return NativeTransition("not_submitted", "Error: GAME_OVER|Saving is unavailable at the confirmed terminal boundary; no save submitted. Keep the last confirmed checkpoint and terminal evidence.")
-            if refusal == "MCP_SAVE_STATE_UNAVAILABLE":
-                return NativeTransition("not_submitted", "Error: SAVE_STATE_UNAVAILABLE|Native terminal state unavailable; no save submitted.")
+                return NativeTransition("unknown", "ERR:OUTCOME_UNKNOWN|Earlier native save completion is unresolved; no new save submitted. Run save list.", submitted=False, code="OUTCOME_UNKNOWN")
             if refusal == "MCP_SAVE_POPUP_BLOCKED":
-                popup = next((row.split("|", 1)[1] for row in lines if row.startswith("MCP_SAVE_POPUP|")), "information popup")
+                popup = next((r.split("|", 1)[1] for r in lines if r.startswith("MCP_SAVE_POPUP|")), "information popup")
                 return NativeTransition("not_submitted", f"Error: SAVE_POPUP_BLOCKED|{popup}; dismiss_popup before saving; no save submitted.")
-            if refusal == "MCP_SAVE_UI_UNAVAILABLE":
-                return NativeTransition("not_submitted", "Error: SAVE_UI_UNAVAILABLE|Native popup visibility unavailable; no save submitted.")
+            if refusal in _SAVE_REFUSALS:
+                return NativeTransition("not_submitted", _SAVE_REFUSALS[refusal])
             while True:
-                current = fingerprint()
+                current = _path_fingerprint(path)
                 if current and current != before and current[1] > 0:
                     try:
                         observed = await conn.execute_write(status)
                     except (OSError, TimeoutError, LuaError):
                         observed = []
-                    if observed == ["MCP_SAVE_COMPLETE|true"] and fingerprint() == current:
+                    if observed == ["MCP_SAVE_COMPLETE|true"] and _path_fingerprint(path) == current:
                         try:
                             checkpoints.mark_complete(name)
                         except ValueError as exc:
-                            return NativeTransition(
-                                "unknown", f"ERR:OUTCOME_UNKNOWN|Save {name!r} digest could not be confirmed: "
-                                f"{exc}. Run save list for verified recovery choices.",
-                                submitted=submitted, code="OUTCOME_UNKNOWN",
-                            )
-                        return NativeTransition("confirmed", f"Saved: {name}; native completion and file confirmed ({current[1]} bytes).",
-                                                submitted=True)
+                            return NativeTransition("unknown", f"ERR:OUTCOME_UNKNOWN|Save {name!r} digest could not be confirmed: {exc}. Run save list for verified recovery choices.", submitted=submitted, code="OUTCOME_UNKNOWN")
+                        return NativeTransition("confirmed", f"Saved: {name}; native completion and file confirmed ({current[1]} bytes).", submitted=True)
                 await asyncio.sleep(SAVE_POLL_INTERVAL)
     except (TimeoutError, OSError):
-        return NativeTransition("unknown",
-            f"ERR:OUTCOME_UNKNOWN|Save {name!r}: "
-            + ("the native request was accepted." if submitted else "the original submission is unverified.")
-            + " A fresh nonempty file and native completion were not both confirmed. "
-            "Run save list to find a verified recovery checkpoint. Keep the original request and its evidence.",
+        return NativeTransition(
+            "unknown", f"ERR:OUTCOME_UNKNOWN|Save {name!r}: " + ("the native request was accepted." if submitted else "the original submission is unverified.")
+            + " A fresh nonempty file and native completion were not both confirmed. Run save list to find a verified recovery checkpoint. Keep the original request and its evidence.",
             submitted=submitted, code="OUTCOME_UNKNOWN",
         )
     finally:
-        remaining = deadline - asyncio.get_running_loop().time()
-        if remaining > 0:
-            cleanup = f"""
--- MCP_SAVE_COMPLETION_CLEANUP
-local q = __civmcpSaveCompletion;
-if q and q.token == "{token}" and q.handler then
-  pcall(function() Events.SaveComplete.Remove(q.handler); end);
-  q.handler = nil;
-end;
-print("{lq.SENTINEL}");
-"""
+        if (remaining := deadline - asyncio.get_running_loop().time()) > 0:
+            cleanup = f'-- MCP_SAVE_COMPLETION_CLEANUP\nlocal q = __civmcpSaveCompletion; if q and q.token == "{token}" and q.handler then pcall(function() Events.SaveComplete.Remove(q.handler); end); q.handler = nil; end; print("{lq.SENTINEL}");'
             try:
                 async with asyncio.timeout(remaining):
                     await conn.execute_write(cleanup, timeout=remaining)
@@ -715,64 +438,39 @@ async def list_saves(conn: GameConnection) -> str:
     result = _list_saves_filesystem()
     if "No saves found" not in result:
         return result
-
     lua_result = await _list_saves_lua(conn)
-    if lua_result is not None:
-        return lua_result
-    return result + " Native enumeration unavailable; this is not a complete native save listing."
+    return lua_result if lua_result is not None else result + " Native enumeration unavailable; this is not a complete native save listing."
 
 
 async def _list_saves_lua(conn: GameConnection) -> str | None:
     try:
         await conn.execute_write(
-            f"if not ExposedMembers then ExposedMembers = {{}} end; "
-            f"ExposedMembers.MCPSaveList = nil; "
-            f"ExposedMembers.MCPSaveQueryDone = false; "
-            f"local function OnResults(fileList, qid) "
-            f"  ExposedMembers.MCPSaveList = fileList; "
-            f"  ExposedMembers.MCPSaveQueryDone = true; "
-            f"  UI.CloseFileListQuery(qid); "
-            f"  LuaEvents.FileListQueryResults.Remove(OnResults); "
-            f"end; "
-            f"LuaEvents.FileListQueryResults.Add(OnResults); "
-            f"local opts = SaveLocationOptions.NORMAL + SaveLocationOptions.AUTOSAVE + SaveLocationOptions.QUICKSAVE + SaveLocationOptions.LOAD_METADATA; "
-            f"UI.QuerySaveGameList(SaveLocations.LOCAL_STORAGE, SaveTypes.SINGLE_PLAYER, opts); "
-            f'print("QUERY_SENT"); '
-            f'print("{lq.SENTINEL}")'
+            'if not ExposedMembers then ExposedMembers = {} end; ExposedMembers.MCPSaveList = nil; ExposedMembers.MCPSaveQueryDone = false; '
+            'local function OnResults(fl, qid) ExposedMembers.MCPSaveList = fl; ExposedMembers.MCPSaveQueryDone = true; UI.CloseFileListQuery(qid); LuaEvents.FileListQueryResults.Remove(OnResults); end; '
+            'LuaEvents.FileListQueryResults.Add(OnResults); local opts = SaveLocationOptions.NORMAL + SaveLocationOptions.AUTOSAVE + SaveLocationOptions.QUICKSAVE + SaveLocationOptions.LOAD_METADATA; '
+            f'UI.QuerySaveGameList(SaveLocations.LOCAL_STORAGE, SaveTypes.SINGLE_PLAYER, opts); print("QUERY_SENT"); print("{lq.SENTINEL}")'
         )
-
-        import asyncio
-
         for _ in range(20):
             await asyncio.sleep(0.25)
-            check_lines = await conn.execute_write(
-                f"if ExposedMembers.MCPSaveQueryDone then "
-                f"  local fl = ExposedMembers.MCPSaveList; "
-                f"  if fl and #fl > 0 then "
-                f'    print("COUNT|" .. #fl); '
-                f"    for i, s in ipairs(fl) do "
-                f'      if i <= 20 then print("SAVE|" .. i .. "|" .. tostring(s.Name)) end '
-                f"    end "
-                f'  else print("EMPTY") end '
-                f'else print("PENDING") end; '
-                f'print("{lq.SENTINEL}")'
+            rows = await conn.execute_write(
+                'if ExposedMembers.MCPSaveQueryDone then local fl = ExposedMembers.MCPSaveList; '
+                'if fl and #fl > 0 then print("COUNT|" .. #fl); for i, s in ipairs(fl) do if i <= 20 then print("SAVE|" .. i .. "|" .. tostring(s.Name)) end end '
+                f'else print("EMPTY") end else print("PENDING") end; print("{lq.SENTINEL}")'
             )
-            if "EMPTY" in check_lines and not any(row.startswith(("COUNT|", "SAVE|")) for row in check_lines):
+            if "EMPTY" in rows and not any(r.startswith(("COUNT|", "SAVE|")) for r in rows):
                 return "No saves found on filesystem or native enumeration."
-            if any(l.startswith("COUNT|") or l == "EMPTY" for l in check_lines):
-                results = [l for l in check_lines if l.startswith("SAVE|")]
-                if not results:
+            if any(r.startswith("COUNT|") or r == "EMPTY" for r in rows):
+                if not (results := [r for r in rows if r.startswith("SAVE|")]):
                     return None
-                lines_out = ["Available saves (use load_save with the index number):"]
-                names = []
-                for index, r in enumerate(results, 1):
+                lines_out, names = ["Available saves (use load_save with the index number):"], []
+                for idx, r in enumerate(results, 1):
                     parts = r.split("|", 2)
-                    if len(parts) != 3 or int(parts[1]) != index or _validate_save_name(parts[2]):
+                    if len(parts) != 3 or int(parts[1]) != idx or _validate_save_name(parts[2]):
                         return None
                     name = parts[2].removesuffix(".Civ6Save")
                     names.append(name)
-                    lines_out.append(f"  {index}. {name}")
-                counts = [int(row.partition("|")[2]) for row in check_lines if row.startswith("COUNT|")]
+                    lines_out.append(f"  {idx}. {name}")
+                counts = [int(r.partition("|")[2]) for r in rows if r.startswith("COUNT|")]
                 if len(counts) != 1 or counts[0] < len(names):
                     return None
                 if counts[0] > len(names):
@@ -787,25 +485,12 @@ async def _list_saves_lua(conn: GameConnection) -> str | None:
 
 
 def _list_saves_filesystem() -> str:
-    import glob
-    import os
-
     from .game_launcher import SAVE_DIR
 
-    save_base = os.path.dirname(SAVE_DIR)
-    all_saves: list[tuple[float, str]] = []
-
-    for f in glob.glob(os.path.join(SAVE_DIR, "*.Civ6Save")):
-        all_saves.append((os.path.getmtime(f), os.path.basename(f)))
-
-    for f in glob.glob(os.path.join(save_base, "*.Civ6Save")):
-        all_saves.append((os.path.getmtime(f), os.path.basename(f)))
-
-    all_saves.sort(reverse=True)
+    all_saves = sorted(((os.path.getmtime(f), os.path.basename(f)) for d in (SAVE_DIR, os.path.dirname(SAVE_DIR)) for f in glob.glob(os.path.join(d, "*.Civ6Save"))), reverse=True)
     _filesystem_save_names.clear()
     if not all_saves:
         return "No saves found on filesystem."
-
     lines = ["Available saves (filesystem scan, sorted by date):"]
     for i, (_mtime, name) in enumerate(all_saves[:25], 1):
         stripped = name.replace(".Civ6Save", "")
@@ -824,9 +509,9 @@ def _validate_save_name(save_name: str) -> str | None:
         return "Error: save name must include a filename stem."
     if stem.endswith(".Civ6Save"):
         return "Error: save name must use at most one .Civ6Save suffix."
-    if len(save_name) > 255 or any(char in "/\\" for char in save_name):
+    if len(save_name) > 255 or any(c in "/\\" for c in save_name):
         return "Error: save name contains an unsupported path or control character."
-    if any(ord(char) < 32 or ord(char) == 127 for char in save_name):
+    if any(ord(c) < 32 or ord(c) == 127 for c in save_name):
         return "Error: save name contains an unsupported control character."
     return None
 
@@ -837,29 +522,21 @@ async def is_in_frontend(conn: GameConnection, *, timeout: float = 5.0) -> bool 
             while True:
                 try:
                     await conn.rediscover_states(timeout=timeout)
-                    index = next((idx for idx, name in conn.lua_states.items() if name == "MainMenu"), None)
-                    if index is None:
-                        index = next((idx for idx, name in conn.lua_states.items() if name == "InGame"), None)
-                    if index is None:
+                    if (index := _state_index(conn, "MainMenu", "InGame")) is None:
                         return None
-                    lines = await conn.execute_in_state(index, f"""
--- MCP_FRONTEND_STATUS
-local ok, value = pcall(function() return UI.IsInFrontEnd(); end);
-if not ok or type(value) ~= "boolean" then print("MCP_FRONTEND|UNKNOWN");
-else print("MCP_FRONTEND|" .. tostring(value)); end;
-print("{lq.SENTINEL}");
-""", timeout=timeout)
+                    lines = await conn.execute_in_state(
+                        index,
+                        f'-- MCP_FRONTEND_STATUS\nlocal ok, value = pcall(function() return UI.IsInFrontEnd(); end);\n'
+                        f'if not ok or type(value) ~= "boolean" then print("MCP_FRONTEND|UNKNOWN"); else print("MCP_FRONTEND|" .. tostring(value)); end;\nprint("{lq.SENTINEL}");',
+                        timeout=timeout,
+                    )
                     break
                 except OSError:
                     await asyncio.sleep(0.2)
     except (TimeoutError, LuaError):
         return None
     facts = [line for line in lines if line.startswith("MCP_FRONTEND|")]
-    if facts == ["MCP_FRONTEND|true"]:
-        return True
-    if facts == ["MCP_FRONTEND|false"]:
-        return False
-    return None
+    return True if facts == ["MCP_FRONTEND|true"] else False if facts == ["MCP_FRONTEND|false"] else None
 
 
 async def return_to_main_menu_result(conn: GameConnection, *, timeout: float = 30.0) -> NativeTransition:
@@ -871,23 +548,15 @@ async def return_to_main_menu_result(conn: GameConnection, *, timeout: float = 3
                 return NativeTransition("confirmed", "Main menu confirmed.")
             if frontend is None:
                 return NativeTransition("not_submitted", "Error: Native frontend state unavailable; no exit sent.")
-            index = next((idx for idx, name in conn.lua_states.items() if name == "InGame"), None)
-            if index is None:
+            if (index := _state_index(conn, "InGame")) is None:
                 return NativeTransition("not_submitted", "Error: InGame Lua state unavailable; no exit sent.")
-            code = f"""
--- MCP_MENU_EXIT:
-local ok, frontend = pcall(function() return UI.IsInFrontEnd(); end);
-if not ok or type(frontend) ~= "boolean" then
-  print("MCP_MENU_EXIT|UNAVAILABLE"); print("{lq.SENTINEL}"); return;
-end;
-if frontend then print("MCP_MENU_EXIT|ALREADY"); print("{lq.SENTINEL}"); return; end;
-if not Events or not Events.ExitToMainMenu then
-  print("MCP_MENU_EXIT|UNAVAILABLE"); print("{lq.SENTINEL}"); return;
-end;
-local submitted, err = pcall(function() Events.ExitToMainMenu(); end);
-print(submitted and "MCP_MENU_EXIT|SUBMITTED" or "MCP_MENU_EXIT|UNKNOWN");
-print("{lq.SENTINEL}");
-"""
+            code = (
+                '-- MCP_MENU_EXIT:\nlocal ok, fe = pcall(function() return UI.IsInFrontEnd(); end); '
+                f'if not ok or type(fe) ~= "boolean" then print("MCP_MENU_EXIT|UNAVAILABLE"); print("{lq.SENTINEL}"); return; end; '
+                f'if fe then print("MCP_MENU_EXIT|ALREADY"); print("{lq.SENTINEL}"); return; end; '
+                f'if not Events or not Events.ExitToMainMenu then print("MCP_MENU_EXIT|UNAVAILABLE"); print("{lq.SENTINEL}"); return; end; '
+                f'print(pcall(function() Events.ExitToMainMenu(); end) and "MCP_MENU_EXIT|SUBMITTED" or "MCP_MENU_EXIT|UNKNOWN"); print("{lq.SENTINEL}");'
+            )
             enter_submission()
             attempted = True
             try:
@@ -903,10 +572,7 @@ print("{lq.SENTINEL}");
     except TimeoutError:
         if not attempted:
             return NativeTransition("not_submitted", "Error: Native frontend discovery timed out; no exit sent.")
-    return NativeTransition("unknown",
-        "ERR:OUTCOME_UNKNOWN|Return to main menu was attempted once but not confirmed; "
-        "do not resend. Use explicit restart_and_load for fault recovery."
-    )
+    return NativeTransition("unknown", "ERR:OUTCOME_UNKNOWN|Return to main menu was attempted once but not confirmed; do not resend. Use explicit restart_and_load for fault recovery.")
 
 
 async def return_to_main_menu(conn: GameConnection, *, timeout: float = 30.0) -> str:
@@ -916,57 +582,28 @@ async def return_to_main_menu(conn: GameConnection, *, timeout: float = 30.0) ->
 async def load_save_from_frontend_result(
     conn: GameConnection, save_name: str, *, verify_target: Callable[[], bool] | None = None,
 ) -> NativeTransition:
-
-    validation_error = _validate_save_name(save_name)
-    if validation_error:
-        return NativeTransition("not_submitted", validation_error)
-
-    main_menu_index = next(
-        (idx for idx, name in conn.lua_states.items() if name == "MainMenu"),
-        None,
-    )
-    if main_menu_index is None:
+    if error := _validate_save_name(save_name):
+        return NativeTransition("not_submitted", error)
+    if (main_menu_index := _state_index(conn, "MainMenu")) is None:
         return NativeTransition("not_submitted", "Error: MainMenu Lua state is unavailable; refusing UI automation fallback.")
 
-    save_filename = save_name.removesuffix(".Civ6Save") + ".Civ6Save"
-    token = uuid.uuid4().hex
-    query = f"""
--- MCP_SAVE_QUERY_START
-local wanted = {json.dumps(save_filename, ensure_ascii=False)};
-local q = {{token="{token}", name=wanted, done=false, count=0}};
-__civmcpSaveQuery = q;
-local function onResults(files, queryID)
-  if __civmcpSaveQuery ~= q then
-    pcall(function() LuaEvents.FileListQueryResults.Remove(onResults); end);
-    return;
-  end;
-  if q.id == nil or q.id ~= queryID or q.done then return; end;
-  local count, save = 0, nil;
-  for _, entry in ipairs(files or {{}}) do
-    if entry.Name == wanted and not entry.IsDirectory then
-      count = count + 1; save = entry;
-    end;
-  end;
-  q.count, q.save, q.done = count, save, true;
-  UI.CloseFileListQuery(queryID);
-  LuaEvents.FileListQueryResults.Remove(onResults);
-end;
-LuaEvents.FileListQueryResults.Add(onResults);
-q.id = UI.QuerySaveGameList(SaveLocations.LOCAL_STORAGE, SaveTypes.SINGLE_PLAYER,
-  SaveLocationOptions.NORMAL + SaveLocationOptions.AUTOSAVE + SaveLocationOptions.QUICKSAVE + SaveLocationOptions.LOAD_METADATA,
-  SaveFileTypes.GAME_STATE);
-print("MCP_SAVE_QUERY_STARTED");
-print("{lq.SENTINEL}");
-"""
-    status = f"""
--- MCP_SAVE_QUERY_STATUS
-local q = __civmcpSaveQuery;
-if not q or q.token ~= "{token}" or not q.done then print("MCP_SAVE_QUERY|PENDING");
-elseif q.count == 0 then print("MCP_SAVE_QUERY|MISSING");
-elseif q.count ~= 1 then print("MCP_SAVE_QUERY|AMBIGUOUS");
-else print("MCP_SAVE_QUERY|READY"); end;
-print("{lq.SENTINEL}");
-"""
+    save_filename, token = save_name.removesuffix(".Civ6Save") + ".Civ6Save", uuid.uuid4().hex
+    wanted_json = json.dumps(save_filename, ensure_ascii=False)
+    query = (
+        f'-- MCP_SAVE_QUERY_START\nlocal wanted = {wanted_json};\nlocal q = {{token="{token}", name=wanted, done=false, count=0}}; __civmcpSaveQuery = q;\n'
+        'local function onResults(files, queryID)\n  if __civmcpSaveQuery ~= q then pcall(function() LuaEvents.FileListQueryResults.Remove(onResults); end); return; end;\n'
+        '  if q.id == nil or q.id ~= queryID or q.done then return; end;\n  local count, save = 0, nil; for _, e in ipairs(files or {}) do if e.Name == wanted and not e.IsDirectory then count = count + 1; save = e; end; end;\n'
+        '  q.count, q.save, q.done = count, save, true; UI.CloseFileListQuery(queryID); LuaEvents.FileListQueryResults.Remove(onResults);\nend;\n'
+        'LuaEvents.FileListQueryResults.Add(onResults);\nq.id = UI.QuerySaveGameList(SaveLocations.LOCAL_STORAGE, SaveTypes.SINGLE_PLAYER, '
+        f'SaveLocationOptions.NORMAL + SaveLocationOptions.AUTOSAVE + SaveLocationOptions.QUICKSAVE + SaveLocationOptions.LOAD_METADATA, SaveFileTypes.GAME_STATE);\nprint("MCP_SAVE_QUERY_STARTED"); print("{lq.SENTINEL}");'
+    )
+    status = (
+        f'-- MCP_SAVE_QUERY_STATUS\nlocal q = __civmcpSaveQuery; if not q or q.token ~= "{token}" or not q.done then print("MCP_SAVE_QUERY|PENDING"); '
+        'elseif q.count == 0 then print("MCP_SAVE_QUERY|MISSING"); elseif q.count ~= 1 then print("MCP_SAVE_QUERY|AMBIGUOUS"); '
+        f'else print("MCP_SAVE_QUERY|READY"); end; print("{lq.SENTINEL}");'
+    )
+    query_errors = {"MCP_SAVE_QUERY|MISSING": f"Error: Save {save_filename!r} not found in the native list; no load sent.",
+                    "MCP_SAVE_QUERY|AMBIGUOUS": f"Error: Save {save_filename!r} is ambiguous; no load sent."}
     try:
         async with asyncio.timeout(10):
             await conn.execute_in_state(main_menu_index, query)
@@ -974,10 +611,8 @@ print("{lq.SENTINEL}");
                 lines = await conn.execute_in_state(main_menu_index, status)
                 if lines == ["MCP_SAVE_QUERY|READY"]:
                     break
-                if lines == ["MCP_SAVE_QUERY|MISSING"]:
-                    return NativeTransition("not_submitted", f"Error: Save {save_filename!r} not found in the native list; no load sent.")
-                if lines == ["MCP_SAVE_QUERY|AMBIGUOUS"]:
-                    return NativeTransition("not_submitted", f"Error: Save {save_filename!r} is ambiguous; no load sent.")
+                if len(lines) == 1 and lines[0] in query_errors:
+                    return NativeTransition("not_submitted", query_errors[lines[0]])
                 if len(lines) > 1:
                     return NativeTransition("not_submitted", "Error: Conflicting native save metadata; no load sent.")
                 await asyncio.sleep(0.2)
@@ -987,61 +622,32 @@ print("{lq.SENTINEL}");
     if verify_target is not None and not verify_target():
         return NativeTransition("not_submitted", "Error: Checkpoint file or run changed before native load; no load sent.")
 
-    code = f"""
-local frontendOK, frontend = pcall(function() return UI.IsInFrontEnd(); end);
-if not frontendOK or type(frontend) ~= "boolean" or frontend ~= true then
-  print("MCP_FRONTEND_NOT_READY|" .. (frontendOK and tostring(frontend) or "UNKNOWN"));
-  print("{lq.SENTINEL}"); return;
-end;
-local q = __civmcpSaveQuery;
-if not q or q.token ~= "{token}" or not q.done or q.count ~= 1 or q.name ~= {json.dumps(save_filename, ensure_ascii=False)} then
-  print("MCP_FRONTEND_LOAD|false"); print("{lq.SENTINEL}"); return;
-end;
-local loadGame = q.save;
-__civmcpSaveQuery = nil;
-local automationOK = pcall(function() Automation.SetAutoStartEnabled(true); end);
-local loadOK, loadResult = pcall(function()
-  return Network.LoadGame(loadGame, ServerType.SERVER_TYPE_NONE);
-end);
-print("MCP_FRONTEND_AUTOSTART|" .. tostring(automationOK));
-print("MCP_FRONTEND_LOAD|" .. tostring(loadOK and loadResult ~= false));
-if not loadOK then print("MCP_FRONTEND_ERROR|" .. tostring(loadResult)); end;
-print("{lq.SENTINEL}");
-"""
+    code = (
+        f'local frontendOK, frontend = pcall(function() return UI.IsInFrontEnd(); end);\n'
+        f'if not frontendOK or type(frontend) ~= "boolean" or frontend ~= true then print("MCP_FRONTEND_NOT_READY|" .. (frontendOK and tostring(frontend) or "UNKNOWN")); print("{lq.SENTINEL}"); return; end;\n'
+        f'local q = __civmcpSaveQuery; if not q or q.token ~= "{token}" or not q.done or q.count ~= 1 or q.name ~= {wanted_json} then print("MCP_FRONTEND_LOAD|false"); print("{lq.SENTINEL}"); return; end;\n'
+        'local loadGame = q.save; __civmcpSaveQuery = nil; local autoOK = pcall(function() Automation.SetAutoStartEnabled(true); end);\n'
+        'local loadOK, loadRes = pcall(function() return Network.LoadGame(loadGame, ServerType.SERVER_TYPE_NONE); end);\n'
+        f'print("MCP_FRONTEND_AUTOSTART|" .. tostring(autoOK)); print("MCP_FRONTEND_LOAD|" .. tostring(loadOK and loadRes ~= false));\n'
+        f'if not loadOK then print("MCP_FRONTEND_ERROR|" .. tostring(loadRes)); end; print("{lq.SENTINEL}");'
+    )
     try:
         enter_submission()
-        lines = await conn.execute_in_state(
-            main_menu_index,
-            code,
-            timeout=5.0,
-        )
+        lines = await conn.execute_in_state(main_menu_index, code, timeout=5.0)
     except (ConnectionError, OSError, TimeoutError, LuaError) as exc:
-        return NativeTransition("unknown",
-            f"ERR:OUTCOME_UNKNOWN|FrontEnd load for {save_name!r} may have been "
-            f"submitted; FireTuner disconnected: {exc}"
-        )
+        return NativeTransition("unknown", f"ERR:OUTCOME_UNKNOWN|FrontEnd load for {save_name!r} may have been submitted; FireTuner disconnected: {exc}")
 
     if len(lines) == 1 and lines[0].startswith("MCP_FRONTEND_NOT_READY|") and lines[0].split("|", 1)[1]:
         return NativeTransition("not_submitted", "Error: Native frontend is not confirmed in the load context; no load sent.")
     if any(line.startswith("MCP_FRONTEND_ERROR|") for line in lines):
-        return NativeTransition("unknown",
-            f"ERR:OUTCOME_UNKNOWN|Native load for {save_name!r} raised after invocation; "
-            f"it may have been submitted. Do not replay: {lines!r}")
-    if lines in (["MCP_FRONTEND_LOAD|false"],
-                 ["MCP_FRONTEND_AUTOSTART|true", "MCP_FRONTEND_LOAD|false"],
-                 ["MCP_FRONTEND_AUTOSTART|false", "MCP_FRONTEND_LOAD|false"]):
+        return NativeTransition("unknown", f"ERR:OUTCOME_UNKNOWN|Native load for {save_name!r} raised after invocation; it may have been submitted. Do not replay: {lines!r}")
+    if lines in (["MCP_FRONTEND_LOAD|false"], ["MCP_FRONTEND_AUTOSTART|true", "MCP_FRONTEND_LOAD|false"], ["MCP_FRONTEND_AUTOSTART|false", "MCP_FRONTEND_LOAD|false"]):
         return NativeTransition("not_submitted", f"Error: Civ VI rejected save {save_name!r}: {lines!r}")
     if lines == ["MCP_FRONTEND_AUTOSTART|false", "MCP_FRONTEND_LOAD|true"]:
-        return NativeTransition("unknown",
-            "ERR:OUTCOME_UNKNOWN|save loading began but Civ VI auto-start was unavailable; "
-            "refusing UI automation fallback."
-        )
+        return NativeTransition("unknown", "ERR:OUTCOME_UNKNOWN|save loading began but Civ VI auto-start was unavailable; refusing UI automation fallback.")
     if lines != ["MCP_FRONTEND_AUTOSTART|true", "MCP_FRONTEND_LOAD|true"]:
         return NativeTransition("unknown", f"ERR:OUTCOME_UNKNOWN|FrontEnd load returned no confirmation: {lines!r}")
-    return NativeTransition("submitted",
-        f"Loading save {save_name}; Civ VI will complete Continue Game through "
-        "its native FrontEnd automation."
-    )
+    return NativeTransition("submitted", f"Loading save {save_name}; Civ VI will complete Continue Game through its native FrontEnd automation.")
 
 
 async def load_save_from_frontend(conn: GameConnection, save_name: str) -> str:
@@ -1049,28 +655,17 @@ async def load_save_from_frontend(conn: GameConnection, save_name: str) -> str:
 
 
 async def load_game_save(conn: GameConnection, save_name: str) -> str:
-    validation_error = _validate_save_name(save_name)
-    if validation_error:
-        return validation_error
+    if error := _validate_save_name(save_name):
+        return error
     frontend = await is_in_frontend(conn)
     if frontend is False:
-        return (
-            "Error: a game is already loaded; return to the main menu before "
-            "calling load_game_save. No GUI fallback was attempted."
-        )
+        return "Error: a game is already loaded; return to the main menu before calling load_game_save. No GUI fallback was attempted."
     if frontend is None:
         return "Error: Native frontend state unavailable; no load sent."
     return await load_save_from_frontend(conn, save_name)
 
 
-async def execute_lua(
-    conn: GameConnection, code: str, context: str = "gamecore"
-) -> str:
+async def execute_lua(conn: GameConnection, code: str, context: str = "gamecore") -> str:
     enter_submission()
-    if context == "ingame":
-        lines = await conn.execute_write(code)
-    elif context.isdigit():
-        lines = await conn.execute_in_state(int(context), code)
-    else:
-        lines = await conn.execute_read(code)
+    lines = await (conn.execute_write(code) if context == "ingame" else conn.execute_in_state(int(context), code) if context.isdigit() else conn.execute_read(code))
     return "\n".join(lines) if lines else "(no output)"

@@ -348,38 +348,6 @@ print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
 
-def build_available_governments_query() -> str:
-    return """
-local me = Game.GetLocalPlayer()
-local pCulture = Players[me]:GetCulture()
-local curGov = pCulture:GetCurrentGovernment()
-for row in GameInfo.Governments() do
-    local unlocked = pCulture:IsGovernmentUnlocked(row.Hash)
-    if unlocked then
-        local isCurrent = (row.Index == curGov)
-        local slots = {}
-        for slotRow in GameInfo.Government_SlotCounts() do
-            if slotRow.GovernmentType == row.GovernmentType then
-                for i = 1, slotRow.NumSlots do
-                    table.insert(slots, slotRow.GovernmentSlotType)
-                end
-            end
-        end
-        local slotStr = table.concat(slots, ",")
-        local name = Locale.Lookup(row.Name)
-        local bonus = ""
-        if row.BonusType then
-            local bRow = GameInfo.GovernmentBonuses and GameInfo.GovernmentBonuses[row.BonusType]
-            if bRow then bonus = Locale.Lookup(bRow.Description or "") end
-        end
-        local tag = isCurrent and "CURRENT" or "AVAILABLE"
-        print("GOV|" .. row.GovernmentType .. "|" .. row.Index .. "|" .. tag .. "|" .. name .. "|" .. slotStr .. "|" .. bonus)
-    end
-end
-print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
-
-
 def _records(lines: list[str], prefix: str):
     return decode_rows(lines, prefix)
 
