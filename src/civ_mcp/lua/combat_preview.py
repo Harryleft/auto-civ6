@@ -1,179 +1,92 @@
 from __future__ import annotations
 
-import json
-import math
 import re
 
-from civ_mcp.lua._helpers import _LUA_ACTION_SCOPE
+from civ_mcp.lua._witness import W_CORE, finite_num, j, one_row
 
 
 def binding_context(unit_id: int, x: int, y: int, scope: tuple, token: str) -> str:
     civ, seed, turn, owner = scope
-    return _LUA_ACTION_SCOPE + f'''
-local previewScope={{civ={json.dumps(civ)},seed={seed},turn={turn},owner={owner}}}
-local previewActorFacts,previewTargetFacts,previewTargetKind
-local previewEnemy,previewCity,previewMode
-local function previewFinite(v)
- return type(v)=="number" and v==v and math.abs(v)<math.huge
-end
-local function previewComponent(component)
- assert(type(component)=="table" and scopePlayer(component.player)
-  and scopeIndex(component.id) and scopeIndex(component.type),"component identity unavailable")
- return {{component.player,component.id,component.type}}
-end
-local function previewUnitFacts(value)
- local component=previewComponent(value:GetComponentID())
- local facts={{value:GetOwner(),value:GetID(),value:GetX(),value:GetY(),value:GetType(),
-  value:GetMaxDamage()-value:GetDamage(),component[1],component[2],component[3]}}
- assert(scopePlayer(facts[1]) and scopeIndex(facts[2]) and scopeIndex(facts[3])
-  and scopeIndex(facts[4]) and scopeIndex(facts[5]) and previewFinite(facts[6]) and facts[6]>0
-  and facts[1]==component[1],"unit identity unavailable")
- return facts
+    tok = j(token)
+    return W_CORE + f'''
+local previewScope={{civ={j(civ)},seed={seed},turn={turn},owner={owner}}}
+local previewActorFacts,previewTargetFacts,previewTargetKind,previewEnemy,previewCity,previewMode
+local function previewFinite(v) return type(v)=="number" and v==v and math.abs(v)<math.huge end
+local function previewComponent(c) assert(type(c)=="table" and scopePlayer(c.player) and scopeIndex(c.id) and scopeIndex(c.type),"component identity unavailable");return {{c.player,c.id,c.type}} end
+local function previewUnitFacts(u)
+ local c=previewComponent(u:GetComponentID());local f={{u:GetOwner(),u:GetID(),u:GetX(),u:GetY(),u:GetType(),u:GetMaxDamage()-u:GetDamage(),c[1],c[2],c[3]}}
+ assert(scopePlayer(f[1]) and scopeIndex(f[2]) and scopeIndex(f[3]) and scopeIndex(f[4]) and scopeIndex(f[5]) and previewFinite(f[6]) and f[6]>0 and f[1]==c[1],"unit identity unavailable");return f
 end
 local function previewCityFacts(city)
- local center=GameInfo.Districts["DISTRICT_CITY_CENTER"]
- assert(center,"city center unavailable")
- local component,hp
- for _,district in city:GetDistricts():Members() do
-  if district:GetType()==center.Index then
-   assert(not component,"ambiguous city center")
-   component=previewComponent(district:GetComponentID())
-   hp=district:GetMaxDamage(DefenseTypes.DISTRICT_GARRISON)-district:GetDamage(DefenseTypes.DISTRICT_GARRISON)
-  end
+ local ctr=GameInfo.Districts["DISTRICT_CITY_CENTER"];assert(ctr,"city center unavailable");local c,hp
+ for _,d in city:GetDistricts():Members() do
+  if d:GetType()==ctr.Index then assert(not c,"ambiguous city center");c=previewComponent(d:GetComponentID());hp=d:GetMaxDamage(DefenseTypes.DISTRICT_GARRISON)-d:GetDamage(DefenseTypes.DISTRICT_GARRISON) end
  end
- assert(component and previewFinite(hp) and hp>0,"city defense unavailable")
- local facts={{city:GetOwner(),city:GetID(),city:GetX(),city:GetY(),center.Index,hp,component[1],component[2],component[3]}}
- assert(scopePlayer(facts[1]) and scopeIndex(facts[2]) and scopeIndex(facts[3])
-  and scopeIndex(facts[4]) and scopeIndex(facts[5]) and facts[1]==component[1],"city identity unavailable")
- return facts
+ assert(c and previewFinite(hp) and hp>0,"city defense unavailable");local f={{city:GetOwner(),city:GetID(),city:GetX(),city:GetY(),ctr.Index,hp,c[1],c[2],c[3]}}
+ assert(scopePlayer(f[1]) and scopeIndex(f[2]) and scopeIndex(f[3]) and scopeIndex(f[4]) and scopeIndex(f[5]) and f[1]==c[1],"city identity unavailable");return f
 end
-local function previewSame(actual,expected)
- for i=1,#expected do assert(actual[i]==expected[i],"actor or target changed during preview") end
-end
+local function previewSame(a,e) for i=1,#e do assert(a[i]==e[i],"actor or target changed during preview") end end
 local function previewFindUnitTarget()
- local units=Map.GetUnitsAt({x},{y})
- assert(units,"hostile target unavailable")
- local candidates={{}}
- for other in units:Units() do
-  local visible=PlayersVisibility[{owner}]:IsUnitVisible(other)
-  assert(type(visible)=="boolean","unit visibility unavailable")
-  assert(visible,"hidden unit target is not supported")
-  local otherOwner=other:GetOwner()
-  assert(scopePlayer(otherOwner),"unit owner unavailable")
-  if otherOwner~={owner} then
-   candidates[#candidates+1]=other
-  end
+ local units=Map.GetUnitsAt({x},{y});assert(units,"hostile target unavailable");local cands={{}}
+ for o in units:Units() do
+  local vis=PlayersVisibility[{owner}]:IsUnitVisible(o);assert(type(vis)=="boolean","unit visibility unavailable");assert(vis,"hidden unit target is not supported")
+  local oo=o:GetOwner();assert(scopePlayer(oo),"unit owner unavailable");if oo~={owner} then cands[#cands+1]=o end
  end
- assert(#candidates>0,"hostile target unavailable")
- if #candidates==1 then return candidates[1] end
- local target,stackOwner
- for _,other in ipairs(candidates) do
-  local otherOwner=other:GetOwner()
-  assert(not stackOwner or stackOwner==otherOwner,"ambiguous unit target")
-  stackOwner=otherOwner
-  local info=GameInfo.Units[other:GetType()]
-  assert(info and previewFinite(info.Combat) and info.Combat>=0,"unit combat classification unavailable")
-  if info.Combat>0 then
-   assert(not target,"ambiguous unit target")
-   target=other
-  end
- end
- assert(target,"hostile military target unavailable")
- return target
+ assert(#cands>0,"hostile target unavailable");if #cands==1 then return cands[1] end;local tgt,sOwner
+ for _,o in ipairs(cands) do
+  local oo=o:GetOwner();assert(not sOwner or sOwner==oo,"ambiguous unit target");sOwner=oo
+  local info=GameInfo.Units[o:GetType()];assert(info and previewFinite(info.Combat) and info.Combat>=0,"unit combat classification unavailable")
+  if info.Combat>0 then assert(not tgt,"ambiguous unit target");tgt=o end
+ end;assert(tgt,"hostile military target unavailable");return tgt
 end
-local function previewFindTarget()
- local city=CityManager.GetCityAt({x},{y})
- if city then return nil,city end
- return previewFindUnitTarget(),nil
-end
-local function previewRefusal(code,reason)
- return "COMBAT_PREVIEW_INELIGIBLE|"..{json.dumps(token)}.."|"..code.."|"..(reason or "")
-end
+local function previewFindTarget() local c=CityManager.GetCityAt({x},{y});if c then return nil,c end;return previewFindUnitTarget(),nil end
+local function previewRefusal(code,reason) return "COMBAT_PREVIEW_INELIGIBLE|"..{tok}.."|"..code.."|"..(reason or "") end
+local function previewCheckWar() local to=previewTargetFacts[1];assert(to~={owner} and (to==63 or Players[{owner}]:GetDiplomacy():IsAtWarWith(to)==true),"target is not at war") end
 local function previewStart(unit)
- assert(sameScope(previewScope),"world or turn changed or unavailable")
- previewActorFacts=previewUnitFacts(unit)
+ assert(sameScope(previewScope),"world or turn changed or unavailable");previewActorFacts=previewUnitFacts(unit)
  assert(previewActorFacts[1]=={owner} and previewActorFacts[2]=={unit_id},"original actor identity changed")
- previewActorFacts[10]=unit:GetMovesRemaining()
- previewActorFacts[11]=unit:GetAttacksRemaining()
+ previewActorFacts[10],previewActorFacts[11]=unit:GetMovesRemaining(),unit:GetAttacksRemaining()
  assert(previewFinite(previewActorFacts[10]) and scopeIndex(previewActorFacts[11]),"actor attack availability unknown")
- previewEnemy,previewCity=previewFindTarget()
- previewTargetKind=previewCity and "city" or "unit"
+ previewEnemy,previewCity=previewFindTarget();previewTargetKind=previewCity and "city" or "unit"
  previewTargetFacts=previewCity and previewCityFacts(previewCity) or previewUnitFacts(previewEnemy)
- assert(previewTargetFacts[3]=={x} and previewTargetFacts[4]=={y},"target position changed")
- local targetOwner=previewTargetFacts[1]
- assert(targetOwner~={owner} and (targetOwner==63 or Players[{owner}]:GetDiplomacy():IsAtWarWith(targetOwner)==true),"target is not at war")
+ assert(previewTargetFacts[3]=={x} and previewTargetFacts[4]=={y},"target position changed");previewCheckWar()
 end
-local function previewAvailability(mode)
- previewMode=mode
- if previewActorFacts[10]<=0 then return previewRefusal("NO_MOVES") end
- if previewActorFacts[11]==0 then return previewRefusal("NO_ATTACKS_REMAINING") end
-end
-local function previewBind(enemy,city,defenderHP)
- assert((city and "city" or "unit")==previewTargetKind,"target kind changed")
- previewSame(city and previewCityFacts(city) or previewUnitFacts(enemy),previewTargetFacts)
- assert(defenderHP==previewTargetFacts[6],"target HP changed before simulation")
-end
+local function previewAvailability(mode) previewMode=mode;if previewActorFacts[10]<=0 then return previewRefusal("NO_MOVES") end;if previewActorFacts[11]==0 then return previewRefusal("NO_ATTACKS_REMAINING") end end
+local function previewBind(enemy,city,defHP) assert((city and "city" or "unit")==previewTargetKind,"target kind changed");previewSame(city and previewCityFacts(city) or previewUnitFacts(enemy),previewTargetFacts);assert(defHP==previewTargetFacts[6],"target HP changed before simulation") end
 local function previewFinish(mode)
- assert(sameScope(previewScope),"world or turn changed or unavailable")
- assert(UI.IsGameCoreBusy()==false,"core state changed or unavailable")
+ assert(sameScope(previewScope),"world or turn changed or unavailable");assert(UI.IsGameCoreBusy()==false,"core state changed or unavailable")
  assert(attackTargetVisibility({owner},{x},{y})==true,"target visibility changed or unavailable")
- local actor=UnitManager.GetUnit({owner},{unit_id})
- assert(actor,"original actor unavailable")
- local actorFacts=previewUnitFacts(actor)
- actorFacts[10]=actor:GetMovesRemaining();actorFacts[11]=actor:GetAttacksRemaining()
- previewSame(actorFacts,previewActorFacts)
- local target
- if previewTargetKind=="city" then
-  target=CityManager.GetCityAt({x},{y})
-  assert(target,"original city unavailable")
-  previewSame(previewCityFacts(target),previewTargetFacts)
- else
-  assert(CityManager.GetCityAt({x},{y})==nil,"target plot became a city")
-  target=previewFindUnitTarget()
-  previewSame(previewUnitFacts(target),previewTargetFacts)
- end
- local targetOwner=previewTargetFacts[1]
- assert(targetOwner~={owner} and (targetOwner==63 or Players[{owner}]:GetDiplomacy():IsAtWarWith(targetOwner)==true),"target is not at war")
- assert(sameScope(previewScope),"world or turn changed or unavailable")
+ local actor=UnitManager.GetUnit({owner},{unit_id});assert(actor,"original actor unavailable")
+ local af=previewUnitFacts(actor);af[10],af[11]=actor:GetMovesRemaining(),actor:GetAttacksRemaining();previewSame(af,previewActorFacts)
+ if previewTargetKind=="city" then local t=CityManager.GetCityAt({x},{y});assert(t,"original city unavailable");previewSame(previewCityFacts(t),previewTargetFacts)
+ else assert(CityManager.GetCityAt({x},{y})==nil,"target plot became a city");previewSame(previewUnitFacts(previewFindUnitTarget()),previewTargetFacts) end
+ previewCheckWar();assert(sameScope(previewScope),"world or turn changed or unavailable")
  local a,t=previewActorFacts,previewTargetFacts
- return table.concat({{"COMBAT_PREVIEW_BINDING",{json.dumps(token)},mode,
-  a[1],a[2],a[3],a[4],a[7],a[8],a[9],previewTargetKind,
-  t[1],t[2],t[3],t[4],t[7],t[8],t[9],a[6],t[6]}},"|")
+ return table.concat({{"COMBAT_PREVIEW_BINDING",{tok},mode,a[1],a[2],a[3],a[4],a[7],a[8],a[9],previewTargetKind,t[1],t[2],t[3],t[4],t[7],t[8],t[9],a[6],t[6]}},"|")
 end
 '''
 
 
 def parse_binding(lines: list[str], token: str, unit_id: int, x: int, y: int, owner: int) -> dict | None:
-    rows = [line.split('|') for line in lines if line.startswith('COMBAT_PREVIEW_BINDING|')]
-    if len(rows) != 1:
+    p = one_row(lines, 'COMBAT_PREVIEW_BINDING|', 20)
+    if not p or p[1] != token or p[2] not in {'MELEE', 'RANGED', 'BOMBARD'} or p[10] not in {'unit', 'city'}:
         return None
-    p = rows[0]
-    if len(p) != 20 or p[1] != token or p[2] not in {'MELEE', 'RANGED', 'BOMBARD'} or p[10] not in {'unit', 'city'}:
+    idx = (3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17)
+    if any(not re.fullmatch(r'\d+', p[i]) for i in idx):
         return None
-    indices = (3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17)
-    if any(not re.fullmatch(r'\d+', p[i]) for i in indices):
+    n = {i: int(p[i]) for i in idx}
+    if n[3] != owner or n[4] != unit_id or n[7] != owner or n[11] == owner or n[11] > 63 or n[15] != n[11] or (n[13], n[14]) != (x, y):
         return None
-    n = {i: int(p[i]) for i in indices}
-    if (n[3] != owner or n[4] != unit_id or n[7] != owner or n[11] == owner
-        or n[11] > 63 or n[15] != n[11] or (n[13], n[14]) != (x, y)):
+    ent = lambda s, c: {'owner': n[s], 'id': n[s + 1], 'x': n[s + 2], 'y': n[s + 3], 'component': {'player': n[c], 'id': n[c + 1], 'type': n[c + 2]}}
+    ahp, thp = finite_num(p[18]), finite_num(p[19])
+    if ahp is None or thp is None or ahp <= 0 or thp <= 0:
         return None
-    def entity(start: int, component: int) -> dict:
-        return {'owner': n[start], 'id': n[start+1], 'x': n[start+2], 'y': n[start+3],
-                'component': {'player': n[component], 'id': n[component+1], 'type': n[component+2]}}
-    try:
-        actor_hp, target_hp = float(p[18]), float(p[19])
-    except ValueError:
-        return None
-    if not all(math.isfinite(hp) and hp > 0 for hp in (actor_hp, target_hp)):
-        return None
-    return {'mode': p[2], 'attacker': entity(3, 7) | {'hp': actor_hp},
-            'target': entity(11, 15) | {'kind': p[10], 'hp': target_hp}}
+    return {'mode': p[2], 'attacker': ent(3, 7) | {'hp': ahp}, 'target': ent(11, 15) | {'kind': p[10], 'hp': thp}}
 
 
 def parse_refusal(line: str, token: str) -> str | None:
-    fields = line.split('|')
-    allowed = {'NO_MOVES', 'NO_ATTACKS_REMAINING', 'RANGED_TARGET_UNAVAILABLE',
-               'ZOC', 'ATTACK_BLOCKED', 'ATTACK_DEFERRED'}
-    if len(fields) != 4 or fields[0] != 'COMBAT_PREVIEW_INELIGIBLE' or fields[1] != token or fields[2] not in allowed:
+    f = line.split('|')
+    if (len(f) != 4 or f[0] != 'COMBAT_PREVIEW_INELIGIBLE' or f[1] != token
+            or f[2] not in {'NO_MOVES', 'NO_ATTACKS_REMAINING', 'RANGED_TARGET_UNAVAILABLE', 'ZOC', 'ATTACK_BLOCKED', 'ATTACK_DEFERRED'}):
         return None
-    return fields[2] + (': ' + fields[3] if fields[3] else '')
+    return f[2] + (': ' + f[3] if f[3] else '')

@@ -11,23 +11,6 @@ from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua.models import TradeDestination, TraderInfo, TradeRouteStatus
 
 
-def build_trade_capacity_check() -> str:
-    return """
-local me = Game.GetLocalPlayer()
-local tr = Players[me]:GetTrade()
-local cap = tr:GetOutgoingRouteCapacity()
-local active = 0
-for _, city in Players[me]:GetCities():Members() do
-    pcall(function()
-        local routes = city:GetTrade():GetOutgoingRoutes()
-        if routes then active = active + #routes end
-    end)
-end
-print("TRCAP|" .. cap .. "|" .. active)
-print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
-
-
 def build_trade_routes_query() -> str:
     return (LUA_JSON + _LUA_YIELD_LABELS + "\n" + _LUA_FMT_Y + r"""
 local rows,emit=rowSink()

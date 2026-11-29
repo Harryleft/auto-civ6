@@ -91,10 +91,6 @@ def one_row(
     return row
 
 
-def parse_kv(fields) -> dict[str, str]:
-    return dict(f.split(":", 1) for f in fields if ":" in f)
-
-
 def finite_num(text: str, *, minimum: float | None = None, maximum: float | None = None) -> float | None:
     try:
         v = float(text)

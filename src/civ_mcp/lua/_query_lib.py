@@ -8,59 +8,8 @@ from civ_mcp.lua._helpers import SENTINEL
 _BOOL = {"true": True, "false": False}
 
 
-def to_bool(s: str | None) -> bool | None:
-    return _BOOL.get(s) if s is not None else None
-
-
-def to_float(s: str, *, nonneg: bool = False) -> float | None:
-    try:
-        v = float(s)
-        return v if math.isfinite(v) and (not nonneg or v >= 0) else None
-    except (ValueError, TypeError):
-        return None
-
-
-def to_int(s: str, default: int | None = None, *, lo: int | None = None, hi: int | None = None) -> int | None:
-    try:
-        v = int(s)
-    except (ValueError, TypeError):
-        return default
-    if (lo is not None and v < lo) or (hi is not None and v > hi):
-        return default
-    return v
-
-
-def is_digits(s: str) -> bool:
-    return s.isascii() and s.isdigit()
-
-
-def split_xy(s: str) -> tuple[int, int]:
-    a, b = s.split(",")
-    return int(a), int(b)
-
-
-def split_pair(s: str, sep: str = "/") -> tuple[int, int]:
-    if sep in s:
-        a, b = s.split(sep, 1)
-        return int(a), int(b)
-    return 0, 0
-
-
-def split_list(s: str, sep: str = ";") -> list[str]:
-    return [x for x in s.split(sep) if x] if s else []
-
-
 def part(parts: list[str], idx: int, default: str = "") -> str:
     return parts[idx] if len(parts) > idx else default
-
-
-def opt_str(s: str, empty: tuple[str, ...] = ("", "none", "None", "NONE", "?")) -> str | None:
-    return None if s in empty else s
-
-
-def check_id(val: str, prefix: str, msg: str) -> None:
-    if not isinstance(val, str) or not re.fullmatch(rf"{prefix}[A-Z0-9_]+", val):
-        raise ValueError(msg)
 
 
 def end_lua(code: str) -> str:

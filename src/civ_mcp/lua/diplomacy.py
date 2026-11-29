@@ -382,58 +382,6 @@ print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
 
-def build_diplomacy_choices_query(other_player_id: int) -> str:
-    return f"""
-local me = Game.GetLocalPlayer()
-local sid = DiplomacyManager.FindOpenSessionID(me, {other_player_id})
-if sid == nil or sid < 0 then {_bail("ERR:NO_SESSION")} end
-print("SESSION|" .. sid)
-local ctrl = ContextPtr:LookUpControl("/InGame/DiplomacyActionView")
-local isVisible = ctrl and not ctrl:IsHidden() or false
-print("VISIBLE|" .. tostring(isVisible))
-for row in GameInfo.DiplomacySelections() do
-    if string.find(row.Type, "FIRST_MEET") or string.find(row.Type, "GREETING") or string.find(row.Type, "DECLARE_FRIEND") or string.find(row.Type, "DENOUNCE") then
-        local text = Locale.Lookup(row.Text)
-        print("CHOICE|" .. row.Type .. "|" .. row.Key .. "|" .. text)
-    end
-end
-print("{SENTINEL}")
-"""
-
-
-def build_diplomacy_respond(other_player_id: int, response: str) -> str:
-    return f"""
-local me = Game.GetLocalPlayer()
-local sid = DiplomacyManager.FindOpenSessionID(me, {other_player_id})
-if sid == nil or sid < 0 then {_bail("ERR:NO_SESSION")} end
-if "{response}" == "EXIT" then
-    DiplomacyManager.CloseSession(sid)
-    LuaEvents.DiplomacyActionView_ShowIngameUI()
-    pcall(function() Events.HideLeaderScreen() end)
-    print("OK:SESSION_CLOSED")
-    print("{SENTINEL}"); return
-end
-DiplomacyManager.AddResponse(sid, me, "{response}")
-print("OK:RESPONSE_SENT|{response}")
-print("{SENTINEL}")
-"""
-
-
-def build_check_diplomacy_session_state(other_player_id: int) -> str:
-    return f"""
-local me = Game.GetLocalPlayer()
-local sid = DiplomacyManager.FindOpenSessionID(me, {other_player_id})
-if sid and sid >= 0 then
-    print("SESSION_OPEN|" .. sid)
-else
-    pcall(function() LuaEvents.DiplomacyActionView_ShowIngameUI() end)
-    pcall(function() Events.HideLeaderScreen() end)
-    print("SESSION_CLOSED")
-end
-print("{SENTINEL}")
-"""
-
-
 def _build_send_diplo_action(other_player_id: int, action_name: str) -> str:
     session_string_map = {
         "DECLARE_FRIENDSHIP": "DECLARE_FRIEND",
@@ -755,10 +703,6 @@ def parse_deal_options_response(lines: list[str]) -> DealOptions:
     return opts
 
 
-def build_pending_deals_query() -> str:
-    return build_diplomacy_session_query()
-
-
 def _lua_deal_item(from_var: str, item: dict) -> str:
     t = item["type"].upper()
     amount = item.get("amount", 0)
@@ -1053,5 +997,3 @@ def parse_diplomacy_sessions(lines: list[str]) -> DiplomacyContext:
     return result
 
 
-def parse_pending_deals_response(lines: list[str]) -> DiplomacyContext:
-    return parse_diplomacy_sessions(lines)

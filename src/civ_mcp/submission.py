@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -32,63 +31,39 @@ _current: ContextVar[SubmissionTracker | None] = ContextVar("submission_tracker"
 @contextmanager
 def track_submission(tracker: SubmissionTracker) -> Iterator[None]:
     token = _current.set(tracker)
-    try:
-        yield
-    finally:
-        _current.reset(token)
+    try: yield
+    finally: _current.reset(token)
 
 
 @contextmanager
 def audited_observation() -> Iterator[None]:
     tracker = _current.get()
-    if tracker is None:
-        yield
-        return
-    audited_before = tracker.audited
-    tracker.audited = True
+    if tracker is None: yield; return
+    before, tracker.audited = tracker.audited, True
     yield
-    tracker.audited = audited_before
+    tracker.audited = before
 
 
 def begin_preparation() -> None:
-    tracker = _current.get()
-    if tracker is not None:
-        tracker.audited = True
-
+    if (t := _current.get()) is not None: t.audited = True
 
 def current_journal_id() -> int | None:
-    tracker = _current.get()
-    return tracker.journal_id if tracker is not None else None
-
+    return t.journal_id if (t := _current.get()) is not None else None
 
 def enter_submission(*, external: bool = False) -> int | None:
-    tracker = _current.get()
-    return tracker.enter(external=external) if tracker is not None else None
-
+    return t.enter(external=external) if (t := _current.get()) is not None else None
 
 def enter_untracked_send() -> None:
-    tracker = _current.get()
-    if tracker is not None and tracker.journal_id is not None and not tracker.audited:
-        tracker.enter()
-
+    if (t := _current.get()) is not None and t.journal_id is not None and not t.audited: t.enter()
 
 def continue_submission(journal_id: int | None) -> None:
-    tracker = _current.get()
-    if tracker is None:
-        return
-    if journal_id is None or tracker.journal_id == journal_id:
-        tracker.enter()
-    else:
-        tracker.continued.add(journal_id)
-
+    if (t := _current.get()) is None: return
+    if journal_id is None or t.journal_id == journal_id: t.enter()
+    else: t.continued.add(journal_id)
 
 def observe_submission(journal_id: int | None) -> None:
-    tracker = _current.get()
-    if tracker is not None and journal_id is not None and tracker.journal_id != journal_id:
-        tracker.continued.add(journal_id)
-
+    if (t := _current.get()) is not None and journal_id is not None and t.journal_id != journal_id:
+        t.continued.add(journal_id)
 
 def complete_submission(journal_id: int | None) -> None:
-    tracker = _current.get()
-    if tracker is not None and journal_id is not None:
-        tracker.completed.add(journal_id)
+    if (t := _current.get()) is not None and journal_id is not None: t.completed.add(journal_id)
