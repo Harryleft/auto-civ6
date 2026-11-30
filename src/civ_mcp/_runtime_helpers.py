@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import re
-from pathlib import Path
 
 HEX32_RE = re.compile(r"[0-9a-f]{32}")
 HEX64_RE = re.compile(r"[0-9a-f]{64}")
@@ -22,17 +20,9 @@ def is_int(value: object, lo: int | None = None, hi: int | None = None) -> bool:
     return type(value) is int and (lo is None or value >= lo) and (hi is None or value <= hi)
 
 
-def is_finite_num(value: object) -> bool:
-    return type(value) in (int, float) and math.isfinite(value)
-
-
-def dumps_json(obj: object, *, sort_keys: bool = False, indent: int | None = None, compact: bool = False) -> str:
-    kw: dict = {"ensure_ascii": False, "allow_nan": False, "sort_keys": sort_keys}
-    if indent is not None:
-        kw["indent"] = indent
-    elif compact:
-        kw["separators"] = (",", ":")
-    return json.dumps(obj, **kw)
+def dumps_json(obj: object, *, sort_keys: bool = False, compact: bool = False) -> str:
+    return json.dumps(obj, ensure_ascii=False, allow_nan=False, sort_keys=sort_keys,
+                      separators=(",", ":") if compact else None)
 
 
 def sha256_json(obj: object) -> str:
@@ -45,12 +35,3 @@ def tagged_values(rows: list[str], prefix: str) -> list[str]:
 
 def tagged_parts(rows: list[str], prefix: str) -> list[list[str]]:
     return [row.split("|") for row in rows if row.startswith(prefix)]
-
-
-def fmt_num(value: object, *, strip_dot0: bool = False) -> str:
-    if value is None:
-        return "unknown"
-    text = str(value)
-    return text.removesuffix(".0") if strip_dot0 else text
-
-

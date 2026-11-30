@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import sys
 
-from reader import CORE_RELATIONSHIPS, PRIMARY, TOPIC_NAMES, VERSION_KEYS, check_snapshot
+from reader import CORE_RELATIONSHIPS, PRIMARY, TOPIC_NAMES, VERSION_KEYS, check_snapshot, has_schema_v1
 
 UNLOCKS = {'Units': 'UnitType', 'Buildings': 'BuildingType', 'Districts': 'DistrictType', 'Improvements': 'ImprovementType', 'Projects': 'ProjectType', 'Policies': 'PolicyType', 'Governments': 'GovernmentType', 'Resources': 'ResourceType', 'Routes': 'RouteType'}
 OPTIONAL_TABLES = tuple(UNLOCKS) + ('Districts_XP2', 'District_RequiredFeatures', 'District_ValidTerrains', 'DistrictReplaces', 'District_CitizenYieldChanges', 'GovernmentSlots', 'Government_SlotCounts', 'ResolutionEffects', 'CivilizationTraits', 'LeaderTraits', 'CivilopediaPages', 'CivilopediaPageChapterParagraphs', 'GlobalParameters')
@@ -64,7 +64,7 @@ def definitions(root):
         if not path.is_file():
             continue
         data = json.loads(path.read_text(encoding='utf-8'))
-        if not isinstance(data, dict) or data.get('schema_version') != 1 or data.get('topic') != topic or not isinstance(data.get('cards'), list):
+        if not isinstance(data, dict) or not has_schema_v1(data) or data.get('topic') != topic or not isinstance(data.get('cards'), list):
             raise ValueError('invalid topic definition: ' + topic)
         result[topic] = data['cards']
     return result

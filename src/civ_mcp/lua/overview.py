@@ -180,7 +180,7 @@ print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
 
-def _gameover_check_lua() -> str:
+def build_gameover_check() -> str:
     return LUA_JSON + r'''
 local rows,emit=rowSink()
 local function done()
@@ -240,12 +240,7 @@ done()
 '''.replace("{SENTINEL}", SENTINEL)
 
 
-def build_gameover_check_gamecore() -> str:
-    return _gameover_check_lua()
-
-
-def build_gameover_check() -> str:
-    return _gameover_check_lua()
+build_gameover_check_gamecore = build_gameover_check
 
 
 def _gameover_rows(lines: list[str], *, strict: bool = False) -> list[list]:
@@ -308,12 +303,8 @@ _MAIN_FIELDS = (
 )
 
 
-def _overview_rows(lines: list[str]) -> list[list]:
-    return decode_rows(lines, "OVERVIEW_JSON")
-
-
 def parse_overview_response(lines: list[str]) -> GameOverview:
-    records = _overview_rows(lines)
+    records = decode_rows(lines, "OVERVIEW_JSON")
     if not records:
         raise ValueError("Empty overview response")
     parts = records[0][1:]

@@ -1,669 +1,306 @@
 from __future__ import annotations
 
+import json
 import re
 
 from civ_mcp.lua._helpers import SENTINEL, _bail, _bail_lua
 from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
-from civ_mcp.lua.models import (
-    AgendaInfo,
-    CivInfo,
-    DealItem,
-    DealOptions,
-    DiplomacyModifier,
-    DiplomacySession,
-    DiplomacyContext,
-    PendingDeal,
-    TestTradeItem,
-    TestTradeResult,
-    TradeableCity,
-    VisibleCity,
-)
-
+from civ_mcp.lua._query_lib import LUA_CITY_CENTER, LUA_CIV_IDS, LUA_INT, LUA_READ_SAFE, end_lua
+from civ_mcp.lua.models import (AgendaInfo, CivInfo, DealItem, DealOptions, DiplomacyContext,
+                                DiplomacyModifier, DiplomacySession, PendingDeal, TestTradeItem,
+                                TestTradeResult, TradeableCity, VisibleCity)
 
 _LUA_READ = LUA_JSON + "local rows,emit=rowSink()\n"
-
-
 _LUA_ALLIANCE_ELIGIBILITY = '''
 local function nativeAllianceEligibility(diplo,target,key)
-    local ok,valid,reason=pcall(function()
-        local alliance=GameInfo.Alliances and GameInfo.Alliances[key]
-        if not alliance or alliance.AllianceType~=key or not integer(alliance.Index) or alliance.Index<0 then
-            return nil,"UNKNOWN_ALLIANCE_TYPE"
-        end
-        local actionType="DIPLOACTION_"..key
-        local action=GameInfo.DiplomaticActions and GameInfo.DiplomaticActions[actionType]
-        local binding=GameInfo.DiplomaticActions_XP1 and GameInfo.DiplomaticActions_XP1[actionType]
-        if not action or action.DiplomaticActionType~=actionType or not integer(action.Hash)
-            or not binding or binding.DiplomaticActionType~=actionType or binding.AllianceType~=key then
-            return nil,"ALLIANCE_ACTION_UNAVAILABLE"
-        end
-        local eligible=diplo:IsDiplomaticActionValid(actionType,target,true)
-        if type(eligible)~="boolean" then return nil,"ALLIANCE_ELIGIBILITY_UNKNOWN" end
-        return eligible,eligible and "" or "ALLIANCE_NOT_ELIGIBLE"
-    end)
-    if not ok then return nil,"ALLIANCE_ELIGIBILITY_UNKNOWN" end
-    return valid,reason
+ local ok,valid,reason=pcall(function()
+  local a=GameInfo.Alliances and GameInfo.Alliances[key]
+  if not a or a.AllianceType~=key or not integer(a.Index) or a.Index<0 then return nil,"UNKNOWN_ALLIANCE_TYPE" end
+  local at="DIPLOACTION_"..key; local act=GameInfo.DiplomaticActions and GameInfo.DiplomaticActions[at]; local b=GameInfo.DiplomaticActions_XP1 and GameInfo.DiplomaticActions_XP1[at]
+  if not act or act.DiplomaticActionType~=at or not integer(act.Hash) or not b or b.DiplomaticActionType~=at or b.AllianceType~=key then return nil,"ALLIANCE_ACTION_UNAVAILABLE" end
+  local el=diplo:IsDiplomaticActionValid(at,target,true); if type(el)~="boolean" then return nil,"ALLIANCE_ELIGIBILITY_UNKNOWN" end
+  return el,el and "" or "ALLIANCE_NOT_ELIGIBLE"
+ end); if not ok then return nil,"ALLIANCE_ELIGIBILITY_UNKNOWN" end; return valid,reason
 end
 local function anyNativeAllianceEligible(diplo,owner,target)
-    local ok,eligible=pcall(function()
-        if diplo:IsAtWarWith(target)~=false then return false end
-        local friends=matchesRelationship(nativeRelationship(target,owner),"DIPLO_STATE_DECLARED_FRIEND",
-            DiplomaticStates and DiplomaticStates.DECLARED_FRIEND)
-        if friends~=true then return false end
-        for _,kind in ipairs({"RESEARCH","CULTURAL","ECONOMIC","MILITARY","RELIGIOUS"}) do
-            if nativeAllianceEligibility(diplo,target,"ALLIANCE_"..kind)==true then return true end
-        end
-        return false
-    end)
-    return ok and eligible==true
+ local ok,el=pcall(function()
+  if diplo:IsAtWarWith(target)~=false or matchesRelationship(nativeRelationship(target,owner),"DIPLO_STATE_DECLARED_FRIEND",DiplomaticStates and DiplomaticStates.DECLARED_FRIEND)~=true then return false end
+  for _,k in ipairs({"RESEARCH","CULTURAL","ECONOMIC","MILITARY","RELIGIOUS"}) do if nativeAllianceEligibility(diplo,target,"ALLIANCE_"..k)==true then return true end end; return false
+ end); return ok and el==true
 end
 '''
 
 
+def _native_relationship_lua() -> str:
+    return LUA_INT + (
+        'local function nativeRelationship(player,other) local ok,row=pcall(function() '
+        'local idx=Players[player]:GetDiplomaticAI():GetDiplomaticStateIndex(other); if not integer(idx) then return nil end; '
+        'local r=GameInfo.DiplomaticStates[idx]; if not r or type(r.StateType)~="string" or not integer(r.Hash) then return nil end; return r end); '
+        'return ok and row or nil end\n'
+        'local function matchesRelationship(row,st,sh) if not row or not integer(sh) then return nil end; '
+        'if row.StateType==st and row.Hash==sh then return true end; if row.StateType==st or row.Hash==sh then return nil end; return false end\n'
+    )
+
+
 def build_diplomacy_query() -> str:
-    return _native_relationship_lua() + _LUA_ALLIANCE_ELIGIBILITY + _LUA_READ + """
-local me = Game.GetLocalPlayer()
-local pDiplo = Players[me]:GetDiplomacy()
-local pVis = PlayersVisibility[me]
-local states = {"ALLIED","DECLARED_FRIEND","FRIENDLY","NEUTRAL","UNFRIENDLY","DENOUNCED","WAR"}
-local checkActions = {"DIPLOACTION_DIPLOMATIC_DELEGATION","DIPLOACTION_DECLARE_FRIENDSHIP","DIPLOACTION_DENOUNCE","DIPLOACTION_RESIDENT_EMBASSY","DIPLOACTION_OPEN_BORDERS"}
-for i = 0, 62 do
-    if i ~= me and Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() then
-        local cfg = PlayerConfigurations[i]
-        local civName = Locale.Lookup(cfg:GetCivilizationShortDescription())
-        local leaderName = Locale.Lookup(cfg:GetLeaderName())
-        if pDiplo:HasMet(i) then
-            local civilizationType, leaderType = "", ""
-            pcall(function()
-                local value = cfg:GetCivilizationTypeName()
-                if type(value) == "string" and value:match("^CIVILIZATION_[A-Z0-9_]+$") then civilizationType = value end
-            end)
-            pcall(function()
-                local value = cfg:GetLeaderTypeName()
-                if type(value) == "string" and value:match("^LEADER_[A-Z0-9_]+$") then leaderType = value end
-            end)
-            emit("IDENTITY", i, civilizationType, leaderType)
-            local ai = Players[i]:GetDiplomaticAI()
-            local stateIdx = ai:GetDiplomaticStateIndex(me)
-            local stateName = states[stateIdx + 1] or tostring(stateIdx)
-            local grievances = pDiplo:GetGrievancesAgainst(i)
-            local vis = pDiplo:GetVisibilityOn(i)
-            emit("CIV", i, civName, leaderName, true, pDiplo:IsAtWarWith(i), stateName, grievances, vis,
-                pDiplo:HasDelegationAt(i), pDiplo:HasEmbassyAt(i),
-                Players[i]:GetDiplomacy():HasDelegationAt(me), Players[i]:GetDiplomacy():HasEmbassyAt(me))
-            local okMil, milStr = pcall(function() return Players[i]:GetStats():GetMilitaryStrength() end)
-            local okMyMil, myMilStr = pcall(function() return Players[me]:GetStats():GetMilitaryStrength() end)
-            if okMil and okMyMil then emit("MILITARY", i, milStr or 0, myMilStr or 0) end
-            local nCivCities = 0
-            for _, ec in Players[i]:GetCities():Members() do
-                nCivCities = nCivCities + 1
-                local ecx, ecy = ec:GetX(), ec:GetY()
-                if pVis:IsRevealed(ecx, ecy) then
-                    local ecName = Locale.Lookup(ec:GetName())
-                    local ecPop = ec:GetPopulation()
-                    local ecLoy, ecLoyPT = 100, 0
-                    local ecCult = ec:GetCulturalIdentity()
-                    if ecCult then ecLoy = ecCult:GetLoyalty(); ecLoyPT = ecCult:GetLoyaltyPerTurn() end
-                    local ecWalls, ecDef = 0, 0
-                    pcall(function()
-                        for _, d in ec:GetDistricts():Members() do
-                            local di = GameInfo.Districts[d:GetType()]
-                            if di and di.DistrictType == "DISTRICT_CITY_CENTER" then
-                                ecWalls = d:GetMaxDamage(DefenseTypes.DISTRICT_OUTER) or 0
-                                ecDef = ec:GetStrengthValue() or 0
-                                break
-                            end
-                        end
-                    end)
-                    emit("ECITY", i, ecName:gsub("|","/"), ecx, ecy, ecPop, ecLoy, ecLoyPT, ecWalls, ecDef)
-                end
-            end
-            emit("CIVCITIES", i, nCivCities)
-            local mods = ai:GetDiplomaticModifiers(me)
-            if mods then
-                for _, mod in ipairs(mods) do
-                    local txt = tostring(mod.Text):gsub("|", "/")
-                    emit("MOD", i, mod.Score, txt)
-                end
-            end
-            if stateIdx == 0 then
-                local ok3, aType = pcall(function() return pDiplo:GetAllianceType(i) end)
-                if ok3 and aType and aType >= 0 then
-                    local aNames = {"RESEARCH","CULTURAL","ECONOMIC","MILITARY","RELIGIOUS"}
-                    local aLevel = 1
-                    pcall(function() aLevel = pDiplo:GetAllianceLevel(i) or 1 end)
-                    emit("ALLIANCE", i, aNames[aType+1] or tostring(aType), aLevel)
-                end
-            end
-            local avail = {}
-            for _, aName in ipairs(checkActions) do
-                local ok2, valid = pcall(function() return pDiplo:IsDiplomaticActionValid(aName, i, false) end)
-                if ok2 and valid then
-                    local label = aName:gsub("DIPLOACTION_", "")
-                    if label == "OPEN_BORDERS" then label = "Open Borders (via propose_trade)" end
-                    table.insert(avail, label)
-                end
-            end
-            if anyNativeAllianceEligible(pDiplo,me,i) then table.insert(avail,"MAKE_ALLIANCE") end
-            if not pDiplo:IsAtWarWith(i) then
-                local canWar = false
-                pcall(function() canWar = pDiplo:CanDeclareWarOn(i) end)
-                if canWar then table.insert(avail, "DECLARE_WAR") end
-            end
-            if #avail > 0 then emit("ACTIONS", i, A(avail)) end
-            local okAg, agendas = pcall(function() return Players[i]:GetAgendaTypes() end)
-            if okAg and agendas then
-                local histSet = {}
-                for ha in GameInfo.HistoricalAgendas() do
-                    if ha.LeaderType == leaderType then
-                        local aDef = GameInfo.Agendas[ha.AgendaType]
-                        if aDef then histSet[aDef.Index] = true end
-                    end
-                end
-                local vis = pDiplo:GetVisibilityOn(i)
-                for _, agIdx in ipairs(agendas) do
-                    local aDef = GameInfo.Agendas[agIdx]
-                    if aDef then
-                        local isHist = histSet[agIdx] or false
-                        if isHist then
-                            emit("AGENDA", i, "HISTORICAL", Locale.Lookup(aDef.Name), Locale.Lookup(aDef.Description))
-                        elseif vis >= 3 then
-                            emit("AGENDA", i, "HIDDEN", Locale.Lookup(aDef.Name), Locale.Lookup(aDef.Description))
-                        else
-                            emit("AGENDA", i, "HIDDEN", "???", "Requires Secret diplomatic visibility (spy or alliance)")
-                        end
-                    end
-                end
-            end
-            local okPact, hasPact = pcall(function() return Players[i]:GetDiplomacy():HasDefensivePact(me) end)
-            if okPact and hasPact then emit("PACT", i, "DEFENSIVE") end
-        else
-            emit("CIV", i, "Unmet Civilization", "Unknown Leader", false, pDiplo:IsAtWarWith(i),
-                "UNKNOWN", 0, 0, false, false, false, false)
-        end
+    return end_lua(_native_relationship_lua() + _LUA_ALLIANCE_ELIGIBILITY + LUA_READ_SAFE + LUA_CIV_IDS + LUA_CITY_CENTER + _LUA_READ + """
+local me=Game.GetLocalPlayer(); local pDiplo=Players[me]:GetDiplomacy(); local pVis=PlayersVisibility[me]
+local states={"ALLIED","DECLARED_FRIEND","FRIENDLY","NEUTRAL","UNFRIENDLY","DENOUNCED","WAR"}
+local checkActions={"DIPLOACTION_DIPLOMATIC_DELEGATION","DIPLOACTION_DECLARE_FRIENDSHIP","DIPLOACTION_DENOUNCE","DIPLOACTION_RESIDENT_EMBASSY","DIPLOACTION_OPEN_BORDERS"}
+local aNames={"RESEARCH","CULTURAL","ECONOMIC","MILITARY","RELIGIOUS"}
+for i=0,62 do
+ if i~=me and Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() then
+  local cfg=PlayerConfigurations[i]; local civName=Locale.Lookup(cfg:GetCivilizationShortDescription()); local leaderName=Locale.Lookup(cfg:GetLeaderName())
+  if pDiplo:HasMet(i) then
+   local civType,leaderType=_civIds(cfg); emit("IDENTITY",i,civType,leaderType)
+   local ai=Players[i]:GetDiplomaticAI(); local stateIdx=ai:GetDiplomaticStateIndex(me); local vis=pDiplo:GetVisibilityOn(i)
+   emit("CIV",i,civName,leaderName,true,pDiplo:IsAtWarWith(i),states[stateIdx+1] or tostring(stateIdx),pDiplo:GetGrievancesAgainst(i),vis,
+    pDiplo:HasDelegationAt(i),pDiplo:HasEmbassyAt(i),Players[i]:GetDiplomacy():HasDelegationAt(me),Players[i]:GetDiplomacy():HasEmbassyAt(me))
+   local m1,m2=observed(function() return Players[i]:GetStats():GetMilitaryStrength() or 0 end),observed(function() return Players[me]:GetStats():GetMilitaryStrength() or 0 end)
+   if m1 and m2 then emit("MILITARY",i,m1,m2) end
+   local nCities=0
+   for _,ec in Players[i]:GetCities():Members() do
+    nCities=nCities+1; local ecx,ecy=ec:GetX(),ec:GetY()
+    if pVis:IsRevealed(ecx,ecy) then
+     local ecCult=ec:GetCulturalIdentity(); local ecLoy,ecLoyPT=(ecCult and ecCult:GetLoyalty() or 100),(ecCult and ecCult:GetLoyaltyPerTurn() or 0)
+     local ecWalls,ecDef=0,0
+     pcall(function() local d=_cityCenter(ec); if d then ecWalls=d:GetMaxDamage(DefenseTypes.DISTRICT_OUTER) or 0; ecDef=ec:GetStrengthValue() or 0 end end)
+     emit("ECITY",i,Locale.Lookup(ec:GetName()):gsub("|","/"),ecx,ecy,ec:GetPopulation(),ecLoy,ecLoyPT,ecWalls,ecDef)
     end
-end
-for i = 0, 62 do
-    if i ~= me and Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() and pDiplo:HasMet(i) then
-        for j = i+1, 62 do
-            if j ~= me and Players[j] and Players[j]:IsAlive() and Players[j]:IsMajor() and pDiplo:HasMet(j) then
-                local okP, hp = pcall(function() return Players[i]:GetDiplomacy():HasDefensivePact(j) end)
-                if okP and hp then emit("PACT", i, j, "DEFENSIVE") end
-            end
-        end
+   end
+   emit("CIVCITIES",i,nCities)
+   local mods=ai:GetDiplomaticModifiers(me); if mods then for _,m in ipairs(mods) do emit("MOD",i,m.Score,tostring(m.Text):gsub("|","/")) end end
+   if stateIdx==0 then local aT=observed(function() return pDiplo:GetAllianceType(i) end); if aT and aT>=0 then emit("ALLIANCE",i,aNames[aT+1] or tostring(aT),observed(function() return pDiplo:GetAllianceLevel(i) end) or 1) end end
+   local avail={}
+   for _,an in ipairs(checkActions) do
+    if observed(function() return pDiplo:IsDiplomaticActionValid(an,i,false) end) then
+     local lb=an:gsub("DIPLOACTION_",""); avail[#avail+1]=(lb=="OPEN_BORDERS" and "Open Borders (via propose_trade)" or lb)
     end
+   end
+   if anyNativeAllianceEligible(pDiplo,me,i) then avail[#avail+1]="MAKE_ALLIANCE" end
+   if not pDiplo:IsAtWarWith(i) and observed(function() return pDiplo:CanDeclareWarOn(i) end) then avail[#avail+1]="DECLARE_WAR" end
+   if #avail>0 then emit("ACTIONS",i,A(avail)) end
+   local agendas=observed(function() return Players[i]:GetAgendaTypes() end)
+   if agendas then
+    local hist={}; for ha in GameInfo.HistoricalAgendas() do if ha.LeaderType==leaderType then local a=GameInfo.Agendas[ha.AgendaType]; if a then hist[a.Index]=true end end end
+    for _,agIdx in ipairs(agendas) do local a=GameInfo.Agendas[agIdx]; if a then
+     if hist[agIdx] then emit("AGENDA",i,"HISTORICAL",Locale.Lookup(a.Name),Locale.Lookup(a.Description))
+     elseif vis>=3 then emit("AGENDA",i,"HIDDEN",Locale.Lookup(a.Name),Locale.Lookup(a.Description))
+     else emit("AGENDA",i,"HIDDEN","???","Requires Secret diplomatic visibility (spy or alliance)") end
+    end end
+   end
+   if observed(function() return Players[i]:GetDiplomacy():HasDefensivePact(me) end) then emit("PACT",i,"DEFENSIVE") end
+  else emit("CIV",i,"Unmet Civilization","Unknown Leader",false,pDiplo:IsAtWarWith(i),"UNKNOWN",0,0,false,false,false,false) end
+ end
 end
-print("DIPLOMACY_JSON|"..encode({schema_version=1,rows=rows}))
-print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+for i=0,62 do if i~=me and Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() and pDiplo:HasMet(i) then
+ for j=i+1,62 do if j~=me and Players[j] and Players[j]:IsAlive() and Players[j]:IsMajor() and pDiplo:HasMet(j)
+  and observed(function() return Players[i]:GetDiplomacy():HasDefensivePact(j) end) then emit("PACT",i,j,"DEFENSIVE") end end
+end end
+print("DIPLOMACY_JSON|"..encode({schema_version=1,rows=rows}))""")
 
 
 _LUA_DIPLOMACY_CONTEXT = """
-local me = Game.GetLocalPlayer()
+local me=Game.GetLocalPlayer()
 local function readDiplomacyContext()
-    local c = {status="UNKNOWN", reason="SESSION_READ_FAILED", sessions={}}
-    local seen, candidates = {}, {}
-    local okScan = pcall(function()
-        for i = 0, 62 do
-            if i ~= me and Players[i] then
-                local sid = DiplomacyManager.FindOpenSessionID(me, i)
-                if sid ~= nil then
-                    if type(sid) ~= "number" then error("invalid session id") end
-                    if sid >= 0 then
-                        if not seen[sid] then
-                            seen[sid] = {sid=sid, players={}}
-                            candidates[#candidates + 1] = seen[sid]
-                        end
-                        seen[sid].players[i] = true
-                    end
-                end
-            end
-        end
-    end)
-    if not okScan then return c end
-    if #candidates == 0 then c.status="NONE"; c.reason="NO_OPEN_SESSION"; return c end
-    local invalidPair = false
-    for _, candidate in ipairs(candidates) do
-        local ok, other, incoming = pcall(function()
-            local info = DiplomacyManager.GetSessionInfo(candidate.sid)
-            local from, to = info.FromPlayer, info.ToPlayer
-            if type(from) ~= "number" or type(to) ~= "number" then return nil end
-            local other = from == me and to or (to == me and from or nil)
-            if other == me or not candidate.players[other] then return nil end
-            return other, from == other and to == me
-        end)
-        if ok and other ~= nil then
-            c.sessions[#c.sessions + 1] = {sid=candidate.sid, other=other, incoming=incoming}
-        else invalidPair = true end
-    end
-    if #candidates ~= 1 then
-        local ok, selected = pcall(function()
-            if ContextPtr:GetID() ~= "DiplomacyActionView" then return nil end
-            return GetSelectedPlayerID()
-        end)
-        local active = nil
-        if ok and type(selected) == "number" and not invalidPair then
-            for _, item in ipairs(c.sessions) do
-                if item.other == selected then
-                    if active then c.reason="MULTIPLE_SESSIONS"; return c end
-                    active = item
-                end
-            end
-        end
-        if not active then c.reason="MULTIPLE_SESSIONS"; return c end
-        c.sessions = {active}
-    end
-    if invalidPair then c.reason="SESSION_PARTICIPANTS_UNKNOWN"; return c end
-    local session = c.sessions[1]
-    c.other = session.other
-    local function visible(path)
-        local ok, hidden = pcall(function()
-            local control = ContextPtr:LookUpControl(path)
-            if not control then return nil end
-            return control:IsHidden()
-        end)
-        if not ok or type(hidden) ~= "boolean" then return nil end
-        return not hidden
-    end
-    local dealVisible = visible("/InGame/DiplomacyDealView")
-    local actionVisible = visible("/InGame/DiplomacyActionView")
-    local conversationVisible = visible("/InGame/DiplomacyActionView/ConversationContainer")
-    if dealVisible == nil or actionVisible == nil or conversationVisible == nil then
-        c.reason="VIEW_UNAVAILABLE"; return c
-    end
-    if dealVisible then
-        if actionVisible and conversationVisible then c.reason="CONFLICTING_VIEWS"; return c end
-        if not session.incoming then c.reason="OUTGOING_SESSION"; return c end
-        local ok, deal = pcall(function()
-            local deal = DealManager.GetWorkingDeal(DealDirection.INCOMING, me, c.other)
-            if not deal or deal:IsValid() ~= true then return nil end
-            local count = deal:GetItemCount()
-            if type(count) ~= "number" or count <= 0 then return nil end
-            return deal
-        end)
-        if not ok or not deal then c.reason="INCOMING_UNAVAILABLE"; return c end
-        c.status="INCOMING"; c.reason="CURRENT_INCOMING_VIEW"; c.deal=deal
-    elseif actionVisible and conversationVisible then
-        c.status="DIALOGUE"; c.reason="CURRENT_DIALOGUE_VIEW"
-    else
-        c.reason="NO_CURRENT_VIEW"
-    end
-    return c
+ local c={status="UNKNOWN",reason="SESSION_READ_FAILED",sessions={}}; local seen,cands={},{}
+ local okScan=pcall(function() for i=0,62 do if i~=me and Players[i] then local sid=DiplomacyManager.FindOpenSessionID(me,i)
+  if sid~=nil then if type(sid)~="number" then error("invalid session id") end
+   if sid>=0 then if not seen[sid] then seen[sid]={sid=sid,players={}}; cands[#cands+1]=seen[sid] end; seen[sid].players[i]=true end
+  end
+ end end end)
+ if not okScan then return c end
+ if #cands==0 then c.status="NONE"; c.reason="NO_OPEN_SESSION"; return c end
+ local badPair=false
+ for _,cand in ipairs(cands) do
+  local ok,other,inc=pcall(function()
+   local info=DiplomacyManager.GetSessionInfo(cand.sid); local f,t=info.FromPlayer,info.ToPlayer
+   if type(f)~="number" or type(t)~="number" then return nil end
+   local o=f==me and t or (t==me and f or nil); if o==me or not cand.players[o] then return nil end; return o,f==o and t==me
+  end)
+  if ok and other~=nil then c.sessions[#c.sessions+1]={sid=cand.sid,other=other,incoming=inc} else badPair=true end
+ end
+ if #cands~=1 then
+  local ok,sel=pcall(function() if ContextPtr:GetID()~="DiplomacyActionView" then return nil end; return GetSelectedPlayerID() end); local act=nil
+  if ok and type(sel)=="number" and not badPair then for _,it in ipairs(c.sessions) do if it.other==sel then if act then c.reason="MULTIPLE_SESSIONS"; return c end; act=it end end end
+  if not act then c.reason="MULTIPLE_SESSIONS"; return c end; c.sessions={act}
+ end
+ if badPair then c.reason="SESSION_PARTICIPANTS_UNKNOWN"; return c end
+ local sess=c.sessions[1]; c.other=sess.other
+ local function vis(path)
+  local ok,hid=pcall(function() local ctrl=ContextPtr:LookUpControl(path); if not ctrl then return nil end; return ctrl:IsHidden() end)
+  if not ok or type(hid)~="boolean" then return nil end; return not hid
+ end
+ local dV,aV,cV=vis("/InGame/DiplomacyDealView"),vis("/InGame/DiplomacyActionView"),vis("/InGame/DiplomacyActionView/ConversationContainer")
+ if dV==nil or aV==nil or cV==nil then c.reason="VIEW_UNAVAILABLE"; return c end
+ if dV then
+  if aV and cV then c.reason="CONFLICTING_VIEWS"; return c end
+  if not sess.incoming then c.reason="OUTGOING_SESSION"; return c end
+  local ok,deal=pcall(function()
+   local d=DealManager.GetWorkingDeal(DealDirection.INCOMING,me,c.other); if not d or d:IsValid()~=true then return nil end
+   local cnt=d:GetItemCount(); if type(cnt)~="number" or cnt<=0 then return nil end; return d
+  end)
+  if not ok or not deal then c.reason="INCOMING_UNAVAILABLE"; return c end
+  c.status="INCOMING"; c.reason="CURRENT_INCOMING_VIEW"; c.deal=deal
+ elseif aV and cV then c.status="DIALOGUE"; c.reason="CURRENT_DIALOGUE_VIEW"
+ else c.reason="NO_CURRENT_VIEW" end; return c
 end
-local context = readDiplomacyContext()
+local context=readDiplomacyContext()
 """
 
 
 def build_diplomacy_session_query() -> str:
-    return _LUA_DIPLOMACY_CONTEXT + _LUA_READ + r"""
+    return end_lua(_LUA_DIPLOMACY_CONTEXT + _LUA_READ + r"""
 local function text(path)
-    local ok, value = pcall(function()
-        local control = ContextPtr:LookUpControl(path)
-        if not control or control:IsHidden() then return "" end
-        return control:GetText()
-    end)
-    return ok and type(value) == "string" and value:gsub("[|\r\n]", " ") or ""
+ local ok,v=pcall(function() local c=ContextPtr:LookUpControl(path); if not c or c:IsHidden() then return "" end; return c:GetText() end)
+ return ok and type(v)=="string" and v:gsub("[|\r\n]"," ") or ""
 end
-local function agreementName(item,subType,valueType)
-    local known=DealAgreementTypes or {}
-    if known.OPEN_BORDERS~=nil and subType==known.OPEN_BORDERS then return "Open Borders" end
-    if known.JOINT_WAR~=nil and subType==known.JOINT_WAR then return "Joint War" end
-    if known.ALLIANCE~=nil and subType==known.ALLIANCE then
-        local names={"Research","Cultural","Economic","Military","Religious"}
-        return (names[valueType+1] or "Unknown") .. " Alliance"
-    end
-    local function localized(getKey)
-        local ok,key=pcall(getKey)
-        if not ok or type(key)~="string" or key=="" then return nil end
-        local readable,label=pcall(function() return Locale.Lookup(key) end)
-        if readable and type(label)=="string" and label~="" then return label end
-    end
-    local label=localized(function() return item:GetSubTypeNameID() end)
-        or localized(function() return GameInfo.DiplomaticActions[subType].Name end)
-    return label or ("Unknown Agreement (subtype:" .. tostring(subType) .. ", value:" .. tostring(valueType) .. ")")
+local function agreementName(item,st,vt)
+ local k=DealAgreementTypes or {}
+ if k.OPEN_BORDERS~=nil and st==k.OPEN_BORDERS then return "Open Borders" end
+ if k.JOINT_WAR~=nil and st==k.JOINT_WAR then return "Joint War" end
+ if k.ALLIANCE~=nil and st==k.ALLIANCE then return (({"Research","Cultural","Economic","Military","Religious"})[vt+1] or "Unknown").." Alliance" end
+ local function loc(fn) local ok,key=pcall(fn); if not ok or type(key)~="string" or key=="" then return nil end; local okL,lb=pcall(Locale.Lookup,key); if okL and type(lb)=="string" and lb~="" then return lb end end
+ return loc(function() return item:GetSubTypeNameID() end) or loc(function() return GameInfo.DiplomaticActions[st].Name end) or ("Unknown Agreement (subtype:"..tostring(st)..", value:"..tostring(vt)..")")
 end
-local dialogue, reason, buttons = "", "", {}
-if context.status == "DIALOGUE" then
-    dialogue = text("/InGame/DiplomacyActionView/LeaderResponseText")
-    reason = text("/InGame/DiplomacyActionView/LeaderReasonText")
-    for _, path in ipairs({
-        "/InGame/DiplomacyActionView/SelectionStack/Selection1Button/SelectionText",
-        "/InGame/DiplomacyActionView/SelectionStack/Selection2Button/SelectionText",
-    }) do
-        local ok, visible = pcall(function()
-            local control = ContextPtr:LookUpControl(path)
-            return control and not control:GetParent():IsHidden()
-        end)
-        if ok and visible then local value=text(path); if value ~= "" then buttons[#buttons+1]=value end end
-    end
-    local ok, goodbye = pcall(function()
-        local control = ContextPtr:LookUpControl("/InGame/DiplomacyActionView/GoodbyeButton")
-        return control and not control:IsHidden()
-    end)
-    if ok and goodbye then buttons[#buttons+1]="GOODBYE" end
-elseif context.status == "INCOMING" then
-    dialogue = text("/InGame/DiplomacyDealView/LeaderResponseText")
+local dialogue,reason,buttons="","",{}
+if context.status=="DIALOGUE" then
+ dialogue,reason=text("/InGame/DiplomacyActionView/LeaderResponseText"),text("/InGame/DiplomacyActionView/LeaderReasonText")
+ for _,p in ipairs({"/InGame/DiplomacyActionView/SelectionStack/Selection1Button/SelectionText","/InGame/DiplomacyActionView/SelectionStack/Selection2Button/SelectionText"}) do
+  local ok,v=pcall(function() local c=ContextPtr:LookUpControl(p); return c and not c:GetParent():IsHidden() end)
+  if ok and v then local val=text(p); if val~="" then buttons[#buttons+1]=val end end
+ end
+ local ok,gb=pcall(function() local c=ContextPtr:LookUpControl("/InGame/DiplomacyActionView/GoodbyeButton"); return c and not c:IsHidden() end)
+ if ok and gb then buttons[#buttons+1]="GOODBYE" end
+elseif context.status=="INCOMING" then dialogue=text("/InGame/DiplomacyDealView/LeaderResponseText") end
+emit("CONTEXT",context.status,context.reason)
+for _,s in ipairs(context.sessions) do
+ local cfg=PlayerConfigurations[s.other]
+ local cn,ln=Locale.Lookup(cfg:GetCivilizationShortDescription()):gsub("[|\r\n]"," "),Locale.Lookup(cfg:GetLeaderName()):gsub("[|\r\n]"," ")
+ emit("SESSION",s.sid,s.other,cn,ln,dialogue,reason,table.concat(buttons,";"),Players[me]:GetDiplomacy():IsAtWarWith(s.other))
+ if context.status=="INCOMING" then
+  emit("DEAL",s.other,cn,ln)
+  for it in context.deal:Items() do
+   local ft=it:GetFromPlayerID()==me and "US" or "THEM"; local iT,sT,amt,dur,vT=it:GetType(),it:GetSubType(),it:GetAmount() or 0,it:GetDuration() or 0,it:GetValueType() or -1
+   local tn,nm="UNKNOWN","Unrecognized item"
+   if iT==DealItemTypes.GOLD then tn,nm="GOLD",(dur>0 and "Gold per turn" or "Gold (lump sum)")
+   elseif iT==DealItemTypes.RESOURCES then tn="RESOURCE"; local r=GameInfo.Resources[vT]; nm=r and Locale.Lookup(r.Name) or ("Resource#"..tostring(vT))
+   elseif iT==DealItemTypes.AGREEMENTS then tn,nm="AGREEMENT",agreementName(it,sT,vT)
+   elseif iT==DealItemTypes.FAVOR then tn,nm="FAVOR","Diplomatic Favor"
+   elseif iT==DealItemTypes.CITIES then tn,nm="CITY","City"
+   elseif iT==DealItemTypes.GREATWORK then tn,nm="GREAT_WORK","Great Work" end
+   emit("ITEM",s.other,ft,tn,nm:gsub("[|\r\n]"," "),amt,dur)
+  end
+ end
 end
-emit("CONTEXT", context.status, context.reason)
-for _, session in ipairs(context.sessions) do
-    local cfg = PlayerConfigurations[session.other]
-    local civName = Locale.Lookup(cfg:GetCivilizationShortDescription()):gsub("[|\r\n]", " ")
-    local leaderName = Locale.Lookup(cfg:GetLeaderName()):gsub("[|\r\n]", " ")
-    local atWar = Players[me]:GetDiplomacy():IsAtWarWith(session.other)
-    emit("SESSION", session.sid, session.other, civName, leaderName, dialogue, reason, table.concat(buttons, ";"), atWar)
-    if context.status == "INCOMING" then
-        emit("DEAL", session.other, civName, leaderName)
-        for item in context.deal:Items() do
-            local fromTag = item:GetFromPlayerID() == me and "US" or "THEM"
-            local itemType, subType = item:GetType(), item:GetSubType()
-            local amount, duration = item:GetAmount() or 0, item:GetDuration() or 0
-            local valueType = item:GetValueType() or -1
-            local typeName, itemName = "UNKNOWN", "Unrecognized item"
-            if itemType == DealItemTypes.GOLD then
-                typeName="GOLD"; itemName=duration > 0 and "Gold per turn" or "Gold (lump sum)"
-            elseif itemType == DealItemTypes.RESOURCES then
-                typeName="RESOURCE"
-                local resource = GameInfo.Resources[valueType]
-                itemName=resource and Locale.Lookup(resource.Name) or ("Resource#" .. tostring(valueType))
-            elseif itemType == DealItemTypes.AGREEMENTS then
-                typeName="AGREEMENT"; itemName=agreementName(item,subType,valueType)
-            elseif itemType == DealItemTypes.FAVOR then typeName="FAVOR"; itemName="Diplomatic Favor"
-            elseif itemType == DealItemTypes.CITIES then typeName="CITY"; itemName="City"
-            elseif itemType == DealItemTypes.GREATWORK then typeName="GREAT_WORK"; itemName="Great Work"
-            end
-            emit("ITEM", session.other, fromTag, typeName, itemName:gsub("[|\r\n]", " "), amount, duration)
-        end
-    end
-end
-emit("CONTEXT_COMPLETE")
-print("CONTEXT_COMPLETE")
-print("DIPLOMACY_SESSION_JSON|"..encode({schema_version=1,rows=rows}))
-print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+emit("CONTEXT_COMPLETE"); print("CONTEXT_COMPLETE"); print("DIPLOMACY_SESSION_JSON|"..encode({schema_version=1,rows=rows}))""")
 
 
 def _build_send_diplo_action(other_player_id: int, action_name: str) -> str:
-    session_string_map = {
-        "DECLARE_FRIENDSHIP": "DECLARE_FRIEND",
-        "DIPLOMATIC_DELEGATION": "DIPLOMATIC_DELEGATION",
-        "RESIDENT_EMBASSY": "RESIDENT_EMBASSY",
-        "DENOUNCE": "DENOUNCE",
-        "DECLARE_SURPRISE_WAR": "DECLARE_SURPRISE_WAR",
-        "DECLARE_FORMAL_WAR": "DECLARE_FORMAL_WAR",
-        "DECLARE_HOLY_WAR": "DECLARE_HOLY_WAR",
-        "DECLARE_LIBERATION_WAR": "DECLARE_LIBERATION_WAR",
-        "DECLARE_RECONQUEST_WAR": "DECLARE_RECONQUEST_WAR",
-        "DECLARE_PROTECTORATE_WAR": "DECLARE_PROTECTORATE_WAR",
-        "DECLARE_COLONIAL_WAR": "DECLARE_COLONIAL_WAR",
-        "DECLARE_TERRITORIAL_WAR": "DECLARE_TERRITORIAL_WAR",
-    }
     is_war = action_name.endswith("_WAR") and action_name.startswith("DECLARE_")
-    session_str = session_string_map.get(action_name, action_name)
-
+    session_str = "DECLARE_FRIEND" if action_name == "DECLARE_FRIENDSHIP" else action_name
     access_precheck = ""
     if action_name in {"DIPLOMATIC_DELEGATION", "RESIDENT_EMBASSY"}:
         method = "HasDelegationAt" if action_name == "DIPLOMATIC_DELEGATION" else "HasEmbassyAt"
         access_precheck = f"""
-local identityOk, accessSeed, accessCivilization = pcall(function()
-    return GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"), PlayerConfigurations[me]:GetCivilizationTypeName()
-end)
-if not identityOk or type(accessSeed) ~= "number" or accessSeed ~= accessSeed
-        or math.abs(accessSeed) == math.huge or accessSeed ~= math.floor(accessSeed)
-        or type(accessCivilization) ~= "string" or not accessCivilization:match("^CIVILIZATION_[%w_]+$") then
-    {_bail("ERR:IDENTITY_UNKNOWN|Cannot scope diplomatic access request to this game")}
-end
-local accessScope = action .. "_SCOPE|" .. me .. "|" .. target .. "|" .. tostring(accessSeed) .. "|" .. accessCivilization
-local accessOk, accessPresent = pcall(function() return pDiplo:{method}(target) end)
-if accessOk and accessPresent == true then
-    local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
-    print("OK:ALREADY_ESTABLISHED|" .. name)
-    print(accessScope)
-    print("{SENTINEL}")
-    do return end
-end
-"""
-
+local idOk,seed,civ=pcall(function() return GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),PlayerConfigurations[me]:GetCivilizationTypeName() end)
+if not idOk or type(seed)~="number" or seed~=seed or math.abs(seed)==math.huge or seed~=math.floor(seed) or type(civ)~="string" or not civ:match("^CIVILIZATION_[%w_]+$") then {_bail("ERR:IDENTITY_UNKNOWN|Cannot scope diplomatic access request to this game")} end
+local accessScope=action.."_SCOPE|"..me.."|"..target.."|"..tostring(seed).."|"..civ
+local accOk,accPres=pcall(function() return pDiplo:{method}(target) end)
+if accOk and accPres==true then print("OK:ALREADY_ESTABLISHED|"..Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())); print(accessScope); print("{SENTINEL}"); do return end end"""
     if is_war:
-        validation_block = f"""
-local me = Game.GetLocalPlayer()
-local pDiplo = Players[me]:GetDiplomacy()
-local target = {other_player_id}
-local action = "{action_name}"
-if pDiplo:IsAtWarWith(target) then
-    {_bail("ERR:ALREADY_AT_WAR|Already at war with this player")}
-end
-local canWar = false
-pcall(function() canWar = pDiplo:CanDeclareWarOn(target) end)
-if not canWar then
-    {_bail("ERR:CANNOT_DECLARE_WAR|Cannot declare war. Possible reasons: friendship/alliance active, 10-turn peace cooldown, or target is invalid.")}
-end"""
+        validation = f"""if pDiplo:IsAtWarWith(target) then {_bail("ERR:ALREADY_AT_WAR|Already at war with this player")} end
+local canWar=false; pcall(function() canWar=pDiplo:CanDeclareWarOn(target) end)
+if not canWar then {_bail("ERR:CANNOT_DECLARE_WAR|Cannot declare war. Possible reasons: friendship/alliance active, 10-turn peace cooldown, or target is invalid.")} end"""
     else:
-        validation_block = f"""
-local me = Game.GetLocalPlayer()
-local pDiplo = Players[me]:GetDiplomacy()
-local target = {other_player_id}
-local action = "{action_name}"
-{access_precheck}
-local fullAction = "DIPLOACTION_" .. action
-local valid, results = pDiplo:IsDiplomaticActionValid(fullAction, target, true)
+        validation = f"""{access_precheck}
+local valid,results=pDiplo:IsDiplomaticActionValid("DIPLOACTION_"..action,target,true)
 if not valid then
-    local reasons = "unknown"
-    if results and results.FailureReasons then
-        local parts = {{}}
-        for _, r in ipairs(results.FailureReasons) do
-            local s = tostring(r or "")
-            if s:find("OBSOLETE_CIVIC") or s:find("ObsoleteCivic") then
-                table.insert(parts, "obsolete (Diplomatic Service civic researched — use embassy instead)")
-            else
-                local loc = Locale.Lookup(s)
-                if loc and loc ~= "" then table.insert(parts, loc) else table.insert(parts, s) end
-            end
-        end
-        if #parts > 0 then reasons = table.concat(parts, "; ") end
-    end
-    if reasons == "unknown" and action == "DIPLOMATIC_DELEGATION" then
-        local dipSvcCivic = GameInfo.Civics["CIVIC_DIPLOMATIC_SERVICE"]
-        if dipSvcCivic then
-            local hasCivic = false
-            pcall(function() hasCivic = Players[me]:GetCulture():HasCivic(dipSvcCivic.Index) end)
-            if hasCivic then
-                reasons = "obsolete (Diplomatic Service civic researched — use embassy instead)"
-            end
-        end
-    end
-    {_bail_lua('"ERR:INVALID|" .. reasons')}
+ local reasons="unknown"
+ if results and results.FailureReasons then
+  local parts={{}}
+  for _,r in ipairs(results.FailureReasons) do local s=tostring(r or "")
+   if s:find("OBSOLETE_CIVIC") or s:find("ObsoleteCivic") then parts[#parts+1]="obsolete (Diplomatic Service civic researched — use embassy instead)"
+   else local loc=Locale.Lookup(s); parts[#parts+1]=(loc and loc~="") and loc or s end
+  end; if #parts>0 then reasons=table.concat(parts,"; ") end
+ end
+ if reasons=="unknown" and action=="DIPLOMATIC_DELEGATION" then local dc=GameInfo.Civics["CIVIC_DIPLOMATIC_SERVICE"]
+  if dc then local hc=false; pcall(function() hc=Players[me]:GetCulture():HasCivic(dc.Index) end); if hc then reasons="obsolete (Diplomatic Service civic researched — use embassy instead)" end end
+ end; {_bail_lua('"ERR:INVALID|"..reasons')}
 end"""
-
-    close_session_lua = "" if is_war else '    _rel_step("close", function() return DiplomacyManager.CloseSession(sid) end)'
-    cleanup_lua = ""
-
-    return f"""
-{validation_block}
-local existingSid = DiplomacyManager.FindOpenSessionID(me, target)
-if existingSid and existingSid >= 0 then
-    {_bail("ERR:DIPLOMACY_SESSION_OPEN|Existing target session preserved; inspect diplomacy pending, then explicitly use diplomacy respond or diplomacy close before starting a new action")}
+    close_s = "" if is_war else ' _rel_step("close",function() return DiplomacyManager.CloseSession(sid) end)'
+    return end_lua(f"""
+local me=Game.GetLocalPlayer(); local pDiplo=Players[me]:GetDiplomacy(); local target={other_player_id}; local action="{action_name}"
+{validation}
+local existingSid=DiplomacyManager.FindOpenSessionID(me,target)
+if existingSid and existingSid>=0 then {_bail("ERR:DIPLOMACY_SESSION_OPEN|Existing target session preserved; inspect diplomacy pending, then explicitly use diplomacy respond or diplomacy close before starting a new action")} end
+_rel_step("request",function() return DiplomacyManager.RequestSession(me,target,"{session_str}") end)
+local sid=DiplomacyManager.FindOpenSessionID(me,target)
+if sid and sid>=0 then
+ _rel_session(sid); _rel_step("response1",function() return DiplomacyManager.AddResponse(sid,me,"POSITIVE") end); _rel_step("response2",function() return DiplomacyManager.AddResponse(sid,me,"POSITIVE") end)
+{close_s}
 end
-_rel_step("request", function() return DiplomacyManager.RequestSession(me, target, "{session_str}") end)
-local sid = DiplomacyManager.FindOpenSessionID(me, target)
-if sid and sid >= 0 then
-    _rel_session(sid)
-    _rel_step("response1", function() return DiplomacyManager.AddResponse(sid, me, "POSITIVE") end)
-    _rel_step("response2", function() return DiplomacyManager.AddResponse(sid, me, "POSITIVE") end)
-{close_session_lua}
-end
-{cleanup_lua}
-local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
+local name=Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
 if action:find("_WAR") then
-    local atWar = pDiplo:IsAtWarWith(target)
-    if atWar then
-        print("OK:WAR_DECLARED|" .. action .. " on " .. name .. " — now at war")
-    else
-        print("WARN:WAR_UNCERTAIN|" .. action .. " session completed but war state not yet confirmed for " .. name .. ". Check next turn.")
-    end
-elseif action == "DIPLOMATIC_DELEGATION" or action == "RESIDENT_EMBASSY" then
-    print("OK:PROPOSED|" .. name)
-    print(accessScope)
-elseif action == "DECLARE_FRIENDSHIP" then
-    print("OK:PROPOSED|" .. name)
-    print("FRIENDSHIP_SCOPE|" .. me .. "|" .. target)
-elseif action == "DENOUNCE" then
-    print("OK:SENT|Denounced " .. name)
-else
-    print("OK:SENT|" .. action .. " sent to " .. name)
-end
-print("{SENTINEL}")
-"""
+ if pDiplo:IsAtWarWith(target) then print("OK:WAR_DECLARED|"..action.." on "..name.." — now at war")
+ else print("WARN:WAR_UNCERTAIN|"..action.." session completed but war state not yet confirmed for "..name..". Check next turn.") end
+elseif action=="DIPLOMATIC_DELEGATION" or action=="RESIDENT_EMBASSY" then print("OK:PROPOSED|"..name); print(accessScope)
+elseif action=="DECLARE_FRIENDSHIP" then print("OK:PROPOSED|"..name); print("FRIENDSHIP_SCOPE|"..me.."|"..target)
+elseif action=="DENOUNCE" then print("OK:SENT|Denounced "..name)
+else print("OK:SENT|"..action.." sent to "..name) end""")
 
 
-def _native_relationship_lua() -> str:
-    return """
-local function integer(value)
-    return type(value) == "number" and value == value and math.abs(value) < math.huge and value == math.floor(value)
-end
-local function nativeRelationship(player, other)
-    local ok, row = pcall(function()
-        local index = Players[player]:GetDiplomaticAI():GetDiplomaticStateIndex(other)
-        if not integer(index) then return nil end
-        local row = GameInfo.DiplomaticStates[index]
-        if not row or type(row.StateType) ~= "string" or not integer(row.Hash) then return nil end
-        return row
-    end)
-    return ok and row or nil
-end
-local function matchesRelationship(row, stateType, stateHash)
-    if not row or not integer(stateHash) then return nil end
-    if row.StateType == stateType and row.Hash == stateHash then return true end
-    if row.StateType == stateType or row.Hash == stateHash then return nil end
-    return false
-end
-"""
+def _check_state_query(prefix: str, other_player_id: int, owner_id: int, body: str, preamble: str = "") -> str:
+    return end_lua(preamble + f"""
+local me=Game.GetLocalPlayer(); local target={other_player_id}; local status="UNKNOWN"
+local ok,result=pcall(function() if me~={owner_id} or me==target or not Players[me] or not Players[target] then return "UNKNOWN" end; {body} end)
+if ok then status=result end; print("{prefix}|"..me.."|"..target.."|"..status)""")
 
 
 def build_check_diplomatic_access(other_player_id: int, owner_id: int, action: str, seed: int, civilization: str) -> str:
-    import json
-
-    method = "HasDelegationAt" if action == "DIPLOMATIC_DELEGATION" else "HasEmbassyAt"
-    civilization_literal = json.dumps(civilization)
-    return f"""
-local me = Game.GetLocalPlayer()
-local target = {other_player_id}
-local status = "UNKNOWN"
-local ok, result = pcall(function()
-    if me ~= {owner_id} or me == target or not Players[me] or not Players[target] then return "UNKNOWN" end
-    if GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED") ~= {seed}
-            or PlayerConfigurations[me]:GetCivilizationTypeName() ~= {civilization_literal} then return "UNKNOWN" end
-    local present = Players[me]:GetDiplomacy():{method}(target)
-    if type(present) ~= "boolean" then return "UNKNOWN" end
-    return present and "PRESENT" or "ABSENT"
-end)
-if ok then status = result end
-print("{action}|" .. me .. "|" .. target .. "|" .. status)
-print("{SENTINEL}")
-"""
+    m = "HasDelegationAt" if action == "DIPLOMATIC_DELEGATION" else "HasEmbassyAt"
+    return _check_state_query(action, other_player_id, owner_id, (
+        f'if GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")~={seed} or PlayerConfigurations[me]:GetCivilizationTypeName()~={json.dumps(civilization)} then return "UNKNOWN" end; '
+        f'local p=Players[me]:GetDiplomacy():{m}(target); if type(p)~="boolean" then return "UNKNOWN" end; return p and "PRESENT" or "ABSENT"'))
 
 
 def build_check_friendship_state(other_player_id: int, owner_id: int) -> str:
-    return _native_relationship_lua() + f"""
-local me = Game.GetLocalPlayer()
-local target = {other_player_id}
-local status = "UNKNOWN"
-local ok, result = pcall(function()
-    if me ~= {owner_id} or me == target or not Players[me] or not Players[target] then return "UNKNOWN" end
-    local ours = matchesRelationship(nativeRelationship(me, target), "DIPLO_STATE_DECLARED_FRIEND", DiplomaticStates.DECLARED_FRIEND)
-    local theirs = matchesRelationship(nativeRelationship(target, me), "DIPLO_STATE_DECLARED_FRIEND", DiplomaticStates.DECLARED_FRIEND)
-    if ours == nil or theirs == nil then return "UNKNOWN" end
-    return ours and theirs and "DECLARED_FRIEND" or "NOT_DECLARED_FRIEND"
-end)
-if ok then status = result end
-print("FRIENDSHIP|" .. me .. "|" .. target .. "|" .. status)
-print("{SENTINEL}")
-"""
+    return _check_state_query("FRIENDSHIP", other_player_id, owner_id, (
+        'local o=matchesRelationship(nativeRelationship(me,target),"DIPLO_STATE_DECLARED_FRIEND",DiplomaticStates.DECLARED_FRIEND); '
+        'local t=matchesRelationship(nativeRelationship(target,me),"DIPLO_STATE_DECLARED_FRIEND",DiplomaticStates.DECLARED_FRIEND); '
+        'if o==nil or t==nil then return "UNKNOWN" end; return o and t and "DECLARED_FRIEND" or "NOT_DECLARED_FRIEND"'), _native_relationship_lua())
 
 
 def build_check_alliance_state(other_player_id: int, owner_id: int, alliance_type: str) -> str:
-    import json
-
-    alliance_key = json.dumps(f"ALLIANCE_{alliance_type.upper()}", ensure_ascii=False)
-    return _native_relationship_lua() + f"""
-local me = Game.GetLocalPlayer()
-local target = {other_player_id}
-local status = "UNKNOWN"
-local ok, result = pcall(function()
-    if me ~= {owner_id} or me == target or not Players[me] or not Players[target] then return "UNKNOWN" end
-    local ours = matchesRelationship(nativeRelationship(me, target), "DIPLO_STATE_ALLIED", DiplomaticStates.ALLIED)
-    local theirs = matchesRelationship(nativeRelationship(target, me), "DIPLO_STATE_ALLIED", DiplomaticStates.ALLIED)
-    if ours == nil or theirs == nil then return "UNKNOWN" end
-    if not ours or not theirs then return "NOT_ALLIED" end
-    local allianceIndex = Players[me]:GetDiplomacy():GetAllianceType(target)
-    if not integer(allianceIndex) or allianceIndex < 0 then return "UNKNOWN" end
-    local row = GameInfo.Alliances[allianceIndex]
-    if not row or type(row.AllianceType) ~= "string" then return "UNKNOWN" end
-    return row.AllianceType == {alliance_key} and {alliance_key} or "TYPE_MISMATCH"
-end)
-if ok then status = result end
-print("ALLIANCE|" .. me .. "|" .. target .. "|" .. status)
-print("{SENTINEL}")
-"""
+    ak = json.dumps(f"ALLIANCE_{alliance_type.upper()}", ensure_ascii=False)
+    return _check_state_query("ALLIANCE", other_player_id, owner_id, (
+        'local o=matchesRelationship(nativeRelationship(me,target),"DIPLO_STATE_ALLIED",DiplomaticStates.ALLIED); '
+        'local t=matchesRelationship(nativeRelationship(target,me),"DIPLO_STATE_ALLIED",DiplomaticStates.ALLIED); '
+        'if o==nil or t==nil then return "UNKNOWN" end; if not o or not t then return "NOT_ALLIED" end; '
+        'local i=Players[me]:GetDiplomacy():GetAllianceType(target); if not integer(i) or i<0 then return "UNKNOWN" end; '
+        f'local r=GameInfo.Alliances[i]; if not r or type(r.AllianceType)~="string" then return "UNKNOWN" end; return r.AllianceType=={ak} and {ak} or "TYPE_MISMATCH"'), _native_relationship_lua())
 
 
 def build_deal_options_query(other_player_id: int) -> str:
-    return _native_relationship_lua() + _LUA_ALLIANCE_ELIGIBILITY + _LUA_READ + f"""
-local me = Game.GetLocalPlayer()
-local target = {other_player_id}
-local pDiplo = Players[me]:GetDiplomacy()
-if not Players[target] or not Players[target]:IsAlive() then {_bail(f"ERR:INVALID_PLAYER|Player {other_player_id} not found")} end
-if not pDiplo:HasMet(target) then {_bail(f"ERR:NOT_MET|Have not met player {other_player_id}")} end
-local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
-emit("CIV", target, (name:gsub("|","/")))
-local ourGold = math.floor(Players[me]:GetTreasury():GetGoldBalance())
-local ourGPT = math.floor(Players[me]:GetTreasury():GetGoldYield() - Players[me]:GetTreasury():GetTotalMaintenance())
-local ourFavor = 0
-pcall(function() ourFavor = math.floor(Players[me]:GetFavor() or 0) end)
-local theirGold = math.floor(Players[target]:GetTreasury():GetGoldBalance())
-local theirGPT = math.floor(Players[target]:GetTreasury():GetGoldYield() - Players[target]:GetTreasury():GetTotalMaintenance())
-local theirFavor = 0
-pcall(function() theirFavor = math.floor(Players[target]:GetFavor() or 0) end)
-emit("ECON", ourGold, ourGPT, ourFavor, theirGold, theirGPT, theirFavor)
+    hdr = (f'\nlocal me=Game.GetLocalPlayer(); local target={other_player_id}; local pDiplo=Players[me]:GetDiplomacy()\n'
+           f'if not Players[target] or not Players[target]:IsAlive() then {_bail(f"ERR:INVALID_PLAYER|Player {other_player_id} not found")} end\n'
+           f'if not pDiplo:HasMet(target) then {_bail(f"ERR:NOT_MET|Have not met player {other_player_id}")} end')
+    return end_lua(_native_relationship_lua() + _LUA_ALLIANCE_ELIGIBILITY + LUA_READ_SAFE + _LUA_READ + hdr + """
+emit("CIV",target,(Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription()):gsub("|","/")))
+local function econ(p) local t=Players[p]:GetTreasury(); return math.floor(t:GetGoldBalance()),math.floor(t:GetGoldYield()-t:GetTotalMaintenance()),observed(function() return math.floor(Players[p]:GetFavor() or 0) end) or 0 end
+local og,ogpt,ofav=econ(me); local tg,tgpt,tfav=econ(target); emit("ECON",og,ogpt,ofav,tg,tgpt,tfav)
 for row in GameInfo.Resources() do
-    local ourAmt = Players[me]:GetResources():GetResourceAmount(row.Index)
-    local theirAmt = Players[target]:GetResources():GetResourceAmount(row.Index)
-    if ourAmt > 0 or theirAmt > 0 then
-        local rClass = row.ResourceClassType or ""
-        local rName = Locale.Lookup(row.Name)
-        emit("RES", rName:gsub("|","/"), row.ResourceType, rClass, ourAmt, theirAmt)
-    end
+ local oA,tA=Players[me]:GetResources():GetResourceAmount(row.Index),Players[target]:GetResources():GetResourceAmount(row.Index)
+ if oA>0 or tA>0 then emit("RES",Locale.Lookup(row.Name):gsub("|","/"),row.ResourceType,row.ResourceClassType or "",oA,tA) end
 end
-local hasOB = false
-pcall(function() hasOB = pDiplo:HasOpenBordersFrom(target) end)
-if not hasOB then pcall(function() hasOB = pDiplo:GetVisibilityOn(target) >= 2 end) end
-emit("OB", hasOB)
-local ai = Players[target]:GetDiplomaticAI()
-local stateIdx = ai:GetDiplomaticStateIndex(me)
-local allianceEligible = anyNativeAllianceEligible(pDiplo,me,target)
-local currentAlliance = ""
-if stateIdx == 0 then
-    local ok3, aType = pcall(function() return pDiplo:GetAllianceType(target) end)
-    if ok3 and aType and aType >= 0 then
-        local aNames = {{"RESEARCH","CULTURAL","ECONOMIC","MILITARY","RELIGIOUS"}}
-        currentAlliance = aNames[aType+1] or ""
-    end
+emit("OB",observed(function() return pDiplo:HasOpenBordersFrom(target) end) or observed(function() return pDiplo:GetVisibilityOn(target)>=2 end) or false)
+local stIdx=Players[target]:GetDiplomaticAI():GetDiplomaticStateIndex(me); local curA=""
+if stIdx==0 then local aT=observed(function() return pDiplo:GetAllianceType(target) end); if aT and aT>=0 then curA=({"RESEARCH","CULTURAL","ECONOMIC","MILITARY","RELIGIOUS"})[aT+1] or "" end end
+emit("ALLIANCE",anyNativeAllianceEligible(pDiplo,me,target),curA)
+for _,s in ipairs({{"OURS",me},{"THEIRS",target}}) do
+ for _,c in Players[s[2]]:GetCities():Members() do emit("CITY",s[1],c:GetID(),Locale.Lookup(c:GetName()):gsub("|","/"),c:GetPopulation(),c:IsCapital()) end
 end
-emit("ALLIANCE", allianceEligible, currentAlliance)
-for _, city in Players[me]:GetCities():Members() do
-    local cName = Locale.Lookup(city:GetName()):gsub("|", "/")
-    local cid = city:GetID()
-    local pop = city:GetPopulation()
-    emit("CITY", "OURS", cid, cName, pop, city:IsCapital())
-end
-for _, city in Players[target]:GetCities():Members() do
-    local cName = Locale.Lookup(city:GetName()):gsub("|", "/")
-    local cid = city:GetID()
-    local pop = city:GetPopulation()
-    emit("CITY", "THEIRS", cid, cName, pop, city:IsCapital())
-end
-print("DEAL_OPTIONS_JSON|"..encode({{schema_version=1,rows=rows}}))
-print("{SENTINEL}")
-"""
+print("DEAL_OPTIONS_JSON|"..encode({schema_version=1,rows=rows}))""")
 
 
 def parse_deal_options_response(lines: list[str]) -> DealOptions:
@@ -673,24 +310,13 @@ def parse_deal_options_response(lines: list[str]) -> DealOptions:
         if tag == "CIV" and len(parts) >= 3:
             opts.other_player_id, opts.other_civ_name = int(parts[1]), parts[2]
         elif tag == "ECON" and len(parts) >= 7:
-            (opts.our_gold, opts.our_gpt, opts.our_favor,
-             opts.their_gold, opts.their_gpt, opts.their_favor) = map(int, parts[1:7])
+            opts.our_gold, opts.our_gpt, opts.our_favor, opts.their_gold, opts.their_gpt, opts.their_favor = map(int, parts[1:7])
         elif tag == "RES" and len(parts) >= 6:
-            name, res_class = parts[1], parts[3]
-            our_amt, their_amt = int(parts[4]), int(parts[5])
-            is_luxury, is_strategic = "LUXURY" in res_class, "STRATEGIC" in res_class
-            if our_amt > 0:
-                label = f"{name} x{our_amt}" if our_amt > 1 else name
-                if is_luxury:
-                    opts.our_luxuries.append(label)
-                elif is_strategic:
-                    opts.our_strategics.append(label)
-            if their_amt > 0:
-                label = f"{name} x{their_amt}" if their_amt > 1 else name
-                if is_luxury:
-                    opts.their_luxuries.append(label)
-                elif is_strategic:
-                    opts.their_strategics.append(label)
+            name, rc, oa, ta = parts[1], parts[3], int(parts[4]), int(parts[5])
+            for amt, lux, strat in ((oa, opts.our_luxuries, opts.our_strategics), (ta, opts.their_luxuries, opts.their_strategics)):
+                if amt > 0:
+                    lbl = f"{name} x{amt}" if amt > 1 else name
+                    (lux if "LUXURY" in rc else strat if "STRATEGIC" in rc else []).append(lbl)
         elif tag == "OB" and len(parts) >= 2:
             opts.has_open_borders = parts[1] is True
         elif tag == "ALLIANCE" and len(parts) >= 3:
@@ -698,171 +324,90 @@ def parse_deal_options_response(lines: list[str]) -> DealOptions:
             if parts[2]:
                 opts.current_alliance = parts[2]
         elif tag == "CITY" and len(parts) >= 6:
-            city = TradeableCity(int(parts[2]), parts[3], int(parts[4]), parts[5] is True)
-            (opts.our_cities if parts[1] == "OURS" else opts.their_cities).append(city)
+            (opts.our_cities if parts[1] == "OURS" else opts.their_cities).append(
+                TradeableCity(int(parts[2]), parts[3], int(parts[4]), parts[5] is True))
     return opts
 
 
 def _lua_deal_item(from_var: str, item: dict) -> str:
-    t = item["type"].upper()
-    amount = item.get("amount", 0)
-    duration = item.get("duration", 0)
-
+    t, amt, dur = item["type"].upper(), item.get("amount", 0), item.get("duration", 0)
     if t == "GOLD":
-        return (
-            f"do local gi = deal:AddItemOfType(DealItemTypes.GOLD, {from_var}) "
-            f"if gi then gi:SetAmount({amount}) gi:SetDuration({duration}) end end"
-        )
-    elif t == "RESOURCE":
-        res_name = item["name"]
-        res_amount = item.get("amount", 1)
-        res_duration = item.get("duration", 30)
-        return (
-            f'do local res = GameInfo.Resources["{res_name}"] '
-            f"if res then local ri = deal:AddItemOfType(DealItemTypes.RESOURCES, {from_var}) "
-            f"if ri then ri:SetValueType(res.Index) ri:SetAmount({res_amount}) "
-            f"ri:SetDuration({res_duration}) end end end"
-        )
-    elif t == "FAVOR":
-        return (
-            f"do local fi = deal:AddItemOfType(DealItemTypes.FAVOR, {from_var}) "
-            f"if fi then fi:SetAmount({amount}) end end"
-        )
-    elif t == "AGREEMENT":
-        subtype = item["subtype"]
-        if subtype in {"JOINT_WAR", "THIRD_PARTY_WAR"}:
+        return f"do local gi = deal:AddItemOfType(DealItemTypes.GOLD, {from_var}) if gi then gi:SetAmount({amt}) gi:SetDuration({dur}) end end"
+    if t == "RESOURCE":
+        return (f'do local res = GameInfo.Resources["{item["name"]}"] if res then local ri = deal:AddItemOfType(DealItemTypes.RESOURCES, {from_var}) '
+                f"if ri then ri:SetValueType(res.Index) ri:SetAmount({item.get('amount', 1)}) ri:SetDuration({item.get('duration', 30)}) end end end")
+    if t == "FAVOR":
+        return f"do local fi = deal:AddItemOfType(DealItemTypes.FAVOR, {from_var}) if fi then fi:SetAmount({amt}) end end"
+    if t == "AGREEMENT":
+        sub = item["subtype"]
+        if sub in {"JOINT_WAR", "THIRD_PARTY_WAR"}:
             return 'error("WAR_AGREEMENT_REQUIRES_EXPLICIT_TARGET_AND_NATIVE_OPTION")'
-        return (
-            f"do local ai = deal:AddItemOfType(DealItemTypes.AGREEMENTS, {from_var}) "
-            f"if ai then ai:SetSubType(DealAgreementTypes.{subtype}) end end"
-        )
-    elif t == "CITY":
-        city_id = item["city_id"]
-        return (
-            f"do local ci = deal:AddItemOfType(DealItemTypes.CITIES, {from_var}) "
-            f"if ci then ci:SetValueType({city_id}) end end"
-        )
-    else:
-        return f"-- unsupported deal item type: {t}"
+        return f"do local ai = deal:AddItemOfType(DealItemTypes.AGREEMENTS, {from_var}) if ai then ai:SetSubType(DealAgreementTypes.{sub}) end end"
+    if t == "CITY":
+        return f"do local ci = deal:AddItemOfType(DealItemTypes.CITIES, {from_var}) if ci then ci:SetValueType({item['city_id']}) end end"
+    return f"-- unsupported deal item type: {t}"
 
 
 def parse_test_trade_response(lines: list[str]) -> TestTradeResult:
-    result = TestTradeResult(
-        other_player_id=0,
-        other_civ_name="",
-        proposed=[],
-        counter=[],
-        rejected=False,
-    )
-    section = ""
+    result, section = TestTradeResult(0, "", [], [], False), ""
     for line in lines:
-        if line.startswith("CIV|"):
-            parts = line.split("|")
-            if len(parts) >= 3:
-                result.other_player_id = int(parts[1])
-                result.other_civ_name = parts[2]
-        elif line == "PROPOSED_ITEMS":
-            section = "proposed"
-        elif line == "AI_COUNTER":
-            section = "counter"
+        if line.startswith("CIV|") and len(p := line.split("|")) >= 3:
+            result.other_player_id, result.other_civ_name = int(p[1]), p[2]
+        elif line in ("PROPOSED_ITEMS", "AI_COUNTER"):
+            section = "proposed" if line == "PROPOSED_ITEMS" else "counter"
         elif line == "REJECTED":
             result.rejected = True
-        elif line.startswith("ITEM|") and section:
-            parts = line.split("|")
-            if len(parts) >= 7:
-                item = TestTradeItem(
-                    side=parts[1],
-                    item_type=parts[2],
-                    amount=int(parts[3]),
-                    duration=int(parts[4]),
-                    value_id=parts[5],
-                    subtype_id=parts[6],
-                )
-                if section == "proposed":
-                    result.proposed.append(item)
-                else:
-                    result.counter.append(item)
+        elif line.startswith("ITEM|") and section and len(p := line.split("|")) >= 7:
+            (result.proposed if section == "proposed" else result.counter).append(
+                TestTradeItem(p[1], p[2], int(p[3]), int(p[4]), p[5], p[6]))
     return result
 
 
 def _build_form_alliance(other_player_id: int, alliance_type: str) -> str:
-    import json
-
-    alliance_key = json.dumps(f"ALLIANCE_{alliance_type.upper()}", ensure_ascii=False)
-    return _native_relationship_lua() + _LUA_ALLIANCE_ELIGIBILITY + f"""
-local me = Game.GetLocalPlayer()
-local target = {other_player_id}
-local allianceKey = {alliance_key}
-local allianceRow = GameInfo.Alliances and GameInfo.Alliances[allianceKey]
-if not allianceRow or allianceRow.AllianceType ~= allianceKey or not integer(allianceRow.Index) or allianceRow.Index < 0 then
-    {_bail("ERR:UNKNOWN_ALLIANCE_TYPE|Requested native alliance type unavailable; no proposal submitted")}
-end
-local type_idx = allianceRow.Index
-local pDiplo = Players[me]:GetDiplomacy()
+    ak = json.dumps(f"ALLIANCE_{alliance_type.upper()}", ensure_ascii=False)
+    return end_lua(_native_relationship_lua() + _LUA_ALLIANCE_ELIGIBILITY + f"""
+local me=Game.GetLocalPlayer(); local target={other_player_id}; local allianceKey={ak}; local row=GameInfo.Alliances and GameInfo.Alliances[allianceKey]
+if not row or row.AllianceType~=allianceKey or not integer(row.Index) or row.Index<0 then {_bail("ERR:UNKNOWN_ALLIANCE_TYPE|Requested native alliance type unavailable; no proposal submitted")} end
+local pDiplo=Players[me]:GetDiplomacy()
 if not Players[target] or not Players[target]:IsAlive() then {_bail("ERR:INVALID_PLAYER|Player not found")} end
 if not pDiplo:HasMet(target) then {_bail("ERR:NOT_MET|Have not met this civilization")} end
 if pDiplo:IsAtWarWith(target) then {_bail("ERR:AT_WAR|Cannot ally while at war")} end
-local relationship = nativeRelationship(target, me)
-local allied = matchesRelationship(relationship, "DIPLO_STATE_ALLIED", DiplomaticStates and DiplomaticStates.ALLIED)
-local friends = matchesRelationship(relationship, "DIPLO_STATE_DECLARED_FRIEND", DiplomaticStates and DiplomaticStates.DECLARED_FRIEND)
-if allied == nil or friends == nil then {_bail("ERR:RELATIONSHIP_UNKNOWN|Native relationship unavailable; no proposal submitted")} end
+local rel=nativeRelationship(target,me)
+local allied=matchesRelationship(rel,"DIPLO_STATE_ALLIED",DiplomaticStates and DiplomaticStates.ALLIED)
+local friends=matchesRelationship(rel,"DIPLO_STATE_DECLARED_FRIEND",DiplomaticStates and DiplomaticStates.DECLARED_FRIEND)
+if allied==nil or friends==nil then {_bail("ERR:RELATIONSHIP_UNKNOWN|Native relationship unavailable; no proposal submitted")} end
 if allied then {_bail("ERR:ALREADY_ALLIED|Already in an alliance")} end
 if not friends then {_bail("ERR:NOT_FRIENDS|Must be declared friends first")} end
-local eligible,eligibilityReason = nativeAllianceEligibility(pDiplo,target,allianceKey)
-if eligible ~= true then
-    {_bail_lua('"ERR:" .. eligibilityReason .. "|Requested native alliance action unavailable or refused; no proposal submitted"')}
-end
-local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
-if DealManager.HasPendingDeal(me, target) ~= false then {_bail("ERR:PENDING_DEAL|Existing or unknown pending deal; no alliance proposal submitted")} end
-_rel_step("clear_deal", function() return DealManager.ClearWorkingDeal(DealDirection.OUTGOING, me, target) end)
-local deal = DealManager.GetWorkingDeal(DealDirection.OUTGOING, me, target)
-if not deal then {_bail("ERR:NO_DEAL_OBJECT|Failed to get working deal")} end
-local ai_item = _rel_step("add_item", function() return deal:AddItemOfType(DealItemTypes.AGREEMENTS, me) end)
-assert(ai_item,"ALLIANCE_ITEM_MISSING")
-_rel_step("subtype", function() return ai_item:SetSubType(DealAgreementTypes.ALLIANCE) end)
-_rel_step("alliance_type", function() return ai_item:SetValueType(type_idx) end)
-_rel_step("request", function() return DiplomacyManager.RequestSession(me, target, "MAKE_DEAL") end)
-_rel_step("proposed", function() return DealManager.SendWorkingDeal(DealProposalAction.PROPOSED, me, target) end)
-local sid = DiplomacyManager.FindOpenSessionID(me, target)
-if sid and sid >= 0 then
-    _rel_session(sid)
-    local ok, respDeal = pcall(function()
-        return DealManager.GetWorkingDeal(DealDirection.INCOMING, me, target)
-    end)
-    if ok and respDeal then
-        local itemCount = 0
-        pcall(function() itemCount = respDeal:GetItemCount() or 0 end)
-        if itemCount > 0 and DealManager.AreWorkingDealsEqual(me, target) == true then
-            _rel_step("accepted", function() return DealManager.SendWorkingDeal(DealProposalAction.ACCEPTED, me, target) end)
-        end
-    end
-    _rel_step("close", function() return DiplomacyManager.CloseSession(sid) end)
-end
-print("OK:PROPOSED|" .. name)
-print("ALLIANCE_SCOPE|" .. me .. "|" .. target .. "|" .. allianceKey)
-print("{SENTINEL}")
-"""
+local el,reason=nativeAllianceEligibility(pDiplo,target,allianceKey)
+if el~=true then {_bail_lua('"ERR:"..reason.."|Requested native alliance action unavailable or refused; no proposal submitted"')} end
+local name=Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
+if DealManager.HasPendingDeal(me,target)~=false then {_bail("ERR:PENDING_DEAL|Existing or unknown pending deal; no alliance proposal submitted")} end
+_rel_step("clear_deal",function() return DealManager.ClearWorkingDeal(DealDirection.OUTGOING,me,target) end)
+local deal=DealManager.GetWorkingDeal(DealDirection.OUTGOING,me,target); if not deal then {_bail("ERR:NO_DEAL_OBJECT|Failed to get working deal")} end
+local ai_item=_rel_step("add_item",function() return deal:AddItemOfType(DealItemTypes.AGREEMENTS,me) end); assert(ai_item,"ALLIANCE_ITEM_MISSING")
+_rel_step("subtype",function() return ai_item:SetSubType(DealAgreementTypes.ALLIANCE) end); _rel_step("alliance_type",function() return ai_item:SetValueType(row.Index) end)
+_rel_step("request",function() return DiplomacyManager.RequestSession(me,target,"MAKE_DEAL") end); _rel_step("proposed",function() return DealManager.SendWorkingDeal(DealProposalAction.PROPOSED,me,target) end)
+local sid=DiplomacyManager.FindOpenSessionID(me,target)
+if sid and sid>=0 then
+ _rel_session(sid); local ok,rd=pcall(function() return DealManager.GetWorkingDeal(DealDirection.INCOMING,me,target) end)
+ if ok and rd then local cnt=0; pcall(function() cnt=rd:GetItemCount() or 0 end)
+  if cnt>0 and DealManager.AreWorkingDealsEqual(me,target)==true then _rel_step("accepted",function() return DealManager.SendWorkingDeal(DealProposalAction.ACCEPTED,me,target) end) end
+ end; _rel_step("close",function() return DiplomacyManager.CloseSession(sid) end)
+end; print("OK:PROPOSED|"..name); print("ALLIANCE_SCOPE|"..me.."|"..target.."|"..allianceKey)""")
 
 
 def _build_propose_peace(other_player_id: int) -> str:
-    return f"""
-local me = Game.GetLocalPlayer()
-local target = {other_player_id}
-local pDiplo = Players[me]:GetDiplomacy()
+    return end_lua(f"""
+local me=Game.GetLocalPlayer(); local target={other_player_id}; local pDiplo=Players[me]:GetDiplomacy()
 if not pDiplo:IsAtWarWith(target) then {_bail("ERR:NOT_AT_WAR|Not at war with player " + str(other_player_id))} end
-local canPeace = pDiplo:CanMakePeaceWith(target)
-if not canPeace then {_bail("ERR:CANNOT_MAKE_PEACE|10-turn war cooldown or other restriction")} end
-local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
-_rel_step("request", function() return DiplomacyManager.RequestSession(me, target, "MAKE_PEACE") end)
-local sid = DiplomacyManager.FindOpenSessionID(me, target)
-if sid and sid >= 0 then _rel_session(sid) end
-if not sid or sid < 0 then {_bail("ERR:NO_SESSION|Failed to open peace deal session")} end
-_rel_step("clear_deal", function() return DealManager.ClearWorkingDeal(DealDirection.OUTGOING, me, target) end)
-_rel_step("proposed", function() return DealManager.SendWorkingDeal(DealProposalAction.PROPOSED, me, target) end)
-_rel_step("close", function() return DiplomacyManager.CloseSession(sid) end)
-print("OK:PROPOSED|" .. name)
-print("{SENTINEL}")
-"""
+if not pDiplo:CanMakePeaceWith(target) then {_bail("ERR:CANNOT_MAKE_PEACE|10-turn war cooldown or other restriction")} end
+local name=Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
+_rel_step("request",function() return DiplomacyManager.RequestSession(me,target,"MAKE_PEACE") end)
+local sid=DiplomacyManager.FindOpenSessionID(me,target); if sid and sid>=0 then _rel_session(sid) end
+if not sid or sid<0 then {_bail("ERR:NO_SESSION|Failed to open peace deal session")} end
+_rel_step("clear_deal",function() return DealManager.ClearWorkingDeal(DealDirection.OUTGOING,me,target) end)
+_rel_step("proposed",function() return DealManager.SendWorkingDeal(DealProposalAction.PROPOSED,me,target) end)
+_rel_step("close",function() return DiplomacyManager.CloseSession(sid) end); print("OK:PROPOSED|"..name)""")
 
 
 def parse_diplomacy_response(lines: list[str]) -> list[CivInfo]:
@@ -870,130 +415,82 @@ def parse_diplomacy_response(lines: list[str]) -> list[CivInfo]:
     identities: dict[int, tuple[str | None, str | None]] = {}
     for parts in decode_rows(lines, "DIPLOMACY_JSON"):
         tag = parts[0]
-        if tag == "IDENTITY" and len(parts) == 4 and type(parts[1]) is int and parts[1] >= 0:
-            pid = int(parts[1])
+        if tag == "IDENTITY":
+            if len(parts) != 4 or type(parts[1]) is not int or parts[1] < 0:
+                continue
+            pid = parts[1]
             identities[pid] = (None, None) if pid in identities else (
                 parts[2] if isinstance(parts[2], str) and re.fullmatch(r"CIVILIZATION_[A-Z0-9_]+", parts[2]) else None,
-                parts[3] if isinstance(parts[3], str) and re.fullmatch(r"LEADER_[A-Z0-9_]+", parts[3]) else None,
-            )
+                parts[3] if isinstance(parts[3], str) and re.fullmatch(r"LEADER_[A-Z0-9_]+", parts[3]) else None)
         elif tag == "CIV" and len(parts) >= 13:
             pid = int(parts[1])
             civs[pid] = CivInfo(
-                player_id=pid, civ_name=parts[2], leader_name=parts[3],
-                has_met=parts[4] is True, is_at_war=parts[5] is True, diplomatic_state=parts[6],
-                grievances=int(parts[7]), access_level=int(parts[8]),
+                player_id=pid, civ_name=parts[2], leader_name=parts[3], has_met=parts[4] is True, is_at_war=parts[5] is True,
+                diplomatic_state=parts[6], grievances=int(parts[7]), access_level=int(parts[8]),
                 has_delegation=parts[9] is True, has_embassy=parts[10] is True,
-                they_have_delegation=parts[11] is True, they_have_embassy=parts[12] is True,
-                modifiers=[], available_actions=[],
-            )
-        elif tag == "MOD" and len(parts) >= 4 and int(parts[1]) in civs:
+                they_have_delegation=parts[11] is True, they_have_embassy=parts[12] is True, modifiers=[], available_actions=[])
+        elif tag == "PACT" and len(parts) == 4:
+            for a, b in ((int(parts[1]), int(parts[2])), (int(parts[2]), int(parts[1]))):
+                if a in civs: civs[a].defensive_pacts.append(b)
+        elif len(parts) >= 2 and int(parts[1]) in civs:
             civ = civs[int(parts[1])]
-            civ.modifiers.append(DiplomacyModifier(score=int(parts[2]), text=parts[3]))
-            civ.relationship_score += int(parts[2])
-        elif tag == "ALLIANCE" and len(parts) >= 3 and int(parts[1]) in civs:
-            civ = civs[int(parts[1])]
-            civ.alliance_type = parts[2]
-            if len(parts) >= 4:
+            if tag == "MOD" and len(parts) >= 4:
+                civ.modifiers.append(DiplomacyModifier(score=int(parts[2]), text=parts[3])); civ.relationship_score += int(parts[2])
+            elif tag == "ALLIANCE" and len(parts) >= 3:
+                civ.alliance_type = parts[2]
+                if len(parts) >= 4:
+                    try: civ.alliance_level = int(parts[3])
+                    except (ValueError, TypeError): pass
+            elif tag == "MILITARY" and len(parts) >= 4:
+                try: civ.military_strength, civ._our_military = int(parts[2]), int(parts[3])  # type: ignore[attr-defined]
+                except (ValueError, TypeError): pass
+            elif tag == "ECITY" and len(parts) == 10:
                 try:
-                    civ.alliance_level = int(parts[3])
-                except (ValueError, TypeError):
-                    pass
-        elif tag == "MILITARY" and len(parts) >= 4 and int(parts[1]) in civs:
-            try:
-                civ = civs[int(parts[1])]
-                civ.military_strength = int(parts[2])
-                civ._our_military = int(parts[3])  # type: ignore[attr-defined]
-            except (ValueError, TypeError):
-                pass
-        elif tag == "ECITY" and len(parts) == 10 and int(parts[1]) in civs:
-            try:
-                civs[int(parts[1])].visible_cities.append(VisibleCity(
-                    name=parts[2], x=int(parts[3]), y=int(parts[4]), population=int(parts[5]),
-                    loyalty=float(parts[6]), loyalty_per_turn=float(parts[7]),
-                    has_walls=int(parts[8]) > 0, defense_strength=int(parts[9]),
-                ))
-            except (ValueError, TypeError):
-                pass
-        elif tag == "CIVCITIES" and len(parts) >= 3 and int(parts[1]) in civs:
-            civs[int(parts[1])].num_cities = int(parts[2])
-        elif tag == "ACTIONS" and len(parts) >= 3 and int(parts[1]) in civs:
-            civs[int(parts[1])].available_actions = list(parts[2])
-        elif tag == "AGENDA" and len(parts) >= 5 and int(parts[1]) in civs:
-            civs[int(parts[1])].agendas.append(AgendaInfo(parts[2], parts[3], parts[4]))
-        elif tag == "PACT":
-            if len(parts) == 4:
-                pid1, pid2 = int(parts[1]), int(parts[2])
-                if pid1 in civs:
-                    civs[pid1].defensive_pacts.append(pid2)
-                if pid2 in civs:
-                    civs[pid2].defensive_pacts.append(pid1)
+                    civ.visible_cities.append(VisibleCity(
+                        parts[2], int(parts[3]), int(parts[4]), int(parts[5]), float(parts[6]), float(parts[7]), int(parts[8]) > 0, int(parts[9])))
+                except (ValueError, TypeError): pass
+            elif tag == "CIVCITIES" and len(parts) >= 3: civ.num_cities = int(parts[2])
+            elif tag == "ACTIONS" and len(parts) >= 3: civ.available_actions = list(parts[2])
+            elif tag == "AGENDA" and len(parts) >= 5: civ.agendas.append(AgendaInfo(parts[2], parts[3], parts[4]))
     for pid, civ in civs.items():
-        if civ.has_met and pid in identities:
-            civ.civilization_type, civ.leader_type = identities[pid]
+        if civ.has_met and pid in identities: civ.civilization_type, civ.leader_type = identities[pid]
     return list(civs.values())
 
 
 def parse_diplomacy_sessions(lines: list[str]) -> DiplomacyContext:
     result = DiplomacyContext(reason="INCOMPLETE_RESPONSE")
-    try:
-        records = decode_rows([line for line in lines if line != "CONTEXT_COMPLETE"], "DIPLOMACY_SESSION_JSON")
-    except (ValueError, TypeError):
+    try: records = decode_rows([line for line in lines if line != "CONTEXT_COMPLETE"], "DIPLOMACY_SESSION_JSON")
+    except (ValueError, TypeError): return result
+    statuses = [p for p in records if p[0] == "CONTEXT"]
+    if ["CONTEXT_COMPLETE"] not in records or len(statuses) != 1 or len(statuses[0]) != 3 or statuses[0][1] not in {"NONE", "DIALOGUE", "INCOMING", "UNKNOWN"}:
         return result
-    statuses = [parts for parts in records if parts[0] == "CONTEXT"]
-    if ["CONTEXT_COMPLETE"] not in records or len(statuses) != 1:
-        return result
-    row = statuses[0]
-    if len(row) != 3 or row[1] not in {"NONE", "DIALOGUE", "INCOMING", "UNKNOWN"}:
-        return result
-    result.status, result.reason = row[1:]
-    sessions: dict[int, DiplomacySession] = {}
-    deals: dict[int, PendingDeal] = {}
+    result.status, result.reason = statuses[0][1:]
+    sessions, deals = {}, {}
     try:
         for parts in records:
             if parts[0] == "SESSION" and len(parts) == 9:
                 pid = int(parts[2])
                 sessions[pid] = DiplomacySession(
-                    session_id=int(parts[1]), other_player_id=pid,
-                    other_civ_name=parts[3], other_leader_name=parts[4], choices=[],
-                    dialogue_text=parts[5], reason_text=parts[6], buttons=parts[7],
-                    is_at_war=parts[8] is True,
-                )
-            elif parts[0] == "DEAL" and len(parts) == 4:
-                pid = int(parts[1])
-                deals[pid] = PendingDeal(pid, parts[2], parts[3])
+                    session_id=int(parts[1]), other_player_id=pid, other_civ_name=parts[3], other_leader_name=parts[4],
+                    choices=[], dialogue_text=parts[5], reason_text=parts[6], buttons=parts[7], is_at_war=parts[8] is True)
+            elif parts[0] == "DEAL" and len(parts) == 4: deals[int(parts[1])] = PendingDeal(int(parts[1]), parts[2], parts[3])
             elif parts[0] == "ITEM" and len(parts) == 7:
                 pid = int(parts[1])
-                if pid not in deals or pid not in sessions:
-                    return DiplomacyContext(reason="MALFORMED_ITEMS")
-                is_from_us = parts[2] == "US"
-                item = DealItem(
-                    from_player_id=-1 if is_from_us else pid,
-                    from_player_name="Us" if is_from_us else deals[pid].other_player_name,
-                    item_type=parts[3], name=parts[4], amount=int(parts[5]),
-                    duration=int(parts[6]), is_from_us=is_from_us,
-                )
-                (deals[pid].items_from_us if is_from_us else deals[pid].items_from_them).append(item)
-                entry = f"{'You offer' if is_from_us else 'They offer'}: {item.name}"
-                if item.amount > 0: entry += f" x{item.amount}"
-                if item.duration > 0: entry += f" ({item.duration} turns)"
-                summary = sessions[pid].deal_summary
-                sessions[pid].deal_summary = f"{summary}; {entry}" if summary else entry
-            elif parts[0] in {"SESSION", "DEAL", "ITEM"}:
-                return DiplomacyContext(reason="MALFORMED_RESPONSE")
-    except (ValueError, TypeError, IndexError):
-        return DiplomacyContext(reason="MALFORMED_RESPONSE")
-    if (result.status == "NONE" and (sessions or deals)) or (
-        result.status in {"DIALOGUE", "INCOMING"} and len(sessions) != 1
-    ) or (result.status == "INCOMING" and (
-        len(deals) != 1 or set(deals) != set(sessions)
-        or not any(d.items_from_us or d.items_from_them for d in deals.values())
-    )) or (result.status != "INCOMING" and deals):
+                if pid not in deals or pid not in sessions: return DiplomacyContext(reason="MALFORMED_ITEMS")
+                from_us = parts[2] == "US"
+                item = DealItem(-1 if from_us else pid, "Us" if from_us else deals[pid].other_player_name,
+                                parts[3], parts[4], int(parts[5]), int(parts[6]), from_us)
+                (deals[pid].items_from_us if from_us else deals[pid].items_from_them).append(item)
+                entry = f"{'You offer' if from_us else 'They offer'}: {item.name}" + (f" x{item.amount}" if item.amount > 0 else "") + (f" ({item.duration} turns)" if item.duration > 0 else "")
+                sessions[pid].deal_summary = f"{sessions[pid].deal_summary}; {entry}" if sessions[pid].deal_summary else entry
+            elif parts[0] in {"SESSION", "DEAL", "ITEM"}: return DiplomacyContext(reason="MALFORMED_RESPONSE")
+    except (ValueError, TypeError, IndexError): return DiplomacyContext(reason="MALFORMED_RESPONSE")
+    if ((result.status == "NONE" and (sessions or deals)) or (result.status in {"DIALOGUE", "INCOMING"} and len(sessions) != 1)
+            or (result.status == "INCOMING" and (len(deals) != 1 or set(deals) != set(sessions)
+                or not any(d.items_from_us or d.items_from_them for d in deals.values())))
+            or (result.status != "INCOMING" and deals)):
         return DiplomacyContext(reason="INCONSISTENT_RESPONSE")
-    result.sessions = list(sessions.values())
-    result.deals = list(deals.values())
+    result.sessions, result.deals = list(sessions.values()), list(deals.values())
     if result.status == "UNKNOWN":
-        for session in result.sessions:
-            session.dialogue_text = session.reason_text = session.buttons = ""
+        for s in result.sessions: s.dialogue_text = s.reason_text = s.buttons = ""
     return result
-
-

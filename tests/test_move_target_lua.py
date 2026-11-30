@@ -786,7 +786,7 @@ def test_first_move_uses_its_own_visibility_baseline(baseline_available):
             assert self.lua.globals().submissions == 1
             return [
                 "TILE|19,17|TERRAIN_GRASS|none|none|0|0|none|none",
-                "TILE|20,17|TERRAIN_PLAINS|none|none|0|0|none|none",
+                "TILE|20,17|TERRAIN_PLAINS|none|RESOURCE_HORSES:RESOURCECLASS_STRATEGIC|0|0|none|none",
             ]
 
     conn = ExplorationConn()
@@ -812,5 +812,6 @@ PlayersVisibility[0].IsRevealed=function(_,px,py) return px==19 and py==17 end
 
     assert result.outcome["status"] == "confirmed"
     assert ("Revealed 1 new tiles" in result) is baseline_available
+    assert ("Plains [Horses*]" in result) is baseline_available
     assert conn.lua.globals().baseline_reads == 1
     assert conn.lua.globals().submissions == 1

@@ -159,10 +159,10 @@ class Connection:
     async def execute_write(self, code):
         print(json.dumps({"lua": code}), flush=True)
         entry = {"tile": "local ok,r,targetCity=pcall",
-                 "move": "q.returned = UnitManager.RequestOperation",
+                 "move": "UnitManager.RequestOperation(unit,UnitOperationTypes.MOVE_TO,",
                  "attack": "if not trackedAttack",
                  "turn": "advance.returned=UI.RequestAction"}[kind]
-        if phase == "crash" and entry in code:
+        if phase == "crash" and entry in ("".join(code.split()) if kind == "move" else code):
             input()  # The parent has executed the submitted Lua, but no Python receipt is consumed.
             os._exit(73)
         return json.loads(input())

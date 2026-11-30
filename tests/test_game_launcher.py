@@ -348,8 +348,15 @@ class TestRecovery:
 
 
 def test_typed_stop_uses_process_fact_independently_of_display(monkeypatch):
-    monkeypatch.setattr(gl, "_kill_game_sync", lambda: "WARNING: display text changed")
-    monkeypatch.setattr(gl, "is_game_running", lambda: False)
+    running = True
+
+    def kill():
+        nonlocal running
+        running = False
+        return "WARNING: display text changed"
+
+    monkeypatch.setattr(gl, "_kill_game_sync", kill)
+    monkeypatch.setattr(gl, "is_game_running", lambda: running)
     result = asyncio.run(gl.stop_game())
     assert result.confirmed is True
     assert result.message == "WARNING: display text changed"

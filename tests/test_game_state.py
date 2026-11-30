@@ -990,18 +990,18 @@ class TestAttackUnit:
         ])
         gs.dismiss_popup = _no_dismiss
         result = run(gs.attack_unit(1, 12, 20))
-        preview = conn.calls[0][1]
+        preview = "".join(conn.calls[0][1].split())
         # FakeConn cannot execute Civ6's native API. These source checks supplement
         # the public result contract and pin the documented native boundary.
         assert "GameInfo.UnitPromotionModifiers" not in preview
         assert "GameInfo.ModifierArguments" not in preview
         assert "RequestOperation" not in preview
-        assert "CombatManager.SimulateAttackVersus(unit:GetComponentID(), enemy:GetComponentID(), combatType)" in preview
-        assert "CombatManager.SimulateAttackInto(unit:GetComponentID(), combatType, 12, 20)" in preview
-        assert "side[CombatResultParameters.COMBAT_STRENGTH] + side[CombatResultParameters.STRENGTH_MODIFIER]" in preview
-        assert "attacker[CombatResultParameters.DAMAGE_TO]" in preview
-        assert "defender[CombatResultParameters.DAMAGE_TO]" in preview
-        assert "sameComponent(defender[CombatResultParameters.ID], defenderID)" in preview
+        assert "CombatManager.SimulateAttackVersus(unit:GetComponentID(),enemy:GetComponentID(),combatType)" in preview
+        assert "CombatManager.SimulateAttackInto(unit:GetComponentID(),combatType,12,20)" in preview
+        assert "s[CombatResultParameters.COMBAT_STRENGTH]+s[CombatResultParameters.STRENGTH_MODIFIER]" in preview
+        assert "att[CombatResultParameters.DAMAGE_TO]" in preview
+        assert "def[CombatResultParameters.DAMAGE_TO]" in preview
+        assert "sameComp(def[CombatResultParameters.ID],defenderID)" in preview
         assert "Est damage to defender: ~39" in result
         assert "damage dealt:29" in result
         assert conn.exhausted

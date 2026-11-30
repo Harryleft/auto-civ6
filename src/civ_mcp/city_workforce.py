@@ -1,6 +1,5 @@
 from civ_mcp.lua._helpers import SENTINEL
-from civ_mcp.lua.query_support import json_query_header, parse_json_observation
-from civ_mcp.snapshot import pending_facts
+from civ_mcp.lua.query_support import json_query_header, read_city_report
 
 
 def build_query(city_id, *, evidence=False):
@@ -12,13 +11,8 @@ local cityData=NULL;local plots=NULL;local scanComplete=false
 local purchasedKnown=false;local purchasedIDs=A();local manageKeys=A()
 local manageDiagnostics=NULL
 local kinds={'FOOD','PRODUCTION','GOLD','SCIENCE','CULTURE','FAITH'}
-local function integer(v)return type(v)=='number'and v==v and math.abs(v)<math.huge and v%1==0 end
-local function number(label,fn)
- local v=read(label,fn);if type(v)~='number'then return missing(label)end;return v
-end
-local function boolean(label,fn)
- local v=read(label,fn);if type(v)~='boolean'then return missing(label)end;return v
-end
+local function number(label,fn) return readTyped(label,fn,'number') end
+local function boolean(label,fn) return readTyped(label,fn,'boolean') end
 local ok,err=pcall(function()
  local city=nil
  for _,candidate in p:GetCities():Members()do
@@ -159,13 +153,4 @@ def brief(data):
 
 
 async def read_context(game,city_id,view='brief'):
-    if view not in ('brief','structured','evidence'):
-        raise ValueError('view must be brief, structured or evidence')
-    source=build_query(city_id,evidence=view=='evidence')
-    pending=pending_facts(game)
-    if any(pending.values()):
-        return dict(schema_version=1,status='blocked',pending=pending,error='Confirm the original pending operation first.')
-    rows=await game.conn.execute_write(source,timeout=30.0)
-    data=parse_json_observation(rows,payload_key='plots',payload_type=list)
-    if view=='brief':return dict(schema_version=1,status=data['status'],report=brief(data))
-    return data
+    return await read_city_report(game, city_id, view, build=build_query, brief=brief, payload_key="plots")

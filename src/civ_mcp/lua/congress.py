@@ -1,98 +1,55 @@
 from __future__ import annotations
 
+import json
+import uuid
+
 from civ_mcp.lua._helpers import SENTINEL, _bail
 from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
-from civ_mcp.lua.congress_review import BALLOT_REVIEW_LUA, parse_ballot_review, parse_review_facts
+from civ_mcp.lua._query_lib import LUA_INT, end_lua
 from civ_mcp.lua.congress_metrics import CONGRESS_METRICS_LUA, parse_numeric_review
+from civ_mcp.lua.congress_review import BALLOT_REVIEW_LUA, parse_ballot_review, parse_review_facts
 from civ_mcp.lua.models import CongressProposal, CongressResolution, WorldCongressStatus
 
 
 def _proposal_eligibility_lua() -> str:
-    return """
-local function integer(value)
-    return type(value) == "number" and value == value and math.abs(value) < math.huge and value == math.floor(value)
+    return LUA_INT + """local function voteCosts(costs)
+    if type(costs)~="table" or not integer(costs.MaxVotes) or costs.MaxVotes<1 then return nil end
+    local prev=0; for i=0,costs.MaxVotes-1 do local v=costs[i]; if not integer(v) or v<prev then return nil end; prev=v end; return costs
 end
-local function voteCosts(costs)
-    if type(costs) ~= "table" or not integer(costs.MaxVotes) or costs.MaxVotes < 1 then return nil end
-    local previous = 0
-    for i = 0, costs.MaxVotes - 1 do
-        local value = costs[i]
-        if not integer(value) or value < previous then return nil end
-        previous = value
-    end
-    return costs
-end
-local function nativeVoteCosts(wc, player)
-    local ok, costs = pcall(function() return wc:GetVotesandFavorCost(player) end)
-    return ok and voteCosts(costs) or nil
-end
+local function nativeVoteCosts(wc,player) local ok,c=pcall(function() return wc:GetVotesandFavorCost(player) end); return ok and voteCosts(c) or nil end
 local function hasEligibleProposals(proposals)
-    if type(proposals) ~= "table" or (proposals.Proposals ~= nil and type(proposals.Proposals) ~= "table") then
-        return nil, "Proposal status unknown"
-    end
-    local rows, keys, nativePairs, hasChoices = {}, {}, {}, false
-    local wc = Game.GetWorldCongress()
-    for proposalType, category in pairs(proposals.Proposals or {}) do
-        if not GameInfo.ProposalTypes[proposalType] or type(category) ~= "table" or type(category.ProposalsOfType) ~= "table" then
-            return nil, "Proposal category unknown"
-        end
-        for _, proposal in pairs(category.ProposalsOfType) do
-            if type(proposal) ~= "table" or (proposal.Disabled ~= nil and type(proposal.Disabled) ~= "boolean") then
-                return nil, "Proposal eligibility unknown"
-            end
-            if type(proposal.TypeName) ~= "string" or proposal.TypeName == "" or proposal.TypeName:find("[|%z\\1-\\31\\127]")
-                or (proposal.Type ~= nil and not integer(proposal.Type)) or not integer(proposal.Target)
-                or (proposal.Sender ~= nil and not integer(proposal.Sender))
-                or type(proposal.Name) ~= "string" or type(proposal.Description) ~= "string" then
-                return nil, "Proposal identity or description unknown"
-            end
-            local key = proposal.TypeName .. "_" .. proposal.Target .. "_" .. (proposal.Sender ~= nil and proposal.Sender or "NONE")
-            if keys[key] then return nil, "Duplicate proposal key" end
-            keys[key] = true
-            local blocker, proposalBlocker = nil, nil
-            if proposal.VotingRestriction then
-                blocker = GameInfo.VotingBlockers[proposal.VotingRestriction]
-                if not blocker or type(blocker.NoUpvote) ~= "boolean" or type(blocker.NoDownvote) ~= "boolean" then
-                    return nil, "Proposal voting restriction unknown"
-                end
-            end
-            if proposal.ProposalBlockerType then
-                proposalBlocker = GameInfo.ProposalBlockers and GameInfo.ProposalBlockers[proposal.ProposalBlockerType]
-                if not proposalBlocker then return nil, "Proposal blocker unknown" end
-            end
-            local costs = category.FavorCost
-            if costs == nil then costs = nativeVoteCosts(wc, Game.GetLocalPlayer()) end
-            costs = voteCosts(costs)
-            if not costs then return nil, "Proposal category costs unknown" end
-            local up = not proposal.Disabled and not (blocker and blocker.NoUpvote)
-            local down = not proposal.Disabled and not (blocker and blocker.NoDownvote)
-            local eligible = up or down
-            if eligible then
-                local pair = tostring(proposal.Sender) .. ":" .. proposal.Target
-                if nativePairs[pair] then return nil, "Ambiguous native proposal identity" end
-                nativePairs[pair] = true
-                hasChoices = true
-            end
-            local definition = GameInfo.ProposalTypes[proposalType]
-            local categoryName = definition.Name and Locale.Lookup(definition.Name) or definition.ProposalType or tostring(proposalType)
-            rows[#rows+1] = {key=key, category=tostring(proposalType), category_name=categoryName, data=proposal, costs=costs,
-                eligible=eligible, up=up, down=down,
-                reason=proposalBlocker and proposalBlocker.Description or (blocker and blocker.Description)
-                    or (proposal.Disabled and "Disabled" or (not eligible and "Both vote directions blocked" or ""))}
+    if type(proposals)~="table" or (proposals.Proposals~=nil and type(proposals.Proposals)~="table") then return nil,"Proposal status unknown" end
+    local rows,keys,nativePairs,hasChoices,wc={},{},{},false,Game.GetWorldCongress()
+    for pType,cat in pairs(proposals.Proposals or {}) do
+        if not GameInfo.ProposalTypes[pType] or type(cat)~="table" or type(cat.ProposalsOfType)~="table" then return nil,"Proposal category unknown" end
+        for _,p in pairs(cat.ProposalsOfType) do
+            if type(p)~="table" or (p.Disabled~=nil and type(p.Disabled)~="boolean") then return nil,"Proposal eligibility unknown" end
+            if type(p.TypeName)~="string" or p.TypeName=="" or p.TypeName:find("[|%z\\1-\\31\\127]") or (p.Type~=nil and not integer(p.Type)) or not integer(p.Target) or (p.Sender~=nil and not integer(p.Sender)) or type(p.Name)~="string" or type(p.Description)~="string" then return nil,"Proposal identity or description unknown" end
+            local key=p.TypeName.."_"..p.Target.."_"..(p.Sender~=nil and p.Sender or "NONE")
+            if keys[key] then return nil,"Duplicate proposal key" end; keys[key]=true
+            local blocker,pBlocker=nil,nil
+            if p.VotingRestriction then blocker=GameInfo.VotingBlockers[p.VotingRestriction]; if not blocker or type(blocker.NoUpvote)~="boolean" or type(blocker.NoDownvote)~="boolean" then return nil,"Proposal voting restriction unknown" end end
+            if p.ProposalBlockerType then pBlocker=GameInfo.ProposalBlockers and GameInfo.ProposalBlockers[p.ProposalBlockerType]; if not pBlocker then return nil,"Proposal blocker unknown" end end
+            local costs=cat.FavorCost; if costs==nil then costs=nativeVoteCosts(wc,Game.GetLocalPlayer()) end; costs=voteCosts(costs)
+            if not costs then return nil,"Proposal category costs unknown" end
+            local up,down=not p.Disabled and not (blocker and blocker.NoUpvote),not p.Disabled and not (blocker and blocker.NoDownvote)
+            local eligible=up or down
+            if eligible then local pair=tostring(p.Sender)..":"..p.Target; if nativePairs[pair] then return nil,"Ambiguous native proposal identity" end; nativePairs[pair]=true; hasChoices=true end
+            local def=GameInfo.ProposalTypes[pType]; local catName=def.Name and Locale.Lookup(def.Name) or def.ProposalType or tostring(pType)
+            rows[#rows+1]={key=key,category=tostring(pType),category_name=catName,data=p,costs=costs,eligible=eligible,up=up,down=down,
+                reason=pBlocker and pBlocker.Description or (blocker and blocker.Description) or (p.Disabled and "Disabled" or (not eligible and "Both vote directions blocked" or ""))}
         end
     end
-    table.sort(rows, function(a, b) return a.key < b.key end)
-    return hasChoices, nil, rows
+    table.sort(rows,function(a,b) return a.key<b.key end); return hasChoices,nil,rows
 end
 """
 
 
 def _native_stage_lua() -> str:
-    return """
-local function congressStage(segment, inSession)
-    if segment == DB.MakeHash("TURNSEG_WORLDCONGRESS_1") then return "STAGE1" end
-    if segment == DB.MakeHash("TURNSEG_WORLDCONGRESS_2") then return "STAGE2" end
-    if segment == DB.MakeHash("TURNSEG_WORLDCONGRESS_RESOLUTION") then return "RESOLUTION" end
+    return """local function congressStage(seg,inSession)
+    if seg==DB.MakeHash("TURNSEG_WORLDCONGRESS_1") then return "STAGE1" end
+    if seg==DB.MakeHash("TURNSEG_WORLDCONGRESS_2") then return "STAGE2" end
+    if seg==DB.MakeHash("TURNSEG_WORLDCONGRESS_RESOLUTION") then return "RESOLUTION" end
     return inSession and "UNKNOWN" or "NONE"
 end
 """
@@ -104,125 +61,66 @@ def build_congress_phase_query(*, sentinel: bool = True) -> str:
 
 def build_congress_receipt(kind: str, token: str) -> str:
     record = "__civmcp_wc_open" if kind == "open" else "__civmcp_wc_request"
-    return _native_stage_lua() + f'''
-local me=Game.GetLocalPlayer()
-local civ=PlayerConfigurations[me]:GetCivilizationTypeName()
-local seed=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")
-local turn=Game.GetCurrentGameTurn()
-local wc=Game.GetWorldCongress()
-local session=wc and wc:IsInSession() or false
-local stage=congressStage(Game.GetCurrentTurnSegment(),session)
+    return _native_stage_lua() + end_lua(f'''local me=Game.GetLocalPlayer(); local civ,seed,turn,wc=PlayerConfigurations[me]:GetCivilizationTypeName(),GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),Game.GetCurrentGameTurn(),Game.GetWorldCongress()
+local session=wc and wc:IsInSession() or false; local stage=congressStage(Game.GetCurrentTurnSegment(),session)
 print("WC_SCOPE|"..me.."|"..civ.."|"..seed.."|"..turn.."|"..stage)
 local q={record}
 if q and q.token=="{token}" then
- local same=q.owner==me and q.civ==civ and q.seed==seed
- local state=q.state
+ local same,state=q.owner==me and q.civ==civ and q.seed==seed,q.state
  if not same or turn<q.turn then state="STALE"
  elseif q.state=="FAILED" then state="FAILED" -- Native pre-validation sent no vote.
  elseif "{kind}"=="open" then
-  local intro=ContextPtr:LookUpControl("/InGame/WorldCongressIntro")
-  local popup=ContextPtr:LookUpControl("/InGame/WorldCongressPopup")
-  if turn~=q.turn or stage~=q.stage then state="STALE"
-  elseif popup and intro and popup:IsVisible() and not intro:IsVisible() then state="OPENED"
-  else state="REQUESTED" end
- elseif q.state=="CONTINUE_REQUESTED" and q.continued and turn<=q.turn+1
-   and ((q.stage=="STAGE1" and (stage=="STAGE2" or stage=="RESOLUTION"))
-    or (q.stage=="STAGE2" and stage=="RESOLUTION") or (not session and stage=="NONE")) then
-  state="FINISHED"
+  local intro,popup=ContextPtr:LookUpControl("/InGame/WorldCongressIntro"),ContextPtr:LookUpControl("/InGame/WorldCongressPopup")
+  if turn~=q.turn or stage~=q.stage then state="STALE" elseif popup and intro and popup:IsVisible() and not intro:IsVisible() then state="OPENED" else state="REQUESTED" end
+ elseif q.state=="CONTINUE_REQUESTED" and q.continued and turn<=q.turn+1 and ((q.stage=="STAGE1" and (stage=="STAGE2" or stage=="RESOLUTION")) or (q.stage=="STAGE2" and stage=="RESOLUTION") or (not session and stage=="NONE")) then state="FINISHED"
  elseif turn~=q.turn then state="STALE" end
  print("WC_RECEIPT|"..q.token.."|"..state.."|"..q.stage.."|"..q.turn.."|"..(q.summary or ""))
-end
-print("{SENTINEL}")
-'''
+end''')
 
 
 def build_congress_scope_guard(world: tuple[str, str, str], turn: int, stage: str) -> str:
-    import json
-
     owner, civ, seed = world
-    return _native_stage_lua() + f'''
-local scopeWC=Game.GetWorldCongress()
-if Game.GetLocalPlayer()~={int(owner)}
- or PlayerConfigurations[{int(owner)}]:GetCivilizationTypeName()~={json.dumps(civ)}
- or GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")~={int(seed)}
- or Game.GetCurrentGameTurn()~={turn}
- or congressStage(Game.GetCurrentTurnSegment(),scopeWC and scopeWC:IsInSession())~={json.dumps(stage)} then
- print("ERR:WC_SCOPE_REFUSED|World or stage changed before entry; no request submitted.")
- print("{SENTINEL}"); return end
+    return _native_stage_lua() + f'''local scopeWC=Game.GetWorldCongress()
+if Game.GetLocalPlayer()~={int(owner)} or PlayerConfigurations[{int(owner)}]:GetCivilizationTypeName()~={json.dumps(civ)} or GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")~={int(seed)} or Game.GetCurrentGameTurn()~={turn} or congressStage(Game.GetCurrentTurnSegment(),scopeWC and scopeWC:IsInSession())~={json.dumps(stage)} then
+ print("ERR:WC_SCOPE_REFUSED|World or stage changed before entry; no request submitted."); print("{SENTINEL}"); return end
 '''
 
 
 def build_hotseat_congress_handoff(token: str, world: tuple[str, str, str], turn: int) -> str:
-    import json
-
     owner, civ, seed = world
-    return _native_stage_lua() + f'''
-local q=__civmcp_wc_request
-local me=Game.GetLocalPlayer()
-local now=Game.GetCurrentGameTurn()
+    return _native_stage_lua() + end_lua(f'''local q,me,now=__civmcp_wc_request,Game.GetLocalPlayer(),Game.GetCurrentGameTurn()
 if q and q.token=={json.dumps(token)} then
- local seedOK,seed=pcall(function() return GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED") end)
- local civOK,civ=pcall(function() return PlayerConfigurations[{int(owner)}]:GetCivilizationTypeName() end)
- if (seedOK and type(seed)=="number" and seed~={int(seed)})
-  or (civOK and type(civ)=="string" and civ~={json.dumps(civ)}) then q.handoff_invalidated=true end
+ local seedOK,s=pcall(function() return GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED") end)
+ local civOK,c=pcall(function() return PlayerConfigurations[{int(owner)}]:GetCivilizationTypeName() end)
+ if (seedOK and type(s)=="number" and s~={int(seed)}) or (civOK and type(c)=="string" and c~={json.dumps(civ)}) then q.handoff_invalidated=true end
 end
-local finished=false
-if q and now==q.turn+1 then
- local wc=Game.GetWorldCongress()
- local session=wc and wc:IsInSession()
- finished=session==false and congressStage(Game.GetCurrentTurnSegment(),session)=="NONE"
-end
-if GameConfiguration.IsHotseat() and q and q.token=={json.dumps(token)}
- and not q.handoff_invalidated
- and q.owner=={int(owner)} and q.civ=={json.dumps(civ)} and q.seed=={int(seed)}
- and q.turn=={turn} and q.state=="CONTINUE_REQUESTED" and q.continued==true
- and GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")==q.seed
- and PlayerConfigurations[q.owner]:GetCivilizationTypeName()==q.civ
- and (now==q.turn or finished) and me~=q.owner
- and (q.stage=="STAGE1" or q.stage=="STAGE2")
- and Players[q.owner]:IsHuman() and Players[me]:IsHuman()
- and Players[me]:IsTurnActive() and GameConfiguration.IsPaused() then
+local finished=false; if q and now==q.turn+1 then local wc=Game.GetWorldCongress(); local ses=wc and wc:IsInSession(); finished=ses==false and congressStage(Game.GetCurrentTurnSegment(),ses)=="NONE" end
+if GameConfiguration.IsHotseat() and q and q.token=={json.dumps(token)} and not q.handoff_invalidated and q.owner=={int(owner)} and q.civ=={json.dumps(civ)} and q.seed=={int(seed)} and q.turn=={turn} and q.state=="CONTINUE_REQUESTED" and q.continued==true and GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")==q.seed and PlayerConfigurations[q.owner]:GetCivilizationTypeName()==q.civ and (now==q.turn or finished) and me~=q.owner and (q.stage=="STAGE1" or q.stage=="STAGE2") and Players[q.owner]:IsHuman() and Players[me]:IsHuman() and Players[me]:IsTurnActive() and GameConfiguration.IsPaused() then
  print("HS_HANDOFF|from:"..q.owner.."|to:"..me.."|turn:"..now.."|both_human:true|via:WORLD_CONGRESS|token:"..q.token..(finished and "|stage_finished:true" or ""))
-end
-print("{SENTINEL}")
-'''
+end''')
 
 
 def _congress_phase_rows_lua(*, sentinel: bool) -> str:
-    ending = f'print("{SENTINEL}")' if sentinel else ""
-    return f"""
-local phaseMe = Game.GetLocalPlayer()
-local phaseWC = Game.GetWorldCongress()
-local phaseSession = phaseWC and phaseWC:IsInSession() or false
-local phaseSegment = Game.GetCurrentTurnSegment()
-local phaseStage = congressStage(phaseSegment, phaseSession)
-local phaseReceipt = "NONE"
-local phaseQ = __civmcp_wc_request
+    ending = f'\nprint("{SENTINEL}")' if sentinel else ""
+    return f"""local phaseMe,phaseWC=Game.GetLocalPlayer(),Game.GetWorldCongress()
+local phaseSession,phaseSegment=phaseWC and phaseWC:IsInSession() or false,Game.GetCurrentTurnSegment()
+local phaseStage,phaseReceipt,phaseQ=congressStage(phaseSegment,phaseSession),"NONE",__civmcp_wc_request
 if phaseQ then
-    local cfg = PlayerConfigurations[phaseMe]
-    local same = phaseQ.owner == phaseMe and phaseQ.civ == cfg:GetCivilizationTypeName()
-        and phaseQ.seed == GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")
-    local sameTurn = phaseQ.turn == Game.GetCurrentGameTurn()
-    if same and not phaseSession and phaseStage == "NONE" and phaseQ.state == "CONTINUE_REQUESTED"
-        and phaseQ.continued and Game.GetCurrentGameTurn() >= phaseQ.turn and Game.GetCurrentGameTurn() <= phaseQ.turn + 1 then
-        phaseReceipt = "FINISHED"
-    elseif same and sameTurn and (phaseQ.stage == phaseStage or phaseQ.state == "REGISTERED") then
-        phaseReceipt = phaseQ.state
-    elseif phaseSession then phaseReceipt = "STALE" end
+    local same=phaseQ.owner==phaseMe and phaseQ.civ==PlayerConfigurations[phaseMe]:GetCivilizationTypeName() and phaseQ.seed==GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")
+    local turn=Game.GetCurrentGameTurn()
+    local continued=phaseQ.state=="CONTINUE_REQUESTED" and phaseQ.continued==true
+    if same and not phaseSession and phaseStage=="NONE" and continued and turn>=phaseQ.turn and turn<=phaseQ.turn+1 then phaseReceipt="FINISHED"
+    elseif same and phaseQ.turn==turn and (phaseQ.stage==phaseStage or phaseQ.state=="REGISTERED") then phaseReceipt=phaseQ.state
+    elseif phaseSession and not (same and continued and turn>phaseQ.turn+1) then phaseReceipt="STALE" end
 end
-if phaseQ and phaseQ.summary and phaseReceipt ~= "NONE" and phaseReceipt ~= "STALE" then
-    print("WC_ALLOCATION|" .. phaseQ.summary)
-end
-print("WC_PHASE|" .. tostring(phaseSession) .. "|" .. phaseStage .. "|"
-    .. Game.GetCurrentGameTurn() .. "|" .. phaseReceipt .. "|" .. tostring(phaseSegment))
-{ending}
+if phaseQ and phaseQ.summary and phaseReceipt~="NONE" and phaseReceipt~="STALE" then print("WC_ALLOCATION|"..phaseQ.summary) end
+print("WC_PHASE|"..tostring(phaseSession).."|"..phaseStage.."|"..Game.GetCurrentGameTurn().."|"..phaseReceipt.."|"..tostring(phaseSegment)){ending}
 """
 
 
 def parse_congress_phase(lines: list[str]) -> tuple[bool, str, int, str]:
     rows = [line.split("|") for line in lines if line.startswith("WC_PHASE|")]
-    if len(rows) != 1 or len(rows[0]) not in (5, 6):
-        raise ValueError("World Congress native phase is unknown")
+    if len(rows) != 1 or len(rows[0]) not in (5, 6): raise ValueError("World Congress native phase is unknown")
     _, session, stage, turn, receipt, *_ = rows[0]
     if (session not in ("true", "false") or stage not in ("NONE", "STAGE1", "STAGE2", "RESOLUTION", "UNKNOWN")
             or receipt not in ("NONE", "REGISTERED", "VOTES_REQUESTED", "SUBMIT_REQUESTED", "CONTINUE_REQUESTED", "FINISHED", "FAILED", "STALE")):
@@ -231,582 +129,280 @@ def parse_congress_phase(lines: list[str]) -> tuple[bool, str, int, str]:
 
 
 def build_open_world_congress(*, token: str | None = None) -> str:
-    import uuid
-
     token = token or uuid.uuid4().hex
-    return f"""
-local me = Game.GetLocalPlayer()
-local cfg = PlayerConfigurations[me]
-local civ = cfg:GetCivilizationTypeName()
-local seed = GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")
-local turn = Game.GetCurrentGameTurn()
-local segment = Game.GetCurrentTurnSegment()
-local wc = Game.GetWorldCongress()
+    return end_lua(f"""local me=Game.GetLocalPlayer(); local civ,seed,turn,segment,wc=PlayerConfigurations[me]:GetCivilizationTypeName(),GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),Game.GetCurrentGameTurn(),Game.GetCurrentTurnSegment(),Game.GetWorldCongress()
 {_native_stage_lua()}
-local stage = congressStage(segment, wc and wc:IsInSession())
-if not wc or wc:IsInSession() ~= true or (stage ~= "STAGE1" and stage ~= "STAGE2") then
-    {_bail("ERR:WC_OPEN_UNAVAILABLE|No verified native voting stage; no start event sent.")}
-end
-local submitted = __civmcp_wc_request
+local stage=congressStage(segment,wc and wc:IsInSession())
+if not wc or wc:IsInSession()~=true or (stage~="STAGE1" and stage~="STAGE2") then {_bail("ERR:WC_OPEN_UNAVAILABLE|No verified native voting stage; no start event sent.")} end
+local submitted=__civmcp_wc_request
 if submitted then
-    local same = submitted.owner == me and submitted.civ == civ and submitted.seed == seed
-        and submitted.turn == turn and submitted.stage == stage
-    if (same and submitted.state ~= "REGISTERED" and submitted.state ~= "FAILED")
-        or (not same and submitted.state ~= "CONTINUE_REQUESTED" and submitted.state ~= "FAILED") then
+    local same=submitted.owner==me and submitted.civ==civ and submitted.seed==seed and submitted.turn==turn and submitted.stage==stage
+    if (same and submitted.state~="REGISTERED" and submitted.state~="FAILED") or (not same and submitted.state~="CONTINUE_REQUESTED" and submitted.state~="FAILED") then
         {_bail("ERR:OUTCOME_UNKNOWN|Congress request already submitted, continued, or stale; no start event sent.")}
     end
 end
-local intro = ContextPtr:LookUpControl("/InGame/WorldCongressIntro")
-local popup = ContextPtr:LookUpControl("/InGame/WorldCongressPopup")
-if not intro or not popup then
-    {_bail("ERR:WC_OPEN_REFUSED|Congress UI context missing; no start event sent.")}
-end
-local prior = __civmcp_wc_open
-local sameOpen = prior and prior.owner == me and prior.civ == civ and prior.seed == seed
-    and prior.turn == turn and prior.stage == stage and prior.state ~= "FAILED"
-if prior and not sameOpen and prior.state ~= "OPENED" and prior.state ~= "FAILED" then
-    {_bail("ERR:OUTCOME_UNKNOWN|Previous congress start remains unknown; no start event resent.")}
-end
+local intro,popup=ContextPtr:LookUpControl("/InGame/WorldCongressIntro"),ContextPtr:LookUpControl("/InGame/WorldCongressPopup")
+if not intro or not popup then {_bail("ERR:WC_OPEN_REFUSED|Congress UI context missing; no start event sent.")} end
+local prior=__civmcp_wc_open
+local sameOpen=prior and prior.owner==me and prior.civ==civ and prior.seed==seed and prior.turn==turn and prior.stage==stage and prior.state~="FAILED"
+if prior and not sameOpen and prior.state~="OPENED" and prior.state~="FAILED" then {_bail("ERR:OUTCOME_UNKNOWN|Previous congress start remains unknown; no start event resent.")} end
 if popup:IsVisible() and not intro:IsVisible() then
-    __civmcp_wc_open = {{token="{token}", owner=me, civ=civ, seed=seed, turn=turn, stage=stage, state="OPENED"}}
-    print("OK:WC_VOTING_ALREADY_OPEN|stage:" .. stage .. "|turn:" .. turn)
-    print("{SENTINEL}"); return
+    __civmcp_wc_open={{token="{token}",owner=me,civ=civ,seed=seed,turn=turn,stage=stage,state="OPENED"}}
+    print("OK:WC_VOTING_ALREADY_OPEN|stage:"..stage.."|turn:"..turn); print("{SENTINEL}"); return
 end
-if sameOpen then
-    {_bail("ERR:OUTCOME_UNKNOWN|Congress start already requested but voting UI is not confirmed; no start event resent.")}
-end
-if not intro:IsVisible() or popup:IsVisible() then
-    {_bail("ERR:WC_OPEN_REFUSED|Congress Intro visibility is ambiguous; no start event sent.")}
-end
-local hasChoices = false
-if stage == "STAGE1" then
-    local resolutions = wc:GetResolutions(me)
-    if type(resolutions) ~= "table" then {_bail("ERR:WC_CHOICES_UNKNOWN|Resolution status unknown; no start event sent.")} end
-    for key, resolution in pairs(resolutions) do
-        if type(key) == "number" then
-            if type(resolution) ~= "table" or not GameInfo.Resolutions[resolution.Type] then
-                {_bail("ERR:WC_CHOICES_UNKNOWN|Resolution choice unknown; no start event sent.")}
-            end
-            hasChoices = true
-        end
-    end
+if sameOpen then {_bail("ERR:OUTCOME_UNKNOWN|Congress start already requested but voting UI is not confirmed; no start event resent.")} end
+if not intro:IsVisible() or popup:IsVisible() then {_bail("ERR:WC_OPEN_REFUSED|Congress Intro visibility is ambiguous; no start event sent.")} end
+local hasChoices=false
+if stage=="STAGE1" then
+    local ress=wc:GetResolutions(me); if type(ress)~="table" then {_bail("ERR:WC_CHOICES_UNKNOWN|Resolution status unknown; no start event sent.")} end
+    for k,r in pairs(ress) do if type(k)=="number" then
+        if type(r)~="table" or not GameInfo.Resolutions[r.Type] then {_bail("ERR:WC_CHOICES_UNKNOWN|Resolution choice unknown; no start event sent.")} end; hasChoices=true
+    end end
 end
 {_proposal_eligibility_lua()}
-local eligibleProposals, proposalError = hasEligibleProposals(wc:GetProposals(me))
-if eligibleProposals == nil then
-    print("ERR:WC_CHOICES_UNKNOWN|" .. proposalError .. "; no start event sent.")
-    print("{SENTINEL}"); return
+local eligibleProposals,proposalError=hasEligibleProposals(wc:GetProposals(me))
+if eligibleProposals==nil then print("ERR:WC_CHOICES_UNKNOWN|"..proposalError.."; no start event sent."); print("{SENTINEL}"); return end
+if not (hasChoices or eligibleProposals) then {_bail("ERR:WC_NO_CHOICES|No native voting choices; use an explicit empty vote plan instead of starting the Intro.")} end
+local q={{token="{token}",owner=me,civ=civ,seed=seed,turn=turn,stage=stage,state="REQUESTED"}}; __civmcp_wc_open=q
+if Game.GetLocalPlayer()~=me or PlayerConfigurations[me]:GetCivilizationTypeName()~=civ or GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")~=seed or Game.GetCurrentGameTurn()~=turn or Game.GetCurrentTurnSegment()~=segment then
+    q.state="FAILED"; {_bail("ERR:WC_OPEN_REFUSED|Congress scope changed; no start event sent.")}
 end
-hasChoices = hasChoices or eligibleProposals
-if not hasChoices then
-    {_bail("ERR:WC_NO_CHOICES|No native voting choices; use an explicit empty vote plan instead of starting the Intro.")}
-end
-local q = {{token="{token}", owner=me, civ=civ, seed=seed, turn=turn, stage=stage, state="REQUESTED"}}
-__civmcp_wc_open = q
-if Game.GetLocalPlayer() ~= me or PlayerConfigurations[me]:GetCivilizationTypeName() ~= civ
-    or GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED") ~= seed or Game.GetCurrentGameTurn() ~= turn
-    or Game.GetCurrentTurnSegment() ~= segment then
-    q.state = "FAILED"
-    {_bail("ERR:WC_OPEN_REFUSED|Congress scope changed; no start event sent.")}
-end
-UIManager:DequeuePopup(intro)
-LuaEvents.WorldCongressIntro_ShowWorldCongress()
-if popup:IsVisible() and not intro:IsVisible() and Game.GetLocalPlayer() == me
-    and PlayerConfigurations[me]:GetCivilizationTypeName() == civ
-    and GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED") == seed
-    and Game.GetCurrentGameTurn() == turn and Game.GetCurrentTurnSegment() == segment then
-    q.state = "OPENED"
-    print("OK:WC_VOTING_OPEN|stage:" .. stage .. "|turn:" .. turn)
-else
-    print("ERR:OUTCOME_UNKNOWN|Congress start requested; voting UI not confirmed. Inspect; do not resend.")
-end
-print("{SENTINEL}")
-"""
+UIManager:DequeuePopup(intro); LuaEvents.WorldCongressIntro_ShowWorldCongress()
+if popup:IsVisible() and not intro:IsVisible() and Game.GetLocalPlayer()==me and PlayerConfigurations[me]:GetCivilizationTypeName()==civ and GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")==seed and Game.GetCurrentGameTurn()==turn and Game.GetCurrentTurnSegment()==segment then
+    q.state="OPENED"; print("OK:WC_VOTING_OPEN|stage:"..stage.."|turn:"..turn)
+else print("ERR:OUTCOME_UNKNOWN|Congress start requested; voting UI not confirmed. Inspect; do not resend.") end""")
 
 
 def build_world_congress_query() -> str:
-    return LUA_JSON + f"""
-local rows,emit=rowSink()
+    return LUA_JSON + end_lua(f"""local rows,emit=rowSink()
 {_proposal_eligibility_lua()}
-local me = Game.GetLocalPlayer()
-local pDiplo = Players[me]:GetDiplomacy()
+local me=Game.GetLocalPlayer(); local pDiplo,wc=Players[me]:GetDiplomacy(),Game.GetWorldCongress()
 {_native_stage_lua()}
-local wc = Game.GetWorldCongress()
 if not wc then {_bail("ERR:NO_WORLD_CONGRESS|World Congress not available yet")} end
-local inSession = wc:IsInSession()
-local meeting = wc:GetMeetingStatus()
-local turnsLeft = meeting and meeting.TurnsLeft or -1
-local favor = Players[me]:GetFavor()
-local costs = nativeVoteCosts(wc, me)
-local maxVotes = costs and costs.MaxVotes or 0
-local costRows = {{}}
-for i = 0, maxVotes - 1 do costRows[#costRows+1] = costs[i] end
-emit("WC_COST_STATUS", costs and "KNOWN" or "UNKNOWN")
-emit("WC_STATUS", inSession, turnsLeft, favor, maxVotes, A(costRows))
-local ress = wc:GetResolutions(me)
-if ress and (not inSession or congressStage(Game.GetCurrentTurnSegment(), inSession) == "STAGE1") then
-    for _, res in ipairs(ress) do
-        local rType = res.Type
-        local gRes = nil
-        for row in GameInfo.Resolutions() do
-            if row.Hash == rType then gRes = row end
-        end
-        local typeName = gRes and gRes.ResolutionType or ("HASH_" .. tostring(rType))
-        local name = gRes and Locale.Lookup(gRes.Name) or "Unknown"
-        local targetKind = gRes and (gRes.TargetKind or "") or ""
-        local effectA = gRes and gRes.Effect1Description and Locale.Lookup(gRes.Effect1Description) or ""
-        local effectB = gRes and gRes.Effect2Description and Locale.Lookup(gRes.Effect2Description) or ""
-        local isPassed = false
-        local winner = -1
-        local chosen = ""
-        local chosenLabel = ""
+local inSession,meeting,favor,costs=wc:IsInSession(),wc:GetMeetingStatus(),Players[me]:GetFavor(),nativeVoteCosts(wc,me)
+local maxVotes,costRows=costs and costs.MaxVotes or 0,{{}}; for i=0,maxVotes-1 do costRows[#costRows+1]=costs[i] end
+emit("WC_COST_STATUS",costs and "KNOWN" or "UNKNOWN"); emit("WC_STATUS",inSession,meeting and meeting.TurnsLeft or -1,favor,maxVotes,A(costRows))
+local ress=wc:GetResolutions(me)
+if ress and (not inSession or congressStage(Game.GetCurrentTurnSegment(),inSession)=="STAGE1") then
+    local function cleanT(s) return (s:gsub("|","/"):gsub("~","-")) end
+    for _,res in ipairs(ress) do
+        local rType,gRes=res.Type,nil; for row in GameInfo.Resolutions() do if row.Hash==rType then gRes=row end end
+        local typeName,name,targetKind=gRes and gRes.ResolutionType or ("HASH_"..tostring(rType)),gRes and Locale.Lookup(gRes.Name) or "Unknown",gRes and (gRes.TargetKind or "") or ""
+        local effectA,effectB=gRes and gRes.Effect1Description and Locale.Lookup(gRes.Effect1Description) or "",gRes and gRes.Effect2Description and Locale.Lookup(gRes.Effect2Description) or ""
+        local isPassed,winner,chosen,chosenLabel=false,-1,"",""
         if not inSession then
-            isPassed = true
-            winner = res.Winner or -1
-            local labelOK, label = pcall(function() return res.ChosenLabel end)
-            if labelOK and (label == "A" or label == "B") then chosenLabel = label end
+            isPassed,winner=true,res.Winner or -1
+            local lOK,lbl=pcall(function() return res.ChosenLabel end); if lOK and (lbl=="A" or lbl=="B") then chosenLabel=lbl end
             if res.ChosenThing then
-                if res.TargetType == "PlayerType" then
-                    local pid = tonumber(res.ChosenThing)
-                    if pid and PlayerConfigurations[pid] and pDiplo:HasMet(pid) then
-                        chosen = Locale.Lookup(PlayerConfigurations[pid]:GetCivilizationShortDescription())
-                    else
-                        chosen = "Unmet Player"
-                    end
-                else
-                    chosen = Locale.Lookup(res.ChosenThing)
-                end
+                if res.TargetType=="PlayerType" then local pid=tonumber(res.ChosenThing); chosen=(pid and PlayerConfigurations[pid] and pDiplo:HasMet(pid)) and Locale.Lookup(PlayerConfigurations[pid]:GetCivilizationShortDescription()) or "Unmet Player"
+                else chosen=Locale.Lookup(res.ChosenThing) end
             end
         end
-        local targets = {{}}
+        local targets={{}}
         if res.PossibleTargets then
-            local isPlayerType = (res.TargetType == "PlayerType")
-            for ti, tgt in ipairs(res.PossibleTargets) do
-                local tName = ""
-                local tId = tostring(ti - 1)  -- 0-based index as fallback ID
-                if isPlayerType then
-                    local pid = tonumber(tgt)
-                    tId = tostring(pid or (ti - 1))
-                    if pid and PlayerConfigurations[pid] and pDiplo:HasMet(pid) then
-                        tName = Locale.Lookup(PlayerConfigurations[pid]:GetCivilizationShortDescription())
-                    else
-                        tName = "Unmet Player"
-                    end
-                else
-                    local ok, resolved = pcall(Locale.Lookup, tostring(tgt))
-                    if ok and resolved then tName = resolved
-                    else tName = tostring(tgt) end
-                end
-                targets[#targets+1] = tId .. ":" .. tName
+            local isPlayer=(res.TargetType=="PlayerType")
+            for ti,tgt in ipairs(res.PossibleTargets) do
+                local tName,tId="",tostring(ti-1)
+                if isPlayer then local pid=tonumber(tgt); tId=tostring(pid or (ti-1)); tName=(pid and PlayerConfigurations[pid] and pDiplo:HasMet(pid)) and Locale.Lookup(PlayerConfigurations[pid]:GetCivilizationShortDescription()) or "Unmet Player"
+                else local ok,r=pcall(Locale.Lookup,tostring(tgt)); tName=(ok and r) and r or tostring(tgt) end
+                targets[#targets+1]=tId..":"..tName
             end
         end
-        effectA = effectA:gsub("|", "/"):gsub("~", "-")
-        effectB = effectB:gsub("|", "/"):gsub("~", "-")
-        name = name:gsub("|", "/"):gsub("~", "-")
-        chosen = chosen:gsub("|", "/"):gsub("~", "-")
-        emit("WC_RES", rType, typeName, name, targetKind, effectA, effectB, isPassed, winner, chosen, A(targets), chosenLabel)
+        emit("WC_RES",rType,typeName,cleanT(name),targetKind,cleanT(effectA),cleanT(effectB),isPassed,winner,cleanT(chosen),A(targets),chosenLabel)
     end
 end
 if inSession then
-    local eligible, proposalError, proposals
-    local ok = pcall(function() eligible, proposalError, proposals = hasEligibleProposals(wc:GetProposals(me)) end)
-    local status = ok and eligible ~= nil and (eligible and "CHOICES" or "EMPTY") or "UNKNOWN"
-    emit("WC_PROPOSAL_STATUS", status)
-    local function clean(value) return tostring(value or ""):gsub("[|%z\\1-\\31\\127]", " ") end
-    emit("WC_PROPOSAL_ERROR", (clean(proposalError or (not ok and "Native proposal read failed" or ""))))
+    local eligible,proposalError,proposals; local ok=pcall(function() eligible,proposalError,proposals=hasEligibleProposals(wc:GetProposals(me)) end)
+    emit("WC_PROPOSAL_STATUS",ok and eligible~=nil and (eligible and "CHOICES" or "EMPTY") or "UNKNOWN")
+    local function clean(v) return tostring(v or ""):gsub("[|%z\\1-\\31\\127]"," ") end
+    emit("WC_PROPOSAL_ERROR",(clean(proposalError or (not ok and "Native proposal read failed" or ""))))
     local function playerName(player)
-        if player == nil then return "NONE" end
-        local cfg = PlayerConfigurations[player]
-        if not cfg then return "Generic target " .. tostring(player) end
-        if player ~= me and not pDiplo:HasMet(player) then return "Unmet player" end
-        return Locale.Lookup(cfg:GetCivilizationShortDescription())
+        if player==nil then return "NONE" end; local cfg=PlayerConfigurations[player]; if not cfg then return "Generic target "..tostring(player) end
+        if player~=me and not pDiplo:HasMet(player) then return "Unmet player" end; return Locale.Lookup(cfg:GetCivilizationShortDescription())
     end
-    for _, row in ipairs(proposals or {{}}) do
-        local p = row.data
-        local costs = {{}}
-        for i = 0, row.costs.MaxVotes-1 do costs[#costs+1]=row.costs[i] end
-        local targetName = playerName(p.Target)
-        local displayName = Locale.Lookup(p.Name, targetName)
-        local description = Locale.Lookup(p.Description, targetName)
-        emit("WC_PROP", row.key, clean(row.category), p.TypeName, p.Type,
-            p.Sender, clean(playerName(p.Sender)), p.Target, clean(targetName),
-            clean(displayName), clean(description), clean(p.EmergencyType), p.Disabled == true,
-            row.eligible, row.up, row.down,
-            clean(p.VotingRestriction), clean(Locale.Lookup(row.reason)), row.costs.MaxVotes, A(costs),
-            clean(row.category_name), (clean(p.ProposalBlockerType)))
+    for _,row in ipairs(proposals or {{}}) do
+        local p,costs=row.data,{{}}; for i=0,row.costs.MaxVotes-1 do costs[#costs+1]=row.costs[i] end; local tName=playerName(p.Target)
+        emit("WC_PROP",row.key,clean(row.category),p.TypeName,p.Type,p.Sender,clean(playerName(p.Sender)),p.Target,clean(tName),clean(Locale.Lookup(p.Name,tName)),clean(Locale.Lookup(p.Description,tName)),clean(p.EmergencyType),p.Disabled==true,row.eligible,row.up,row.down,clean(p.VotingRestriction),clean(Locale.Lookup(row.reason)),row.costs.MaxVotes,A(costs),clean(row.category_name),(clean(p.ProposalBlockerType)))
     end
 end
 print("WC_STATUS|"..encode({{schema_version=1,rows=rows}}))
-{_congress_phase_rows_lua(sentinel=False)}
-{CONGRESS_METRICS_LUA}
-{BALLOT_REVIEW_LUA}
-if not inSession then pcall(printBallotReview,wc,me) end
-print("{SENTINEL}")
-"""
+{_congress_phase_rows_lua(sentinel=False)}{CONGRESS_METRICS_LUA}{BALLOT_REVIEW_LUA}
+if not inSession then pcall(printBallotReview,wc,me) end""")
 
 
 def _world_congress_records(lines: list[str]) -> list[list]:
-    records = decode_rows(
-        [line for line in lines if line == SENTINEL or line.startswith("WC_STATUS|")], "WC_STATUS"
-    )
-    records.extend(line.split("|") for line in lines if line.startswith("WC_ALLOCATION|"))
+    records = decode_rows([l for l in lines if l == SENTINEL or l.startswith("WC_STATUS|")], "WC_STATUS")
+    records.extend(l.split("|") for l in lines if l.startswith("WC_ALLOCATION|"))
     return records
 
 
 def parse_world_congress_response(lines: list[str], *, vote_tokens: set[str] | None = None) -> WorldCongressStatus:
     status = WorldCongressStatus(False, -1, 0, 5, [], [], [])
-    if any(line.startswith("WC_PHASE|") for line in lines):
-        _, status.native_stage, _, status.local_request = parse_congress_phase(lines)
-    for parts in _world_congress_records(lines):
-        tag = parts[0]
-        if tag == "WC_PROPOSAL_STATUS":
-            status.proposal_status = parts[1]
-        elif tag == "WC_PROPOSAL_ERROR":
-            status.proposal_error = parts[1]
-        elif tag == "WC_COST_STATUS":
-            status.vote_cost_status = parts[1]
-        elif tag == "WC_ALLOCATION":
-            status.vote_allocation = "|".join(parts[1:])
-        elif tag == "WC_STATUS":
-            status.is_in_session = parts[1] is True
-            status.turns_until_next = int(parts[2])
-            status.favor = int(parts[3])
-            status.max_votes = int(parts[4])
-            if len(parts) > 5:
-                status.favor_costs = [int(value) for value in parts[5]]
-        elif tag == "WC_RES":
-            status.resolutions.append(CongressResolution(
-                resolution_type=parts[2], resolution_hash=int(parts[1]), name=parts[3],
-                target_kind=parts[4], effect_a=parts[5], effect_b=parts[6],
-                possible_targets=list(parts[10]),
-                is_passed=parts[7] is True, winner=int(parts[8]), chosen_thing=parts[9],
-                chosen_label=parts[11] if parts[11] in ("A", "B") else "",
-            ))
-        elif tag == "WC_PROP":
-            if len(parts) != 22:
-                status.proposal_status = "UNKNOWN"
-                status.proposal_error = "Malformed proposal row"
-                continue
+    if any(l.startswith("WC_PHASE|") for l in lines): _, status.native_stage, _, status.local_request = parse_congress_phase(lines)
+    for p in _world_congress_records(lines):
+        t = p[0]
+        if t == "WC_PROPOSAL_STATUS": status.proposal_status = p[1]
+        elif t == "WC_PROPOSAL_ERROR": status.proposal_error = p[1]
+        elif t == "WC_COST_STATUS": status.vote_cost_status = p[1]
+        elif t == "WC_ALLOCATION": status.vote_allocation = "|".join(p[1:])
+        elif t == "WC_STATUS":
+            status.is_in_session, status.turns_until_next, status.favor, status.max_votes = p[1] is True, int(p[2]), int(p[3]), int(p[4])
+            if len(p) > 5: status.favor_costs = [int(v) for v in p[5]]
+        elif t == "WC_RES":
+            status.resolutions.append(CongressResolution(p[2], int(p[1]), p[3], p[4], p[5], p[6], list(p[10]), p[7] is True, int(p[8]), p[9], p[11] if p[11] in ("A", "B") else ""))
+        elif t == "WC_PROP":
+            if len(p) != 22: status.proposal_status, status.proposal_error = "UNKNOWN", "Malformed proposal row"; continue
             status.proposals.append(CongressProposal(
-                proposal_key=parts[1], category=parts[2], type_name=parts[3],
-                proposal_type=parts[4], sender_id=parts[5],
-                sender_name=parts[6], target_id=int(parts[7]), target_name=parts[8],
-                name=parts[9], description=parts[10], emergency_type=parts[11],
-                disabled=parts[12] is True, eligible=parts[13] is True,
-                can_upvote=parts[14] is True, can_downvote=parts[15] is True,
-                voting_restriction=parts[16], restriction_reason=parts[17], max_votes=int(parts[18]),
-                favor_costs=[int(value) for value in parts[19]],
-                category_name=parts[20], proposal_blocker_type=parts[21],
+                proposal_key=p[1], category=p[2], type_name=p[3], proposal_type=p[4], sender_id=p[5],
+                sender_name=p[6], target_id=int(p[7]), target_name=p[8], name=p[9], description=p[10],
+                emergency_type=p[11], disabled=p[12] is True, eligible=p[13] is True, can_upvote=p[14] is True,
+                can_downvote=p[15] is True, voting_restriction=p[16], restriction_reason=p[17], max_votes=int(p[18]),
+                favor_costs=[int(v) for v in p[19]], category_name=p[20], proposal_blocker_type=p[21],
             ))
     if vote_tokens:
         status.vote_review = parse_ballot_review(lines, vote_tokens)
-        status.review_facts = parse_review_facts(lines, vote_tokens)
-        status.review_facts.extend(parse_numeric_review(lines, vote_tokens))
+        status.review_facts = parse_review_facts(lines, vote_tokens) + parse_numeric_review(lines, vote_tokens)
     return status
 
 
 def encode_vote_preferences(votes: list[dict]) -> str:
-    import json
-
-    if not isinstance(votes, list):
-        raise ValueError("World Congress votes must be a list of explicit preferences.")
-    entries = []
-    seen = set()
+    if not isinstance(votes, list): raise ValueError("World Congress votes must be a list of explicit preferences.")
+    entries, seen = [], set()
     for vote in votes:
-        if not isinstance(vote, dict):
-            raise ValueError("Each vote must be an object.")
-        is_proposal = "proposal_key" in vote
-        fields = {"proposal_key", "option", "votes"} if is_proposal else {"hash", "option", "target", "votes"}
-        if set(vote) != fields:
+        if not isinstance(vote, dict): raise ValueError("Each vote must be an object.")
+        is_prop = "proposal_key" in vote
+        if set(vote) != ({"proposal_key", "option", "votes"} if is_prop else {"hash", "option", "target", "votes"}):
             raise ValueError("Use exactly hash/option/target/votes or proposal_key/option/votes.")
         o, n = vote["option"], vote["votes"]
         if type(o) is not int or o not in (1, 2) or type(n) is not int or n < 1:
             raise ValueError("option must be 1 or 2 and votes a positive integer.")
-        if is_proposal:
+        if is_prop:
             key = vote["proposal_key"]
             if not isinstance(key, str) or not key or any(ord(c) < 32 or c == "|" for c in key):
                 raise ValueError("proposal_key must be the exact nonempty native key from the query.")
             kind, details = "proposal", ""
         else:
             h, t = vote["hash"], vote["target"]
-            if type(h) is not int:
-                raise ValueError("hash must be an integer.")
+            if type(h) is not int: raise ValueError("hash must be an integer.")
             if not (type(t) is int and t >= 0) and not (isinstance(t, str) and t and not any(ord(c) < 32 for c in t)):
                 raise ValueError("target must be a nonnegative integer or a non-empty raw string.")
-            key, kind = str(h), "resolution"
-            details = f", hash={h}, t={json.dumps(t, ensure_ascii=False)}"
-        if (kind, key) in seen:
-            raise ValueError("Each resolution hash or proposal key must appear only once.")
+            key, kind, details = str(h), "resolution", f", hash={h}, t={json.dumps(t, ensure_ascii=False)}"
+        if (kind, key) in seen: raise ValueError("Each resolution hash or proposal key must appear only once.")
         seen.add((kind, key))
         entries.append(f'{{kind="{kind}", key={json.dumps(key, ensure_ascii=False)}, o={o}, v={n}{details}}}')
     return "{" + ", ".join(entries) + "}"
 
 
 def build_register_wc_voter(votes: list[dict] | None = None, *, token: str | None = None) -> str:
-    import uuid
-
-    prefs_lua = encode_vote_preferences(votes)
-    token = token or uuid.uuid4().hex
-    return f"""
-local me = Game.GetLocalPlayer()
-local cfg = PlayerConfigurations[me]
-local civ = cfg:GetCivilizationTypeName()
-local seed = GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")
-local turn = Game.GetCurrentGameTurn()
+    prefs_lua, token = encode_vote_preferences(votes), token or uuid.uuid4().hex
+    return end_lua(f"""local me=Game.GetLocalPlayer(); local civ,seed,turn=PlayerConfigurations[me]:GetCivilizationTypeName(),GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),Game.GetCurrentGameTurn()
 {_native_stage_lua()}
-local current = Game.GetWorldCongress()
-local stage = congressStage(Game.GetCurrentTurnSegment(), current and current:IsInSession())
-local prior = __civmcp_wc_request
-if not prior and __civmcp_wc_handler then
-    {_bail("ERR:OUTCOME_UNKNOWN|Untracked prior congress handler; no votes submitted.")}
-end
+local current=Game.GetWorldCongress(); local stage,prior=congressStage(Game.GetCurrentTurnSegment(),current and current:IsInSession()),__civmcp_wc_request
+if not prior and __civmcp_wc_handler then {_bail("ERR:OUTCOME_UNKNOWN|Untracked prior congress handler; no votes submitted.")} end
 if prior then
-    local same = prior.owner == me and prior.civ == civ and prior.seed == seed and prior.turn == turn
-    if same and prior.state ~= "FAILED" and (prior.stage == stage or prior.state == "REGISTERED") then
-        local tag = (prior.state == "REGISTERED" or prior.state == "CONTINUE_REQUESTED") and "OK:WC_REQUEST|" or "ERR:OUTCOME_UNKNOWN|WC_REQUEST|"
-        print(tag .. prior.state .. "|stage:" .. prior.stage .. "|token:" .. prior.token .. (prior.summary and "|allocation:" .. prior.summary or ""))
-        print("{SENTINEL}"); return
+    local same=prior.owner == me and prior.civ == civ and prior.seed == seed and prior.turn == turn
+    if same and prior.state~="FAILED" and (prior.stage == stage or prior.state=="REGISTERED") then
+        local tag=(prior.state=="REGISTERED" or prior.state=="CONTINUE_REQUESTED") and "OK:WC_REQUEST|" or "ERR:OUTCOME_UNKNOWN|WC_REQUEST|"
+        print(tag..prior.state.."|stage:"..prior.stage.."|token:"..prior.token..(prior.summary and "|allocation:"..prior.summary or "")); print("{SENTINEL}"); return
     end
-    if prior.state ~= "CONTINUE_REQUESTED" and prior.state ~= "FAILED" then
-        {_bail("ERR:OUTCOME_UNKNOWN|Stale or partial World Congress request; no votes or continuation resent.")}
-    end
+    if prior.state~="CONTINUE_REQUESTED" and prior.state~="FAILED" then {_bail("ERR:OUTCOME_UNKNOWN|Stale or partial World Congress request; no votes or continuation resent.")} end
 end
-if current and current:IsInSession() and stage ~= "STAGE1" and stage ~= "STAGE2" then
-    {_bail("ERR:WC_PHASE_UNKNOWN|No verified local voting stage; no votes submitted.")}
-end
+if current and current:IsInSession() and stage~="STAGE1" and stage~="STAGE2" then {_bail("ERR:WC_PHASE_UNKNOWN|No verified local voting stage; no votes submitted.")} end
 if GameConfiguration.IsPaused() then {_bail("ERR:WC_PAUSED|Unpause before voting; no votes submitted.")} end
-local q = {{token="{token}", owner=me, civ=civ, seed=seed, turn=turn,
-    stage=stage, state="REGISTERED", votes={prefs_lua}}}
+local q={{token="{token}",owner=me,civ=civ,seed=seed,turn=turn,stage=stage,state="REGISTERED",votes={prefs_lua}}}
 local function cleanup()
-    if q.handler then
-        pcall(function() Events.WorldCongressStage1.Remove(q.handler) end)
-        pcall(function() Events.WorldCongressStage2.Remove(q.handler) end)
-    end
-    if __civmcp_wc_handler == q.handler then __civmcp_wc_handler = nil end
+    if q.handler then pcall(function() Events.WorldCongressStage1.Remove(q.handler) end); pcall(function() Events.WorldCongressStage2.Remove(q.handler) end) end
+    if __civmcp_wc_handler==q.handler then __civmcp_wc_handler=nil end
 end
-local function stop(message)
-    q.state = "FAILED"
-    cleanup()
-    print("ERR:WC_VOTE_PREFERENCES|" .. message)
-end
-{_proposal_eligibility_lua()}
-{CONGRESS_METRICS_LUA}
-{BALLOT_REVIEW_LUA}
+local function stop(msg) q.state="FAILED"; cleanup(); print("ERR:WC_VOTE_PREFERENCES|"..msg) end
+{_proposal_eligibility_lua()}{CONGRESS_METRICS_LUA}{BALLOT_REVIEW_LUA}
 local function handler(eventPlayer)
-    if __civmcp_wc_request ~= q or q.state ~= "REGISTERED" then return end
-    if eventPlayer ~= nil and eventPlayer ~= me then return end
-    local wc = Game.GetWorldCongress()
-    if not wc or not wc:IsInSession() then return end
-    local nowCfg = PlayerConfigurations[Game.GetLocalPlayer()]
-    if Game.GetLocalPlayer() ~= q.owner or nowCfg:GetCivilizationTypeName() ~= q.civ
-        or GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED") ~= q.seed
-        or Game.GetCurrentGameTurn() ~= q.turn then stop("Request identity/turn changed"); return end
-    local nowStage = congressStage(Game.GetCurrentTurnSegment(), wc:IsInSession())
-    if nowStage ~= "STAGE1" and nowStage ~= "STAGE2" then stop("Voting stage unavailable"); return end
-    if q.stage ~= "NONE" and q.stage ~= nowStage then stop("Request stage changed"); return end
-    q.stage = nowStage
-    local eligibleProposals, proposalError, proposals = hasEligibleProposals(wc:GetProposals(me))
-    if eligibleProposals == nil then stop(proposalError); return end
-    local ress = {{}}
-    if nowStage == "STAGE1" then ress = wc:GetResolutions(me) end
-    if type(ress) ~= "table" then stop("Resolution status unavailable"); return end
-    local resByHash, propByKey = {{}}, {{}}
-    for key, res in pairs(ress) do
-        if key ~= "Stage" then
-            if type(res) ~= "table" or not integer(res.Type) or not GameInfo.Resolutions[res.Type] then
-                stop("Malformed or unknown resolution"); return
-            end
-            local hash = tostring(res.Type)
-            if resByHash[hash] then stop("Duplicate native resolution"); return end
-            resByHash[hash] = res
-        end
-    end
-    for _, proposal in ipairs(proposals) do propByKey[proposal.key] = proposal end
-    local plan, seenRes, seenProp = {{}}, {{}}, {{}}
-    local generalCosts = nil
-    for _, pref in ipairs(q.votes) do
-        if pref.kind == "resolution" then
-            local res = resByHash[pref.key]
-            if not res then stop("Preference does not match this native stage"); return end
-            local targetIdx = nil
-            local targets = res.PossibleTargets
-            if targets ~= nil and type(targets) ~= "table" then stop("Resolution targets unavailable"); return end
-            if not targets or #targets == 0 then
-                if res.TargetType ~= "PlayerType" and pref.t == 0 then targetIdx = 0 end
-            elseif res.TargetType == "PlayerType" then
-                local playerTarget = tonumber(pref.t)
-                if playerTarget then
-                    for ti, tgt in ipairs(targets) do
-                        if tonumber(tgt) == playerTarget then targetIdx = ti - 1; break end
-                    end
-                end
-            elseif type(pref.t) == "number" then
-                if pref.t >= 0 and pref.t < #targets then targetIdx = pref.t end
-            else
-                for ti, tgt in ipairs(targets) do
-                    if tostring(tgt) == pref.t then targetIdx = ti - 1; break end
-                end
-            end
-            if targetIdx == nil then stop("Target not found for " .. pref.key); return end
-            generalCosts = generalCosts or nativeVoteCosts(wc, me)
-            if not generalCosts then stop("Resolution vote costs unavailable"); return end
-            seenRes[pref.key] = true
-            plan[#plan+1] = {{hash=res.Type, pref=pref, target=targetIdx, costs=generalCosts,
-                targetKey=targets and reviewTarget(res.TargetType,targets[targetIdx+1]),
-                ruleType=GameInfo.Resolutions[res.Type].ResolutionType}}
+    if __civmcp_wc_request~=q or q.state ~= "REGISTERED" or (eventPlayer~=nil and eventPlayer~=me) then return end
+    local wc=Game.GetWorldCongress(); if not wc or not wc:IsInSession() then return end
+    if Game.GetLocalPlayer()~=q.owner or PlayerConfigurations[Game.GetLocalPlayer()]:GetCivilizationTypeName()~=q.civ or GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")~=q.seed or Game.GetCurrentGameTurn()~=q.turn then stop("Request identity/turn changed"); return end
+    local nowStage=congressStage(Game.GetCurrentTurnSegment(),wc:IsInSession())
+    if nowStage~="STAGE1" and nowStage~="STAGE2" then stop("Voting stage unavailable"); return end
+    if q.stage~="NONE" and q.stage ~= nowStage then stop("Request stage changed"); return end; q.stage=nowStage
+    local eligibleProposals,proposalError,proposals=hasEligibleProposals(wc:GetProposals(me)); if eligibleProposals==nil then stop(proposalError); return end
+    local ress=nowStage=="STAGE1" and wc:GetResolutions(me) or {{}}; if type(ress)~="table" then stop("Resolution status unavailable"); return end
+    local resByHash,propByKey={{}},{{}}
+    for key,res in pairs(ress) do if key~="Stage" then
+        if type(res)~="table" or not integer(res.Type) or not GameInfo.Resolutions[res.Type] then stop("Malformed or unknown resolution"); return end
+        local hash=tostring(res.Type); if resByHash[hash] then stop("Duplicate native resolution"); return end; resByHash[hash]=res
+    end end
+    for _,proposal in ipairs(proposals) do propByKey[proposal.key]=proposal end
+    local plan,seenRes,seenProp,generalCosts={{}},{{}},{{}},nil
+    for _,pref in ipairs(q.votes) do
+        if pref.kind=="resolution" then
+            local res=resByHash[pref.key]; if not res then stop("Preference does not match this native stage"); return end
+            local targetIdx,targets=nil,res.PossibleTargets; if targets~=nil and type(targets)~="table" then stop("Resolution targets unavailable"); return end
+            if not targets or #targets==0 then if res.TargetType~="PlayerType" and pref.t==0 then targetIdx=0 end
+            elseif res.TargetType=="PlayerType" then local pt=tonumber(pref.t); if pt then for ti,tgt in ipairs(targets) do if tonumber(tgt)==pt then targetIdx=ti-1; break end end end
+            elseif type(pref.t) == "number" then if pref.t >= 0 and pref.t < #targets then targetIdx = pref.t end
+            else for ti,tgt in ipairs(targets) do if tostring(tgt) == pref.t then targetIdx = ti-1; break end end end
+            if targetIdx==nil then stop("Target not found for "..pref.key); return end
+            generalCosts=generalCosts or nativeVoteCosts(wc,me); if not generalCosts then stop("Resolution vote costs unavailable"); return end
+            seenRes[pref.key]=true; plan[#plan+1]={{hash=res.Type,pref=pref,target=targetIdx,costs=generalCosts,targetKey=targets and reviewTarget(res.TargetType,targets[targetIdx+1]),ruleType=GameInfo.Resolutions[res.Type].ResolutionType}}
         else
-            local proposal = propByKey[pref.key]
-            if not proposal or not proposal.eligible then stop("Proposal is absent, disabled or not eligible"); return end
-            if (pref.o == 1 and not proposal.up) or (pref.o == 2 and not proposal.down) then
-                stop("Proposal vote direction is blocked"); return
-            end
-            seenProp[pref.key] = true
-            plan[#plan+1] = {{proposal=proposal, pref=pref, costs=proposal.costs}}
+            local proposal=propByKey[pref.key]; if not proposal or not proposal.eligible then stop("Proposal is absent, disabled or not eligible"); return end
+            if (pref.o==1 and not proposal.up) or (pref.o==2 and not proposal.down) then stop("Proposal vote direction is blocked"); return end
+            seenProp[pref.key]=true; plan[#plan+1]={{proposal=proposal,pref=pref,costs=proposal.costs}}
         end
     end
-    for hash, _ in pairs(resByHash) do
-        if not seenRes[hash] then stop("Missing explicit vote for " .. hash); return end
-    end
-    for key, proposal in pairs(propByKey) do
-        if proposal.eligible and not seenProp[key] then
-            stop("Explicit proposal votes are required; missing " .. key .. "; no defaults supplied"); return
-        end
-    end
-    local spent, startingFavor = 0, 0
-    if #plan > 0 then
-        startingFavor = Players[me]:GetFavor()
-        if not integer(startingFavor) or startingFavor < 0 then stop("Favor unavailable"); return end
-        for _, item in ipairs(plan) do item.count=1; item.cost=item.costs[0]; spent=spent+item.cost end
-        if spent > startingFavor then stop("Favor cannot fund every required first vote"); return end
-        local remaining = startingFavor-spent
-        for _, item in ipairs(plan) do
-            local maxV = item.costs.MaxVotes
-            for v = 2, math.min(item.pref.v, maxV) do
-                local extra = item.costs[v-1]-item.cost
-                if extra > remaining then break end
-                remaining=remaining-extra; spent=spent+extra; item.count=v; item.cost=item.costs[v-1]
-            end
-        end
-    end
-    local summary = {{}}
-    for _, item in ipairs(plan) do
-        local signed = item.proposal and item.pref.o == 2 and -item.count or item.count
-        summary[#summary+1] = item.pref.kind .. ":" .. item.pref.key .. " option=" .. item.pref.o
-            .. " votes=" .. signed .. " cost=" .. item.cost
-    end
-    summary[#summary+1] = "favor=" .. spent .. "/" .. startingFavor
-    q.summary=table.concat(summary, "; ")
-    local function ownsStage()
-        if __civmcp_wc_request ~= q or Game.GetLocalPlayer() ~= q.owner
-            or PlayerConfigurations[me]:GetCivilizationTypeName() ~= q.civ
-            or GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED") ~= q.seed
-            or Game.GetCurrentGameTurn() ~= q.turn then return false end
-        local active = Game.GetWorldCongress()
-        return active and active:IsInSession() == true
-            and congressStage(Game.GetCurrentTurnSegment(), true) == nowStage
-    end
-    if not ownsStage() then
-        stop("Request scope changed during validation"); return
-    end
-    local function canContinue()
-        if ownsStage() then return true end
-        print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|" .. q.state .. "|Request scope changed during submission")
-        return false
-    end
-    local priorReview = ballotReview(wc,me)
-    q.ballots = {{}}
-    q.priorRules = priorReview.rules
-    for _, item in ipairs(plan) do
-        if item.ruleType=="WC_RES_BORDER_CONTROL" then
-            q.borderBefore=borderRuleInstance(me)
-            break
-        end
-    end
+    for hash in pairs(resByHash) do if not seenRes[hash] then stop("Missing explicit vote for "..hash); return end end
+    for key,proposal in pairs(propByKey) do if proposal.eligible and not seenProp[key] then stop("Explicit proposal votes are required; missing "..key.."; no defaults supplied"); return end end
+    local spent,startingFavor=0,0
     if #plan>0 then
-        q.favorCost=spent
-        local baseline=congressFavor(me)
-        if baseline==startingFavor and ownsStage() then q.favorBefore=baseline end
+        startingFavor=Players[me]:GetFavor(); if not integer(startingFavor) or startingFavor<0 then stop("Favor unavailable"); return end
+        for _,item in ipairs(plan) do item.count=1; item.cost=item.costs[0]; spent=spent+item.cost end
+        if spent>startingFavor then stop("Favor cannot fund every required first vote"); return end; local rem=startingFavor-spent
+        for _,item in ipairs(plan) do for v=2,math.min(item.pref.v,item.costs.MaxVotes) do local extra=item.costs[v-1]-item.cost; if extra>rem then break end; rem=rem-extra; spent=spent+extra; item.count=v; item.cost=item.costs[v-1] end end
     end
-    __civmcp_wc_ballots = __civmcp_wc_ballots or {{}}
-    __civmcp_wc_ballots[nowStage] = q
-    q.state = "VOTES_REQUESTED"
-    cleanup()
-    for _, item in ipairs(plan) do
-        if not item.proposal then
-            if not canContinue() then return end
-            local params = {{}}
-            params[PlayerOperations.PARAM_RESOLUTION_TYPE] = item.hash
-            params[PlayerOperations.PARAM_WORLD_CONGRESS_VOTES] = item.count
-            params[PlayerOperations.PARAM_RESOLUTION_OPTION] = item.pref.o
-            params[PlayerOperations.PARAM_RESOLUTION_SELECTION] = item.target
-            recordBallot(q,priorReview,item)
-            if not canContinue() then return end
-            if UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_RESOLUTION_VOTE, params) == false then
-                print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|" .. q.state .. "|Native resolution request returned false")
-                return
-            end
-        end
+    local summary={{}}; for _,item in ipairs(plan) do local signed=item.proposal and item.pref.o==2 and -item.count or item.count; summary[#summary+1]=item.pref.kind..":"..item.pref.key.." option="..item.pref.o.." votes="..signed.." cost="..item.cost end
+    summary[#summary+1]="favor="..spent.."/"..startingFavor; q.summary=table.concat(summary,"; ")
+    local function ownsStage()
+        if __civmcp_wc_request~=q or Game.GetLocalPlayer()~=q.owner or PlayerConfigurations[me]:GetCivilizationTypeName()~=q.civ or GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")~=q.seed or Game.GetCurrentGameTurn()~=q.turn then return false end
+        local active=Game.GetWorldCongress(); return active and active:IsInSession()==true and congressStage(Game.GetCurrentTurnSegment(),true)==nowStage
     end
-    for _, item in ipairs(plan) do
-        if item.proposal then
-            if not canContinue() then return end
-            local params = {{}}
-            params[PlayerOperations.PARAM_PLAYER_ONE] = item.proposal.data.Sender
-            params[PlayerOperations.PARAM_PLAYER_TWO] = item.proposal.data.Target
-            params[PlayerOperations.PARAM_WORLD_CONGRESS_VOTES] = item.count * (item.pref.o == 1 and 1 or -1)
-            recordBallot(q,priorReview,item)
-            if UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_DISCUSSION_VOTE, params) == false then
-                print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|" .. q.state .. "|Native proposal request returned false")
-                return
-            end
-        end
-    end
+    if not ownsStage() then stop("Request scope changed during validation"); return end
+    local function canContinue() if ownsStage() then return true end; print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|"..q.state.."|Request scope changed during submission"); return false end
+    local priorReview=ballotReview(wc,me); q.ballots={{}}; q.priorRules=priorReview.rules
+    for _,item in ipairs(plan) do if item.ruleType=="WC_RES_BORDER_CONTROL" then q.borderBefore=borderRuleInstance(me); break end end
+    if #plan>0 then q.favorCost=spent; local bl=congressFavor(me); if bl==startingFavor and ownsStage() then q.favorBefore=bl end end
+    __civmcp_wc_ballots=__civmcp_wc_ballots or {{}}; __civmcp_wc_ballots[nowStage]=q; q.state = "VOTES_REQUESTED"; cleanup()
+    for _,item in ipairs(plan) do if not item.proposal then
+        if not canContinue() then return end
+        local params={{}}; params[PlayerOperations.PARAM_RESOLUTION_TYPE]=item.hash; params[PlayerOperations.PARAM_WORLD_CONGRESS_VOTES]=item.count; params[PlayerOperations.PARAM_RESOLUTION_OPTION]=item.pref.o; params[PlayerOperations.PARAM_RESOLUTION_SELECTION]=item.target
+        recordBallot(q,priorReview,item); if not canContinue() then return end
+        if UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_RESOLUTION_VOTE,params)==false then print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|"..q.state.."|Native resolution request returned false"); return end
+    end end
+    for _,item in ipairs(plan) do if item.proposal then
+        if not canContinue() then return end
+        local params={{}}; params[PlayerOperations.PARAM_PLAYER_ONE]=item.proposal.data.Sender; params[PlayerOperations.PARAM_PLAYER_TWO]=item.proposal.data.Target; params[PlayerOperations.PARAM_WORLD_CONGRESS_VOTES]=item.count*(item.pref.o==1 and 1 or -1)
+        recordBallot(q,priorReview,item)
+        if UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_DISCUSSION_VOTE,params)==false then print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|"..q.state.."|Native proposal request returned false"); return end
+    end end
+    if not canContinue() then return end; q.state="SUBMIT_REQUESTED"
+    if UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_SUBMIT_TURN, {{}})==false then print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|"..q.state.."|Native submit returned false"); return end
     if not canContinue() then return end
-    q.state = "SUBMIT_REQUESTED"
-    if UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_SUBMIT_TURN, {{}}) == false then
-        print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|" .. q.state .. "|Native submit returned false")
-        return
-    end
-    if not canContinue() then return end
-    if q.favorCost~=nil then
+    if q.favorBefore~=nil then
         local after=congressFavor(me)
-        if ownsStage() then q.favorAfter=after end
+        -- The balance getter can still return the pre-submit sample in this frame.
+        if ownsStage() and (q.favorCost==0 or after~=q.favorBefore) then q.favorAfter=after end
     end
-    q.state = "CONTINUE_REQUESTED"
-    if UI.RequestAction(ActionTypes.ACTION_ENDTURN) == false then
-        print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|" .. q.state .. "|Native continuation returned false")
-        return
-    end
-    q.continued = true
-    pcall(function()
-        local popup = ContextPtr:LookUpControl("/InGame/WorldCongressPopup")
-        if popup and popup:IsVisible() then LuaEvents.DiplomacyActionView_HideCongress() end
-    end)
-    pcall(function()
-        local intro = ContextPtr:LookUpControl("/InGame/WorldCongressIntro")
-        if intro and intro:IsVisible() then UIManager:DequeuePopup(intro) end
-    end)
+    q.state = "CONTINUE_REQUESTED"; if UI.RequestAction(ActionTypes.ACTION_ENDTURN)==false then print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|"..q.state.."|Native continuation returned false"); return end
+    q.continued=true
+    pcall(function() local popup = ContextPtr:LookUpControl("/InGame/WorldCongressPopup"); if popup and popup:IsVisible() then LuaEvents.DiplomacyActionView_HideCongress() end end)
+    pcall(function() local intro = ContextPtr:LookUpControl("/InGame/WorldCongressIntro"); if intro and intro:IsVisible() then UIManager:DequeuePopup(intro) end end)
     pcall(function() LuaEvents.WorldCongressPopup_HideWorldCongressBetweenTurns() end)
-    print("OK:WC_STAGE_CONTINUE_REQUESTED|stage:" .. q.stage .. "|token:" .. q.token .. "|allocation:" .. q.summary)
+    print("OK:WC_STAGE_CONTINUE_REQUESTED|stage:"..q.stage.."|token:"..q.token.."|allocation:"..q.summary)
 end
-q.handler = function(eventPlayer)
-    if q.running then return end
-    q.running = true
-    local ok, err = pcall(handler, eventPlayer)
-    q.running = false
-    if not ok then
-        if q.state == "REGISTERED" then q.state = "FAILED"; cleanup() end
-        print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|" .. q.state .. "|" .. tostring(err))
-    end
+q.handler=function(ep)
+    if q.running then return end; q.running=true; local ok,err=pcall(handler,ep); q.running=false
+    if not ok then if q.state=="REGISTERED" then q.state="FAILED"; cleanup() end; print("ERR:OUTCOME_UNKNOWN|WC_REQUEST|"..q.state.."|"..tostring(err)) end
 end
-__civmcp_wc_request = q
-__civmcp_wc_handler = q.handler
-local armed = pcall(function()
-    Events.WorldCongressStage1.Add(q.handler)
-    Events.WorldCongressStage2.Add(q.handler)
-end)
+__civmcp_wc_request,__civmcp_wc_handler=q,q.handler
+local armed=pcall(function() Events.WorldCongressStage1.Add(q.handler); Events.WorldCongressStage2.Add(q.handler) end)
 if not armed then stop("Native congress handler unavailable")
 elseif current and current:IsInSession() then q.handler()
-else print("OK:WC_VOTER_REGISTERED") end
-print("{SENTINEL}")
-"""
+else print("OK:WC_VOTER_REGISTERED") end""")

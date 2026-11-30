@@ -4,22 +4,28 @@ from civ_mcp.lua._helpers import SENTINEL
 from civ_mcp.lua.notifications import LUA_TURN_WORLD
 
 
-def build_engine_query(city_id=None):
-    return LUA_TURN_WORLD + r'''
-local before=turnWorld()
-local me=Game.GetLocalPlayer()
-local wantedCity=CITY_FILTER
-local cities={}
-for _,c in Players[me]:GetCities():Members() do
- if c:GetOwner()==me then cities[c:GetID()]=c end
-end
+_LUA_YIELD_ROWS = r'''
 local function wire(v)
  if v==nil then return '~' end
  if type(v)=='number' then return string.format('%.17g',v) end
  return tostring(v):gsub('%%','%%25'):gsub('|','%%7C'):gsub('\r','%%0D'):gsub('\n','%%0A')
 end
 local function emit(tag,...)
- local row={tag};for i=1,select('#',...) do row[#row+1]=wire(select(i,...)) end;print(table.concat(row,'|'))
+ local row={tag}
+ for i=1,select('#',...) do row[#row+1]=wire(select(i,...)) end
+ print(table.concat(row,'|'))
+end
+'''
+
+
+def build_engine_query(city_id=None):
+    return LUA_TURN_WORLD + _LUA_YIELD_ROWS + r'''
+local before=turnWorld()
+local me=Game.GetLocalPlayer()
+local wantedCity=CITY_FILTER
+local cities={}
+for _,c in Players[me]:GetCities():Members() do
+ if c:GetOwner()==me then cities[c:GetID()]=c end
 end
 local wanted={}
 for row in GameInfo.PolicyModifiers() do if row.PolicyType=='POLICY_RATIONALISM' then wanted[row.ModifierId]=true end end
@@ -72,7 +78,7 @@ print('SENTINEL')
 def build_query(city_id=None, *, evidence=False):
     if city_id is not None and (type(city_id) is not int or city_id < 0):
         raise ValueError("Expected an owned native city ID")
-    return LUA_TURN_WORLD + r'''
+    return LUA_TURN_WORLD + _LUA_YIELD_ROWS + r'''
 local before=turnWorld()
 local wanted=CITY_ID
 local audit=AUDIT
@@ -80,15 +86,6 @@ local me=Game.GetLocalPlayer()
 local function read(fn) local ok,v=pcall(fn);if ok then return v end end
 local function finite(v) if type(v)=='number' and v==v and math.abs(v)<math.huge then return v end;return nil end
 local function boolean(v) if type(v)=='boolean' then return v end end
-local function wire(v)
- if v==nil then return '~' end
- if type(v)=='number' then return string.format('%.17g',v) end
- return tostring(v):gsub('%%','%%25'):gsub('|','%%7C'):gsub('\r','%%0D'):gsub('\n','%%0A')
-end
-local function emit(tag,...)
- local row={tag};for i=1,select('#',...) do row[#row+1]=wire(select(i,...)) end
- print(table.concat(row,'|'))
-end
 local owner=Players[me]
 local found,count=false,0
 local scan,scanError=pcall(function()

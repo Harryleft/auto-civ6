@@ -106,8 +106,9 @@ def test_lost_cancel_reply_repeats_only_confirmation_and_never_command(error):
     class LostConn(CancelConn):
         lost=False
         async def execute_write(self,code):
+            before=self.lua.eval('#commands')
             rows=await super().execute_write(code)
-            if 'UnitManager.RequestCommand(unit,command.Hash)' in code and not self.lost:
+            if self.lua.eval('#commands')>before and not self.lost:
                 self.lost=True;raise error()
             return rows
     async def scenario():

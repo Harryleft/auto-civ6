@@ -7,8 +7,59 @@ import asyncio
 import re
 
 import pytest
+from lupa.lua51 import LuaRuntime
 
-from civ_api import GameState
+from civ_api import GameState, cities
+
+
+def test_city_shot_tracks_knight_stacked_with_great_general():
+    lua = LuaRuntime()
+    rows = []
+    lua.globals().print = rows.append
+    lua.execute('''
+local center = {GetType=function() return 1 end, GetMaxDamage=function() return 100 end,
+ GetOwner=function() return 0 end, GetID=function() return 65536 end}
+local city = {GetID=function() return 65536 end, GetName=function() return "Uruk" end,
+ GetX=function() return 19 end, GetY=function() return 17 end, GetOwner=function() return 0 end,
+ GetDistricts=function() return {Members=function() return ipairs({center}) end} end}
+local knightHP = 41
+local function enemy(id, kind, hp)
+ return {GetOwner=function() return 2 end, GetType=function() return kind end,
+  GetID=function() return id end, GetMaxDamage=function() return 100 end,
+  GetDamage=function() return 100-hp() end, GetX=function() return 19 end, GetY=function() return 18 end}
+end
+local knight = enemy(4128775, 1, function() return knightHP end)
+local general = enemy(4653062, 2, function() return 100 end)
+local stack = {knight, general}
+Players = {[2]={IsAlive=function() return true end,
+ GetUnits=function() return {Members=function() return ipairs(stack) end} end}}
+Map = {GetGridSize=function() return 32 end, GetPlotDistance=function() return 1 end,
+ GetUnitsAt=function() local i=0; return {Units=function() return function() i=i+1; return stack[i] end end} end,
+ GetPlot=function() return {GetIndex=function() return 595 end} end}
+GameInfo = {Districts={DISTRICT_CITY_CENTER={Index=1}},
+ Units={{UnitType="UNIT_KNIGHT", Combat=50}, {UnitType="UNIT_GREAT_GENERAL", Combat=0}}}
+Game = {GetLocalPlayer=function() return 0 end, GetCurrentGameTurn=function() return 105 end}
+PlayerConfigurations = {[0]={GetCivilizationTypeName=function() return "CIVILIZATION_SUMERIA" end}}
+GameConfiguration = {GetValue=function() return 719665280 end}
+PlayersVisibility = {[0]={IsVisible=function() return true end, IsUnitVisible=function() return true end}}
+UI = {IsGameCoreBusy=function() return false end}
+CityCommandTypes = {RANGE_ATTACK=1, PARAM_X=2, PARAM_Y=3}
+CityCommandResults = {PLOTS=1, MODIFIERS=2, MODIFIER_IS_TARGET=3}
+DefenseTypes = {DISTRICT_OUTER=1}
+Locale = {Lookup=function(value) return value end}
+local callback
+Events = {CityCommandStarted={Add=function(listener) callback=listener end, Remove=function() end}}
+CityManager = {GetCity=function() return city end,
+ GetCommandTargets=function() return {{595}, {3}} end, CanStartCommand=function() return true end,
+ RequestCommand=function() knightHP=12; callback(0,65536,0,65536,1,595) end}
+center.GetCity = function() return city end
+''')
+    token = "stacked-knight"
+    lua.execute(cities.build_city_attack(65536, 19, 18, witness_token=token))
+    assert any("UNIT_KNIGHT@19,18|pre_hp:41/100|target_owner:2|target_id:4128775" in row for row in rows)
+    lua.execute(cities.build_city_attack_followup(65536, 19, 18, token))
+    assert any("|19|18|2|4128775|started:true|" in row for row in rows)
+    assert "UNIT|UNIT_KNIGHT|12/100|owner:2|id:4128775" in rows
 
 
 class CityAttackEngine:

@@ -7,7 +7,7 @@ from civ_mcp.lua._helpers import SENTINEL
 from civ_mcp.lua._query_lib import LUA_JSON_ESC
 
 
-LUA_JSON = LUA_JSON_ESC + r'''
+_LUA_ENCODER = r'''
 local NULL={}
 local function A(t) t=t or {}; t.__array=true; return t end
 local function encode(v)
@@ -16,19 +16,30 @@ local function encode(v)
  if kind=="boolean" then return v and "true" or "false" end
  if kind=="number" then
   if v~=v or math.abs(v)==math.huge then return "null" end
-  return string.format("%.17g",v)
+  return JSON_NUMBER
  end
  if kind=="string" then return '"'.._jEsc(v)..'"' end
  if kind~="table" then return "null" end
  local out={}
  if v.__array then
-  for i=1,#v do out[i]=encode(v[i]) end
+  JSON_ARRAY
   return "["..table.concat(out,",").."]"
  end
  for key,item in pairs(v) do out[#out+1]=encode(tostring(key))..":"..encode(item) end
  table.sort(out)
  return "{"..table.concat(out,",").."}"
 end
+'''
+
+
+def lua_json_encoder(*, number: str, stop_at_first_hole: bool) -> str:
+    array = ("for i,value in ipairs(v) do out[i]=encode(value) end" if stop_at_first_hole
+             else "for i=1,#v do out[i]=encode(v[i]) end")
+    return LUA_JSON_ESC + _LUA_ENCODER.replace("JSON_NUMBER", number).replace("JSON_ARRAY", array)
+
+
+PRECISE_NUMBER = 'string.format("%.17g",v)'
+LUA_JSON = lua_json_encoder(number=PRECISE_NUMBER, stop_at_first_hole=False) + r'''
 local function rowSink()
  local rows=A()
  return rows,function(tag,...)

@@ -64,7 +64,7 @@ CityInfo = _dto('CityInfo', (
     'city_id: int; name: str; x: int; y: int; population: int; food: float; production: float; gold: float; science: float; '
     'culture: float; faith: float; housing: float; amenities: int; turns_to_grow: int; food_surplus: float = 0.0; '
     "food_stored: float = 0.0; growth_threshold: int = 0; currently_building: str = 'NONE'; production_turns_left: int = 0; "
-    'defense_strength: int = 0; garrison_hp: int = 0; garrison_max_hp: int = 0; wall_hp: int = 0; wall_max_hp: int = 0; '
+    'defense_strength: float = 0.0; garrison_hp: int = 0; garrison_max_hp: int = 0; wall_hp: int = 0; wall_max_hp: int = 0; '
     'attack_targets: list[str] = []; attack_targets_known: bool | None = None; pillaged_districts: list[str] = []; '
     'pillaged_buildings: list[str] = []; districts: list[str] = []; loyalty: float = 100.0; loyalty_max: float = 100.0; '
     "loyalty_per_turn: float = 0.0; turns_to_loyalty_flip: int = 0; garrison_unit: str = ''; unimproved_resources: list[str] = []; "

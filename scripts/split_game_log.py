@@ -7,6 +7,7 @@ sessions that already have a per-session file.
 """
 
 import json
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -26,13 +27,13 @@ def main():
     print(f"Reading {CENTRAL_LOG}...")
     with open(CENTRAL_LOG, encoding="utf-8") as f:
         for line in f:
-            line = line.strip()
-            if not line:
+            line = line.rstrip("\r\n")
+            if not line.strip():
                 continue
             try:
                 entry = json.loads(line)
-                sid = entry.get("session")
-                if not sid:
+                sid = entry.get("session") if isinstance(entry, dict) else None
+                if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", sid):
                     malformed += 1
                     continue
                 # Keep the raw line to preserve exact formatting
@@ -49,11 +50,12 @@ def main():
     skipped = 0
     for sid, lines in sorted(lines_by_session.items(), key=lambda x: -len(x[1])):
         path = LOG_DIR / f"game_log_{sid}.jsonl"
-        if path.exists():
+        try:
+            with open(path, "x", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        except FileExistsError:
             skipped += 1
             continue
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
         written += 1
         print(f"  {path.name}: {len(lines)} entries")
 

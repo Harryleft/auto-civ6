@@ -82,3 +82,38 @@ def test_native_false_cannot_confirm_an_existing_wonder_on_same_tile(fast_action
     assert produce(ctx, 11).outcome["status"] == "unknown"
     assert produce(ctx, 11).outcome["status"] == "unknown"
     assert conn.lua.eval("#submissions") == 1
+
+
+def test_in_progress_wonder_can_be_bound_through_its_city_district(fast_action_confirmation):
+    conn = WonderConn(old_site=10, fault=None)
+    conn.lua.execute('''
+Map.GetPlot=function(x,y) return {GetX=function() return x end, GetY=function() return y end,
+    GetOwner=function() return 0 end, GetWonderType=function() return x==site and 19 or -1 end} end
+Cities.GetPlotPurchaseCity=function() return nil end
+GameInfo.Districts={DISTRICT_WONDER={Index=2}}
+city.GetDistricts=function() return {Members=function() return ipairs({{
+    GetType=function() return 2 end, GetOwner=function() return 0 end,
+    GetX=function() return site end, GetY=function() return 15 end,
+}}) end} end
+''')
+    game = GameState(conn)
+    assert produce(make_ctx(game=game), 11).outcome["status"] == "confirmed"
+    assert game.pending_action_summary is None and conn.lua.eval("#submissions") == 1
+
+
+@pytest.mark.parametrize("old_site,expected", [(10, "confirmed"), (11, "unknown")])
+def test_wonder_type_unavailable_requires_new_district_on_exact_tile(old_site, expected, fast_action_confirmation):
+    conn = WonderConn(old_site=old_site, fault=None)
+    conn.lua.execute('''
+Map.GetPlot=function(x,y) return {GetX=function() return x end, GetY=function() return y end,
+    GetOwner=function() return 0 end, GetDistrictType=function() return x==site and 2 or -1 end,
+    GetWonderType=function() return -1 end} end
+GameInfo.Districts={DISTRICT_WONDER={Index=2}}
+city.GetDistricts=function() return {Members=function() return ipairs({{
+    GetType=function() return 2 end, GetOwner=function() return 0 end,
+    GetX=function() return site end, GetY=function() return 15 end,
+}}) end} end
+''')
+    game = GameState(conn)
+    assert produce(make_ctx(game=game), 11).outcome["status"] == expected
+    assert conn.lua.eval("#submissions") == 1

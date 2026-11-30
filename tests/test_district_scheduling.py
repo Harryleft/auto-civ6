@@ -82,13 +82,14 @@ def test_rejected_exact_plot_is_not_requested_or_left_pending():
     assert "native:LOC_CANNOT_REMOVE_FEATURE" in result
     assert "target:19,16" in result
     assert state.pending_action_summary is None
-    lua = conn.calls[0][1]
+    lua = "".join(conn.calls[0][1].split())
     # Both native checks and submission must use the same precise parameters.
-    assert "CityOperationTypes.PARAM_X] = 19" in lua
-    assert "CityOperationTypes.PARAM_Y] = 16" in lua
-    assert "CanStartOperation(pCity, CityOperationTypes.BUILD, tParams, true)" in lua
+    assert "CityOperationTypes.PARAM_X]=19" in lua
+    assert "CityOperationTypes.PARAM_Y]=16" in lua
+    assert "CanStartOperation(pCity,CityOperationTypes.BUILD,tParams,true)" in lua
+    assert "RequestOperation(pCity,CityOperationTypes.BUILD,tParams)" in lua
     assert lua.index('"ERR:CANNOT_START|') < lua.index("CityManager.RequestOperation")
-    assert "if canStart == false then" in lua
+    assert "ifcanStart==falsethen" in lua
     assert "CityOperationResults.FAILURE_REASONS" in lua
     assert "TECH_BRONZE_WORKING" not in lua
     assert len(conn.calls) == 1  # A definite preflight rejection needs no readback.
@@ -168,7 +169,7 @@ def test_unknown_preflight_explicitly_reports_no_submission_without_pending():
     result = asyncio.run(state.set_city_production(65536, "DISTRICT", "DISTRICT_CAMPUS", 19, 16))
     assert "PREFLIGHT_UNAVAILABLE" in result and "not submitted" in result
     assert state.pending_action_summary is None
-    lua = conn.calls[0][1]
-    guard = lua[lua.index('if not checkOk or type(canStart) ~= "boolean" then'):lua.index("if canStart == false then")]
+    lua = "".join(conn.calls[0][1].split())
+    guard = lua[lua.index('ifnotcheckOkortype(canStart)~="boolean"then'):lua.index("ifcanStart==falsethen")]
     assert "PREFLIGHT_UNAVAILABLE" in guard and "return" in guard
     assert "RequestOperation" not in guard

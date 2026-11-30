@@ -297,6 +297,26 @@ class TestResultSummary:
 # ---------------------------------------------------------------------------
 
 
+def test_generated_strategy_readers_return_named_reports():
+    class StrategyConn(FakeConn):
+        async def execute_read(self, source, timeout=None):
+            assert "STRATEGIC_JSON|" in source
+            return _json_frame("STRATEGIC_JSON", [
+                ["FOG", "Capital", 10, 20, [4, -1, 6, -1, -1, -1]],
+                ["UNCLAIMED", "RESOURCE_SILK", 12, 20, "RESOURCECLASS_LUXURY"],
+            ])
+
+        async def execute_write(self, source, timeout=None):
+            assert "GetPlayerCommemorateChoices" in source
+            return ["STATUS|Golden|1|42|35|50|1", "CHOICE|3|Monumentality|Normal|Golden bonus|Dark"]
+
+    ctx = make_ctx(game=server.GameState(StrategyConn()))
+    strategic = run(server.get_strategic_map(ctx))
+    assert "Capital (10,20): N:4" in strategic and "SILK+ at (12,20)" in strategic
+    dedications = run(server.get_dedications(ctx))
+    assert "Golden Age — Classical Era" in dedications and "[3] Monumentality: Golden bonus" in dedications
+
+
 class TestGetUnits:
     def test_happy_path_narrates_real_units(self):
         ctx = make_ctx()
