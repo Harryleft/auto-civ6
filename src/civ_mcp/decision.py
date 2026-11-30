@@ -12,9 +12,6 @@ from civ_mcp.lua.notifications import observe_notifications_response, observe_en
 from civ_mcp.lua.overview import observe_gameover_response
 from civ_mcp.lua.victory import observe_victory_progress_response
 
-OPTIONAL_SECTIONS = ("research", "diplomacy", "trade")
-
-
 def readers(include=(), city_ids=()):
     result = {
         "overview": (lq.build_overview_query(), observed(lq.parse_overview_response), nr.narrate_overview),

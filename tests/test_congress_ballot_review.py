@@ -84,6 +84,7 @@ def test_conflicting_or_foreign_ballot_rows_cannot_certify_a_vote():
     ("none", "MATCH", "MATCH", "ACTIVE"),
     ("target", "MISMATCH", "MATCH", "ACTIVE"),
     ("charge", "MATCH", "MISMATCH", "ACTIVE"),
+    ("charge_delayed", "MATCH", "UNKNOWN", "ACTIVE"),
     ("active_missing", "MATCH", "MATCH", "UNKNOWN"),
     ("active_stale", "MATCH", "MATCH", "UNKNOWN"),
     ("active_other", "MATCH", "MATCH", "UNKNOWN"),
@@ -117,13 +118,15 @@ def test_personal_target_favor_and_active_rule_have_independent_native_witnesses
                 review.Resolutions={{{{Type=params.hash,ChosenThing="YIELD_SCIENCE",ChosenOption="LOC_EFFECT_B",
                     PlayerSelections={{{{PlayerID=0,OptionChosen=params.option,Votes=params.votes,
                         ResolutionTarget=fault=="target" and "YIELD_CULTURE" or "YIELD_SCIENCE"}}}}}}}}
-            elseif op=="submit" then
+            elseif op=="submit" and fault~="charge_delayed" then
                 favor=fault=="charge" and 1 or 0
             end
         end
     """)
     state = GameState(conn)
     assert "WC_STAGE_CONTINUE_REQUESTED" in run(state.queue_wc_votes([RES_VOTE, PROP_VOTE]))
+    if fault == "charge_delayed":
+        conn.lua.execute("favor=1")
     facts = {item.kind: item for item in after_review(state, conn).review_facts}
     assert (facts["target"].status, facts["debit"].status, facts["rule"].status) == (target, debit, rule)
     if rule == "ACTIVE":

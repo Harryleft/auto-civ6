@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import math
-import re
-
 from civ_mcp.lua._helpers import SENTINEL
 
 _BOOL = {"true": True, "false": False}
@@ -42,10 +39,6 @@ print("TRADE_EXIT|REQUESTED")
 LUA_BOOL_FIELD = (
     'local function bool(fn) local ok,v=pcall(fn); if ok and type(v)=="boolean" then return v end end\n'
     'local function field(v) return v==nil and "?" or tostring(v) end\n'
-)
-LUA_WIRE_PCT = (
-    'local function _escPct(v) return tostring(v):gsub("%%","%%25"):gsub("|","%%7C"):gsub("\\r","%%0D"):gsub("\\n","%%0A") end\n'
-    'local function _wirePct(v,nilMark) if v==nil then return nilMark end; if type(v)=="number" then return string.format("%.17g",v) end; return _escPct(v) end\n'
 )
 LUA_JSON_ESC = (
     'local function _jEsc(s) s=s:gsub("\\\\","\\\\\\\\"):gsub(\'"\',\'\\\\"\'):gsub("\\n","\\\\n"):gsub("\\r","\\\\r"):gsub("\\t","\\\\t")'

@@ -23,9 +23,11 @@ local function wCheckEv(ns,e)
  for _,n in ipairs(ns) do local ev=Events and Events[n];assert(ev and type(ev.Add)=="function" and type(ev.Remove)=="function",e or "OBSERVER_UNAVAILABLE") end
 end
 local function wArm(r) return pcall(function() for n,h in pairs(r.handlers) do Events[n].Add(h) end end) end
+local function wOwnerEvent(r,active,owner)
+ return active==r and r.entered==true and owner==r.owner and sameScope(r)
+end
 local function wEvent(r,active,owner,id)
- if active~=r or r.entered~=true or (owner~=nil and owner~=r.owner) or (id~=nil and id~=r.id) then return false end
- return sameScope(r)
+ return id~=nil and id==r.id and wOwnerEvent(r,active,owner)
 end
 local function wUnit(o,id,e,ex)
  local u=UnitManager.GetUnit(o,id%65536)

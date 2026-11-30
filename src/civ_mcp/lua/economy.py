@@ -11,28 +11,63 @@ from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua.models import TradeDestination, TraderInfo, TradeRouteStatus
 
 
+_TRADE_CONTEXT = r"""
+local tm = Game.GetTradeManager()
+local qm = Game.GetQuestsManager()
+local tradeQuest = GameInfo.Quests["QUEST_SEND_TRADE_ROUTE"]
+local tradeQuestIndex = tradeQuest and tradeQuest.Index or -1
+local function routeFacts(player, city)
+    local domestic = player == me
+    local owner, cityState, quest, tradingPost = "Domestic", false, false, false
+    if not domestic then
+        pcall(function() owner = Locale.Lookup(PlayerConfigurations[player]:GetCivilizationShortDescription()) end)
+    end
+    pcall(function() cityState = Players[player]:GetInfluence():CanReceiveInfluence() end)
+    if cityState and tradeQuestIndex >= 0 then
+        pcall(function() quest = qm:HasActiveQuestFromPlayer(me, player, tradeQuestIndex) end)
+    end
+    if city then pcall(function() tradingPost = city:GetTrade():HasActiveTradingPost(me) end) end
+    return domestic, owner, cityState, quest, tradingPost
+end
+local function routeReligion(city)
+    local id, name = -1, ""
+    if city then
+        id = city:GetReligion():GetMajorityReligion()
+        if id >= 0 then pcall(function() name = Locale.Lookup(GameInfo.Religions[id].Name) end) end
+    end
+    return id, name
+end
+local function routePressure(side, originPlayer, originID, player, destinationID, religion)
+    if not (religion >= 0) then return 0 end
+    local ok, value = pcall(function()
+        local method = tm["Calculate" .. side .. "ReligiousPressureFromPotentialRoute"]
+        if type(destinationID) == "function" then destinationID = destinationID() end
+        return method(tm, originPlayer, originID, player, destinationID, religion)
+    end)
+    if ok then return value end
+    return 0
+end
+"""
+
+
 def build_trade_routes_query() -> str:
     return (LUA_JSON + _LUA_YIELD_LABELS + "\n" + _LUA_FMT_Y + r"""
 local rows,emit=rowSink()
 local me = Game.GetLocalPlayer()
 local pTrade = Players[me]:GetTrade()
 local cap = pTrade:GetOutgoingRouteCapacity()
-local tm = Game.GetTradeManager()
-local qm = Game.GetQuestsManager()
-local tradeQI = GameInfo.Quests["QUEST_SEND_TRADE_ROUTE"]
-local tradeQIdx = tradeQI and tradeQI.Index or -1
-local traderUIDs = {}
-for _, unit in Players[me]:GetUnits():Members() do
+""" + _TRADE_CONTEXT + r"""
+local function traderPosition(unit)
     local x = unit:GetX()
     if x ~= -9999 then
-        local uType = unit:GetType()
-        if uType then
-            local uInfo = GameInfo.Units[uType]
-            if uInfo and uInfo.MakeTradeRoute then
-                traderUIDs[unit:GetID()] = true
-            end
-        end
+        local unitType = unit:GetType()
+        local info = unitType and GameInfo.Units[unitType]
+        if info and info.MakeTradeRoute then return true, x end
     end
+end
+local traderUIDs = {}
+for _, unit in Players[me]:GetUnits():Members() do
+    if traderPosition(unit) then traderUIDs[unit:GetID()] = true end
 end
 local seenRoutes = {}
 local activeCount = 0
@@ -54,40 +89,11 @@ for _, city in Players[me]:GetCities():Members() do
                 local origName = origCity and Locale.Lookup(origCity:GetName()) or "?"
                 local destCity = Players[r.DestinationCityPlayer]:GetCities():FindID(r.DestinationCityID)
                 local destName = destCity and Locale.Lookup(destCity:GetName()) or "?"
-                local isDom = r.DestinationCityPlayer == me
-                local ownerName = "Domestic"
-                if not isDom then
-                    pcall(function()
-                        ownerName = Locale.Lookup(PlayerConfigurations[r.DestinationCityPlayer]:GetCivilizationShortDescription())
-                    end)
-                end
-                local isCS = false
-                pcall(function() isCS = Players[r.DestinationCityPlayer]:GetInfluence():CanReceiveInfluence() end)
-                local hasQ = false
-                if isCS and tradeQIdx >= 0 then
-                    pcall(function() hasQ = qm:HasActiveQuestFromPlayer(me, r.DestinationCityPlayer, tradeQIdx) end)
-                end
-                local hasTP = false
-                if destCity then pcall(function() hasTP = destCity:GetTrade():HasActiveTradingPost(me) end) end
-                local pOut, relOut, pIn, relIn = 0, "", 0, ""
-                if origCity then
-                    local majRel = origCity:GetReligion():GetMajorityReligion()
-                    if majRel >= 0 then
-                        pcall(function() relOut = Locale.Lookup(GameInfo.Religions[majRel].Name) end)
-                        pcall(function()
-                            pOut = tm:CalculateDestinationReligiousPressureFromPotentialRoute(r.OriginCityPlayer, r.OriginCityID, r.DestinationCityPlayer, r.DestinationCityID, majRel)
-                        end)
-                    end
-                end
-                if destCity then
-                    local destRel = destCity:GetReligion():GetMajorityReligion()
-                    if destRel >= 0 then
-                        pcall(function() relIn = Locale.Lookup(GameInfo.Religions[destRel].Name) end)
-                        pcall(function()
-                            pIn = tm:CalculateOriginReligiousPressureFromPotentialRoute(r.OriginCityPlayer, r.OriginCityID, r.DestinationCityPlayer, r.DestinationCityID, destRel)
-                        end)
-                    end
-                end
+                local isDom, ownerName, isCS, hasQ, hasTP = routeFacts(r.DestinationCityPlayer, destCity)
+                local majRel, relOut = routeReligion(origCity)
+                local pOut = routePressure("Destination", r.OriginCityPlayer, r.OriginCityID, r.DestinationCityPlayer, r.DestinationCityID, majRel)
+                local destRel, relIn = routeReligion(destCity)
+                local pIn = routePressure("Origin", r.OriginCityPlayer, r.OriginCityID, r.DestinationCityPlayer, r.DestinationCityID, destRel)
                 local oy = fmtY(r.OriginYields)
                 local dy = fmtY(r.DestinationYields)
                 emit("ROUTE", tid, origName, destName, ownerName, isDom, isCS, hasQ, hasTP, pOut, relOut, pIn, relIn, oy, dy)
@@ -101,18 +107,10 @@ for k, _ in pairs(seenRoutes) do
     if tid then routedTraders[tid] = true end
 end
 for _, unit in Players[me]:GetUnits():Members() do
-    local x = unit:GetX()
-    if x ~= -9999 then
-        local uType = unit:GetType()
-        if uType then
-            local uInfo = GameInfo.Units[uType]
-            if uInfo and uInfo.MakeTradeRoute then
-                local uid = unit:GetID()
-                if not routedTraders[uid] then
-                    emit("IDLE_TRADER", uid, x .. "," .. unit:GetY())
-                end
-            end
-        end
+    local trader, x = traderPosition(unit)
+    if trader then
+        local uid = unit:GetID()
+        if not routedTraders[uid] then emit("IDLE_TRADER", uid, x .. "," .. unit:GetY()) end
     end
 end
 emit("TRADE_STATUS", cap, activeCount, ghostCount)
@@ -151,49 +149,19 @@ local opInfo = GameInfo.UnitOperations["UNITOPERATION_MAKE_TRADE_ROUTE"]
 if opInfo == nil then error("Trade operation unavailable") end
 local opHash = opInfo.Hash
 local ux, uy = unit:GetX(), unit:GetY()
-local tm = Game.GetTradeManager()
-local qm = Game.GetQuestsManager()
-local tradeQI = GameInfo.Quests["QUEST_SEND_TRADE_ROUTE"]
-local tradeQIdx = tradeQI and tradeQI.Index or -1
+{_TRADE_CONTEXT}
 {_LUA_YIELD_LABELS}
 {_LUA_FMT_FLAT}
 local origCity = CityManager.GetCityAt(ux, uy)
 if not origCity or origCity:GetOwner() ~= me then return "UNAVAILABLE", "Trader must stand in its own city" end
 local origCID = origCity:GetID()
-local majRel = -1
-local relName = ""
-if origCity then
-    majRel = origCity:GetReligion():GetMajorityReligion()
-    if majRel >= 0 then
-        pcall(function() relName = Locale.Lookup(GameInfo.Religions[majRel].Name) end)
-    end
-end
-local function enrichDest(i, city, cx, cy, isDom)
-    local civ = "Domestic"
-    if not isDom then
-        pcall(function() civ = Locale.Lookup(PlayerConfigurations[i]:GetCivilizationShortDescription()) end)
-    end
-    local isCS = false
-    pcall(function() isCS = Players[i]:GetInfluence():CanReceiveInfluence() end)
-    local hasQ = false
-    if isCS and tradeQIdx >= 0 then
-        pcall(function() hasQ = qm:HasActiveQuestFromPlayer(me, i, tradeQIdx) end)
-    end
-    local hasTP = false
-    pcall(function() hasTP = city:GetTrade():HasActiveTradingPost(me) end)
-    local pOut, pIn, relIn = 0, 0, ""
-    if majRel >= 0 then
-        pcall(function()
-            pOut = tm:CalculateDestinationReligiousPressureFromPotentialRoute(me, origCID, i, city:GetID(), majRel)
-        end)
-    end
-    local destRel = city:GetReligion():GetMajorityReligion()
-    if destRel >= 0 then
-        pcall(function() relIn = Locale.Lookup(GameInfo.Religions[destRel].Name) end)
-        pcall(function()
-            pIn = tm:CalculateOriginReligiousPressureFromPotentialRoute(me, origCID, i, city:GetID(), destRel)
-        end)
-    end
+local majRel, relName = routeReligion(origCity)
+local function enrichDest(i, city, cx, cy)
+    local isDom, civ, isCS, hasQ, hasTP = routeFacts(i, city)
+    local function destinationID() return city:GetID() end
+    local pOut = routePressure("Destination", me, origCID, i, destinationID, majRel)
+    local destRel, relIn = routeReligion(city)
+    local pIn = routePressure("Origin", me, origCID, i, destinationID, destRel)
     local oy, dy = "", ""
     pcall(function()
         local y1 = tm:CalculateOriginYieldsFromPotentialRoute(me, origCID, i, city:GetID())
@@ -226,7 +194,7 @@ for i = 0, 62 do
                     local path = tm:GetTradeRoutePath(me, origCID, i, city:GetID())
                     if path ~= nil and type(path) ~= "table" then error("Trade path is unknown") end
                     if path and next(path) ~= nil then
-                        enrichDest(i, city, cx, cy, i == me)
+                        enrichDest(i, city, cx, cy)
                     end
                 end
             end

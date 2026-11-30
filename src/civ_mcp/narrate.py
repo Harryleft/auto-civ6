@@ -207,10 +207,11 @@ def narrate_cities(cities: list[lq.CityInfo], distances: list[str] | None = None
     def city_row(c: lq.CityInfo):
         bldg = c.currently_building if c.currently_building not in ("NONE", "nothing") else "nothing"
         prod = f"Building: {bldg}{_w(bldg != 'nothing' and c.production_turns_left > 0, f' ({c.production_turns_left} turns)')}"
+        strength = number(c.defense_strength)
         defense = match(
-            (c.wall_max_hp > 0, f" | Walls {c.wall_hp}/{c.wall_max_hp} Garrison {c.garrison_hp}/{c.garrison_max_hp} Def:{c.defense_strength}"),
-            (c.garrison_max_hp > 0, f" | HP:{c.garrison_hp}/{c.garrison_max_hp} Def:{c.defense_strength}"),
-            (c.defense_strength > 0, f" | Def:{c.defense_strength}"), default="",
+            (c.wall_max_hp > 0, f" | Walls {c.wall_hp}/{c.wall_max_hp} Garrison {c.garrison_hp}/{c.garrison_max_hp} Def:{strength}"),
+            (c.garrison_max_hp > 0, f" | HP:{c.garrison_hp}/{c.garrison_max_hp} Def:{strength}"),
+            (c.defense_strength > 0, f" | Def:{strength}"), default="",
         )
         gar = c.garrison_unit.replace("UNIT_", "") if c.garrison_unit else "none"
         defense += f" Gar:{gar}" if defense else f" | Gar:{gar}"
@@ -1005,7 +1006,7 @@ def narrate_move_discoveries(newly_revealed: list[tuple[int, int, dict]], total_
     notable = [
         f"  ({x},{y}): " + fields(
             _label(m.get("terrain", ""), "TERRAIN_") + _w(m.get("hills"), " Hills"),
-            fragment(_label(m["feature"], "FEATURE_"), bool(m.get("feature"))),
+            _label(feature, "FEATURE_") if (feature := m.get("feature")) else None,
             fragment(f"[{_label(m.get('resource') or '', 'RESOURCE_')}{_RES_MARKERS.get(m.get('resource_class', ''), '')}]", bool(m.get("resource"))),
             *(f"**[{u}]**" for u in (m.get("units") or [])),
             fragment("**[Barbarian Camp!]**", bool(m.get("camp"))),

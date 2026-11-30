@@ -449,7 +449,8 @@ end} end
 
 
 @pytest.mark.usefixtures('fast_action_confirmation')
-def test_exact_attacker_removal_confirms_failed_assault_without_claiming_capture():
+@pytest.mark.parametrize('removal', ['0,unit:GetID()', 'nil,unit:GetID()', '0,nil', '2,unit:GetID()', '0,7'])
+def test_exact_attacker_removal_confirms_failed_assault_without_claiming_capture(removal):
     conn = SiegeConn()
     conn.lua.execute('''
 unitInfo.RangedCombat=0;unitInfo.Range=0
@@ -458,10 +459,15 @@ UnitManager.RequestOperation=function(_,op,params)
  record_operation(op,params);moves=0;attacks=0;dead=true
  Events.CombatVisEnd.Fire({[0]={componentType=0,playerID=0,componentID=unit:GetID()},
   [1]={componentType=2,playerID=2,componentID=7}})
- Events.UnitRemovedFromMap.Fire(0,unit:GetID())
+ Events.UnitRemovedFromMap.Fire(REMOVAL)
 end
-''')
+'''.replace('REMOVAL', removal))
     state = state_for(conn)
     result = asyncio.run(state.attack_unit(8, 19, 16))
+    if removal != '0,unit:GetID()':
+        assert 'OUTCOME_UNKNOWN' in result and state.pending_action_summary is not None
+        conn.lua.execute('Events.UnitRemovedFromMap.Fire(0,unit:GetID())')
+        result = asyncio.run(state.attack_unit(8, 19, 16))
     assert 'UNIT_CITY_ATTACK_CONFIRMED' in result and 'owner:2->2' in result, result
     assert 'attacker_hp:100->0' in result and state.pending_action_summary is None
+    assert len(conn.operations) == 1

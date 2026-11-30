@@ -1,426 +1,235 @@
 from __future__ import annotations
 
-import re
 import json
 import math
+import re
 from urllib.parse import unquote
 
+from civ_mcp.lua._helpers import (_ITEM_PARAM_MAP, _ITEM_TABLE_MAP, _LUA_KNOWN_RESOURCE, SENTINEL,
+                                  _bail, _bail_lua, _lua_get_city)
 from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
-from civ_mcp.lua._helpers import (
-    _ITEM_PARAM_MAP,
-    _LUA_KNOWN_RESOURCE,
-    _ITEM_TABLE_MAP,
-    SENTINEL,
-    _bail,
-    _bail_lua,
-    _lua_get_city,
-)
+from civ_mcp.lua._query_lib import (LUA_CITY_CENTER, LUA_CLEAN_BAR, LUA_FINITE_NN, LUA_INT,
+                                    LUA_READ_SAFE, end_lua)
 from civ_mcp.lua.models import CityInfo, ProductionOption, PurchaseQuote
 from civ_mcp.lua.purchase_facts import LUA_PURCHASE_FACTS
 from civ_mcp.lua.resource_facts import LUA_RESOURCE_FACTS
 from civ_mcp.observation import Observation
 
-
 _LUA_CITY_MAJORITY = r'''
-local majorityNames = {}
-local majorityGameRead, majorityGame = false, nil
+local majorityNames,majorityGameRead,majorityGame={},false,nil
 local function majorityName(id)
-    if id == nil or id < 0 then return nil end
-    if majorityNames[id] ~= nil then return majorityNames[id] or nil end
-    local value = nil
-    pcall(function()
-        if not majorityGameRead then majorityGameRead = true; majorityGame = Game.GetReligion() end
-        local name = majorityGame:GetName(id)
-        if type(name) == "string" and #name > 0 then value = name end
-    end)
-    majorityNames[id] = value or false
-    return value
+ if id==nil or id<0 then return nil end; if majorityNames[id]~=nil then return majorityNames[id] or nil end
+ local v=nil; pcall(function()
+  if not majorityGameRead then majorityGameRead=true; majorityGame=Game.GetReligion() end
+  local n=majorityGame:GetName(id); if type(n)=="string" and #n>0 then v=n end
+ end); majorityNames[id]=v or false; return v
 end
 '''
 
 
 def build_cities_query() -> str:
-    return LUA_JSON + _LUA_KNOWN_RESOURCE + LUA_RESOURCE_FACTS + _LUA_CITY_MAJORITY + """
-local rows,emit=rowSink()
-local me = Game.GetLocalPlayer()
-local hashName = {}
-for u in GameInfo.Units() do hashName[u.Hash] = u.UnitType end
-for b in GameInfo.Buildings() do hashName[b.Hash] = b.BuildingType end
-for d in GameInfo.Districts() do hashName[d.Hash] = d.DistrictType end
-for p in GameInfo.Projects() do hashName[p.Hash] = p.ProjectType end
-local cityCoords = {}
-local cityCount = 0
-for i, c in Players[me]:GetCities():Members() do
-    cityCount = cityCount + 1
-    local nm = Locale.Lookup(c:GetName()):gsub("|", "/"):gsub("[\\r\\n]", " ")
-    local bq = c:GetBuildQueue()
-    local producing = "nothing"
-    local turnsLeft = 0
-    if bq:GetSize() > 0 then
-        local h = bq:GetCurrentProductionTypeHash()
-        if h == 0 then
-            producing = "CORRUPTED_QUEUE"
-        else
-            producing = hashName[h] or "UNKNOWN"
-        end
-        turnsLeft = bq:GetTurnsLeft()
-    end
-    local g = c:GetGrowth()
-    local amTotal = g:GetAmenities()
-    local defStr, garHP, garMax, wallHP, wallMax = 0, 0, 0, 0, 0
-    local ccIdx = GameInfo.Districts["DISTRICT_CITY_CENTER"].Index
-    for _, d in c:GetDistricts():Members() do
-        if d:GetType() == ccIdx then
-            local ok, _ = pcall(function()
-                defStr = d:GetDefenseStrength() or 0
-                garMax = d:GetMaxDamage(DefenseTypes.DISTRICT_GARRISON) or 0
-                garHP = garMax - (d:GetDamage(DefenseTypes.DISTRICT_GARRISON) or 0)
-                wallMax = d:GetMaxDamage(DefenseTypes.DISTRICT_OUTER) or 0
-                wallHP = wallMax - (d:GetDamage(DefenseTypes.DISTRICT_OUTER) or 0)
-            end)
-            break
-        end
-    end
-    local cityTargets = {}
-    local cityTargetsKnown = wallMax == 0
-    if wallMax > 0 then
-        local ok = pcall(function()
-            local result = CityManager.GetCommandTargets(c, CityCommandTypes.RANGE_ATTACK, {})
-            assert(type(result) == "table")
-            local plots = result[CityCommandResults.PLOTS]
-            local modifiers = result[CityCommandResults.MODIFIERS]
-            assert(type(plots) == "table" and type(modifiers) == "table" and #plots == #modifiers)
-            for index, plotIndex in ipairs(plots) do
-                if modifiers[index] == CityCommandResults.MODIFIER_IS_TARGET then
-                    local plot = Map.GetPlotByIndex(plotIndex)
-                    assert(plot and PlayersVisibility[me]:IsVisible(plotIndex) ~= nil)
-                    if PlayersVisibility[me]:IsVisible(plotIndex) then
-                        local tx, ty = plot:GetX(), plot:GetY()
-                        local params = {[CityCommandTypes.PARAM_X]=tx,[CityCommandTypes.PARAM_Y]=ty}
-                        local allowed = CityManager.CanStartCommand(c, CityCommandTypes.RANGE_ATTACK, params)
-                        assert(type(allowed) == "boolean")
-                        if allowed then
-                            local units = Map.GetUnitsAt(tx, ty)
-                            if units then for other in units:Units() do
-                                local atWar = Players[me]:GetDiplomacy():IsAtWarWith(other:GetOwner())
-                                assert(type(atWar) == "boolean")
-                                local visible=PlayersVisibility[me]:IsUnitVisible(other)
-                                assert(type(visible)=="boolean", "UNIT_VISIBILITY_UNKNOWN")
-                                if other:GetOwner() ~= me and atWar and visible then
-                                    local info = GameInfo.Units[other:GetType()]
-                                    local name = info and info.UnitType or "UNKNOWN"
-                                    local hp = other:GetMaxDamage() - other:GetDamage()
-                                    table.insert(cityTargets, name .. "@" .. tx .. "," .. ty .. "(" .. hp .. "hp)")
-                                end
-                            end end
-                        end
-                    end
-                end
-            end
-        end)
-        cityTargetsKnown = ok
-        if not ok then cityTargets = {} end
-    end
-    local pillDistricts = {}
-    local distLocs = {}
-    for _, d in c:GetDistricts():Members() do
-        local dInfo = GameInfo.Districts[d:GetType()]
-        if dInfo and dInfo.DistrictType ~= "DISTRICT_CITY_CENTER" then
-            table.insert(distLocs, dInfo.DistrictType .. "@" .. d:GetX() .. "," .. d:GetY())
-        end
-        if d:IsPillaged() then
-            if dInfo then table.insert(pillDistricts, dInfo.DistrictType) end
-        end
-    end
-    local pillBuildings = {}
-    local allBuildings = {}
-    local pBuildings = c:GetBuildings()
-    for bldg in GameInfo.Buildings() do
-        if pBuildings:HasBuilding(bldg.Index) then
-            table.insert(allBuildings, (bldg.BuildingType:gsub("BUILDING_", "")))
-            if pBuildings:IsPillaged(bldg.Index) then
-                table.insert(pillBuildings, bldg.BuildingType)
-            end
-        end
-    end
-    local unimproved = {}
-    local archaeology = {}
-    local resourceVisibilityKnown = true
-    local pillImprov = {}
-    local cx2, cy2 = c:GetX(), c:GetY()
-    for dy = -3, 3 do for dx = -3, 3 do
-        local px, py = cx2 + dx, cy2 + dy
-        local plot = Map.GetPlot(px, py)
-        if plot and plot:GetOwner() == me then
-            local okDistrict, district = pcall(function() return plot:GetDistrictType() end)
-            if (px ~= cx2 or py ~= cy2) and okDistrict and district == -1 then
-                local res = knownResourceIndex(me, plot)
-                if res == nil then resourceVisibilityKnown = false end
-                local imp = plot:GetImprovementType()
-                if res and res >= 0 and imp < 0 then
-                    local resInfo = GameInfo.Resources[res]
-                    if resInfo then
-                        local hint=resInfo.ResourceType:gsub("RESOURCE_","") .. "@" .. px .. "," .. py
-                        if resourceWorkUnit(resInfo)=='UNIT_ARCHAEOLOGIST'then table.insert(archaeology,hint)
-                        else table.insert(unimproved,hint)end
-                    end
-                end
-                if imp >= 0 then
-                    local okP, pil = pcall(function() return plot:IsImprovementPillaged() end)
-                    if okP and pil then
-                        local impInfo = GameInfo.Improvements[imp]
-                        if impInfo then
-                            table.insert(pillImprov, impInfo.ImprovementType:gsub("IMPROVEMENT_","") .. "@" .. px .. "," .. py)
-                        end
-                    end
-                end
-            end
-        end
-    end end
-    table.insert(cityCoords, {name=nm, x=c:GetX(), y=c:GetY()})
-    local loy, loyMax, loyPT, loyFlip = 100, 100, 0, 0
-    local cult = c:GetCulturalIdentity()
-    if cult then
-        loy = cult:GetLoyalty()
-        loyMax = cult:GetMaxLoyalty()
-        loyPT = cult:GetLoyaltyPerTurn()
-        loyFlip = cult:GetTurnsToConversion()
-    end
-    local garrisonUnit = ""
-    local garFound = false
-    local garUnitsAt = Map.GetUnitsAt(c:GetX(), c:GetY())
-    if garUnitsAt then
-        for gu in garUnitsAt:Units() do
-            if not garFound and gu:GetOwner() == me then
-                local guInfo = GameInfo.Units[gu:GetType()]
-                if guInfo then
-                    local fc = guInfo.FormationClass
-                    if fc == "FORMATION_CLASS_LAND_COMBAT" or fc == "FORMATION_CLASS_NAVAL_COMBAT" then
-                        garrisonUnit = guInfo.UnitType
-                        garFound = true
-                    end
-                end
-            end
-        end
-    end
-    local function rounded(value) return tonumber(string.format("%.1f", value)) end
-    emit("CITY", c:GetID(), nm, c:GetX(), c:GetY(), c:GetPopulation(),
-        rounded(c:GetYield(0)), rounded(c:GetYield(1)), rounded(c:GetYield(2)),
-        rounded(c:GetYield(3)), rounded(c:GetYield(4)), rounded(c:GetYield(5)), rounded(g:GetHousing()),
-        amTotal, g:GetTurnsUntilGrowth(), producing, turnsLeft, defStr, garHP, garMax, wallHP, wallMax,
-        A(cityTargets), A(pillDistricts), A(distLocs), rounded(loy), rounded(loyMax), rounded(loyPT), loyFlip,
-        rounded(g:GetFoodSurplus()), rounded(g:GetFood()), g:GetGrowthThreshold(), A(pillBuildings), garrisonUnit)
-    emit("CITYATTACKS", c:GetID(), cityTargetsKnown)
-    emit("CITYRESOURCES", c:GetID(), resourceVisibilityKnown)
-    if #archaeology>0 then emit("CITYSITES",c:GetID(),A(archaeology))end
-    if #unimproved > 0 or #pillImprov > 0 then emit("CITYTILES",c:GetID(),A(unimproved),A(pillImprov)) end
-    if #allBuildings > 0 then emit("CITYBLDG",c:GetID(),A(allBuildings)) end
-    pcall(function()
-        local completed = {}
-        for _, d in c:GetDistricts():Members() do
-            local info = GameInfo.Districts[d:GetType()]
-            if info and d:IsComplete() then
-                table.insert(completed, info.DistrictType .. "@" .. d:GetX() .. "," .. d:GetY())
-            end
-        end
-        local civ = PlayerConfigurations[me]:GetCivilizationTypeName()
-        local seed = GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")
-        local cityId, cityOwner = c:GetID(), c:GetOwner()
-        emit("CITYFACTS", cityId, cityOwner, civ, seed, A(completed))
-        local majority = nil
-        if cityOwner == me then
-            pcall(function()
-                local value = c:GetReligion():GetMajorityReligion()
-                if type(value) == "number" and value == value and math.abs(value) < math.huge
-                    and value == math.floor(value) and value >= -1 then majority = value end
-            end)
-        end
-        emit("CITYRELIGION", cityId, cityOwner, me, civ, seed, majority, majorityName(majority))
-    end)
+    return end_lua(LUA_JSON + _LUA_KNOWN_RESOURCE + LUA_RESOURCE_FACTS + LUA_CITY_CENTER + LUA_CLEAN_BAR + LUA_INT + LUA_READ_SAFE + _LUA_CITY_MAJORITY + r"""
+local rows,emit=rowSink(); local me=Game.GetLocalPlayer(); local hashName={}
+for _,tbl in ipairs({{GameInfo.Units,"UnitType"},{GameInfo.Buildings,"BuildingType"},{GameInfo.Districts,"DistrictType"},{GameInfo.Projects,"ProjectType"}}) do
+ for row in tbl[1]() do hashName[row.Hash]=row[tbl[2]] end
 end
-for i = 1, #cityCoords do for j = i + 1, #cityCoords do
-    local d = Map.GetPlotDistance(cityCoords[i].x, cityCoords[i].y, cityCoords[j].x, cityCoords[j].y)
-    emit("DIST", cityCoords[i].name, cityCoords[j].name, d)
+local cityCoords,cityCount={},0
+local function rounded(v) return tonumber(string.format("%.1f",v)) end
+for _,c in Players[me]:GetCities():Members() do
+ cityCount=cityCount+1; local nm=_cleanBar(Locale.Lookup(c:GetName())); local bq=c:GetBuildQueue()
+ local producing,turnsLeft="nothing",0
+ if bq:GetSize()>0 then local h=bq:GetCurrentProductionTypeHash(); producing=(h==0 and "CORRUPTED_QUEUE" or (hashName[h] or "UNKNOWN")); turnsLeft=bq:GetTurnsLeft() end
+ local g=c:GetGrowth(); local amTotal=g:GetAmenities(); local defStr,garHP,garMax,wallHP,wallMax=0,0,0,0,0
+ pcall(function() local d=_cityCenter(c); if d then
+  defStr=d:GetDefenseStrength() or 0; garMax=d:GetMaxDamage(DefenseTypes.DISTRICT_GARRISON) or 0; garHP=garMax-(d:GetDamage(DefenseTypes.DISTRICT_GARRISON) or 0)
+  wallMax=d:GetMaxDamage(DefenseTypes.DISTRICT_OUTER) or 0; wallHP=wallMax-(d:GetDamage(DefenseTypes.DISTRICT_OUTER) or 0)
+ end end)
+ local cityTargets,cityTargetsKnown={},(wallMax==0)
+ if wallMax>0 then
+  local ok=pcall(function()
+   local res=CityManager.GetCommandTargets(c,CityCommandTypes.RANGE_ATTACK,{}); assert(type(res)=="table")
+   local plots,mods=res[CityCommandResults.PLOTS],res[CityCommandResults.MODIFIERS]; assert(type(plots)=="table" and type(mods)=="table" and #plots==#mods)
+   for idx,pIdx in ipairs(plots) do if mods[idx]==CityCommandResults.MODIFIER_IS_TARGET then
+    local plot=Map.GetPlotByIndex(pIdx); assert(plot and PlayersVisibility[me]:IsVisible(pIdx)~=nil)
+    if PlayersVisibility[me]:IsVisible(pIdx) then
+     local tx,ty=plot:GetX(),plot:GetY()
+     local allowed=CityManager.CanStartCommand(c,CityCommandTypes.RANGE_ATTACK,{[CityCommandTypes.PARAM_X]=tx,[CityCommandTypes.PARAM_Y]=ty}); assert(type(allowed)=="boolean")
+     if allowed then local units=Map.GetUnitsAt(tx,ty); if units then for other in units:Units() do
+      local atWar=Players[me]:GetDiplomacy():IsAtWarWith(other:GetOwner()); assert(type(atWar)=="boolean")
+      local vis=PlayersVisibility[me]:IsUnitVisible(other); assert(type(vis)=="boolean","UNIT_VISIBILITY_UNKNOWN")
+      if other:GetOwner()~=me and atWar and vis then
+       local info=GameInfo.Units[other:GetType()]
+       cityTargets[#cityTargets+1]=(info and info.UnitType or "UNKNOWN").."@"..tx..","..ty.."("..(other:GetMaxDamage()-other:GetDamage()).."hp)"
+      end
+     end end end
+    end
+   end end
+  end); cityTargetsKnown=ok; if not ok then cityTargets={} end
+ end
+ local pillDistricts,distLocs,pillBuildings,allBuildings={},{},{},{}
+ for _,d in c:GetDistricts():Members() do
+  local dInfo=GameInfo.Districts[d:GetType()]
+  if dInfo and dInfo.DistrictType~="DISTRICT_CITY_CENTER" then distLocs[#distLocs+1]=dInfo.DistrictType.."@"..d:GetX()..","..d:GetY() end
+  if d:IsPillaged() and dInfo then pillDistricts[#pillDistricts+1]=dInfo.DistrictType end
+ end
+ local pBuildings=c:GetBuildings()
+ for bldg in GameInfo.Buildings() do if pBuildings:HasBuilding(bldg.Index) then
+  allBuildings[#allBuildings+1]=(bldg.BuildingType:gsub("BUILDING_",""))
+  if pBuildings:IsPillaged(bldg.Index) then pillBuildings[#pillBuildings+1]=bldg.BuildingType end
+ end end
+ local unimproved,archaeology,resourceVisibilityKnown,pillImprov={},{},true,{}
+ local cx2,cy2=c:GetX(),c:GetY()
+ for dy=-3,3 do for dx=-3,3 do
+  local px,py=cx2+dx,cy2+dy; local plot=Map.GetPlot(px,py)
+  if plot and plot:GetOwner()==me then
+   local okD,district=pcall(function() return plot:GetDistrictType() end)
+   if (px~=cx2 or py~=cy2) and okD and district==-1 then
+    local res=knownResourceIndex(me,plot); if res==nil then resourceVisibilityKnown=false end
+    local imp=plot:GetImprovementType()
+    if res and res>=0 and imp<0 then local rInfo=GameInfo.Resources[res]; if rInfo then
+     local hint=rInfo.ResourceType:gsub("RESOURCE_","").."@"..px..","..py
+     if resourceWorkUnit(rInfo)=="UNIT_ARCHAEOLOGIST" then archaeology[#archaeology+1]=hint else unimproved[#unimproved+1]=hint end
+    end end
+    if imp>=0 and observed(function() return plot:IsImprovementPillaged() end) then
+     local iInfo=GameInfo.Improvements[imp]; if iInfo then pillImprov[#pillImprov+1]=iInfo.ImprovementType:gsub("IMPROVEMENT_","").."@"..px..","..py end
+    end
+   end
+  end
+ end end
+ cityCoords[#cityCoords+1]={name=nm,x=cx2,y=cy2}; local cult=c:GetCulturalIdentity()
+ local loy,loyMax,loyPT,loyFlip=(cult and cult:GetLoyalty() or 100),(cult and cult:GetMaxLoyalty() or 100),(cult and cult:GetLoyaltyPerTurn() or 0),(cult and cult:GetTurnsToConversion() or 0)
+ local garrisonUnit,garUnitsAt="",Map.GetUnitsAt(cx2,cy2)
+ if garUnitsAt then for gu in garUnitsAt:Units() do if garrisonUnit=="" and gu:GetOwner()==me then
+  local guInfo=GameInfo.Units[gu:GetType()]
+  if guInfo and (guInfo.FormationClass=="FORMATION_CLASS_LAND_COMBAT" or guInfo.FormationClass=="FORMATION_CLASS_NAVAL_COMBAT") then garrisonUnit=guInfo.UnitType end
+ end end end
+ emit("CITY",c:GetID(),nm,cx2,cy2,c:GetPopulation(),rounded(c:GetYield(0)),rounded(c:GetYield(1)),rounded(c:GetYield(2)),
+  rounded(c:GetYield(3)),rounded(c:GetYield(4)),rounded(c:GetYield(5)),rounded(g:GetHousing()),amTotal,g:GetTurnsUntilGrowth(),
+  producing,turnsLeft,defStr,garHP,garMax,wallHP,wallMax,A(cityTargets),A(pillDistricts),A(distLocs),
+  rounded(loy),rounded(loyMax),rounded(loyPT),loyFlip,rounded(g:GetFoodSurplus()),rounded(g:GetFood()),g:GetGrowthThreshold(),A(pillBuildings),garrisonUnit)
+ emit("CITYATTACKS",c:GetID(),cityTargetsKnown); emit("CITYRESOURCES",c:GetID(),resourceVisibilityKnown)
+ if #archaeology>0 then emit("CITYSITES",c:GetID(),A(archaeology)) end
+ if #unimproved>0 or #pillImprov>0 then emit("CITYTILES",c:GetID(),A(unimproved),A(pillImprov)) end
+ if #allBuildings>0 then emit("CITYBLDG",c:GetID(),A(allBuildings)) end
+ pcall(function()
+  local completed={}
+  for _,d in c:GetDistricts():Members() do local info=GameInfo.Districts[d:GetType()]; if info and d:IsComplete() then completed[#completed+1]=info.DistrictType.."@"..d:GetX()..","..d:GetY() end end
+  local civ,seed,cityId,cityOwner=PlayerConfigurations[me]:GetCivilizationTypeName(),GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),c:GetID(),c:GetOwner()
+  emit("CITYFACTS",cityId,cityOwner,civ,seed,A(completed))
+  local majority=nil; if cityOwner==me then local v=observed(function() return c:GetReligion():GetMajorityReligion() end); if integer(v) and v>=-1 then majority=v end end
+  emit("CITYRELIGION",cityId,cityOwner,me,civ,seed,majority,majorityName(majority))
+ end)
+end
+for i=1,#cityCoords do for j=i+1,#cityCoords do
+ emit("DIST",cityCoords[i].name,cityCoords[j].name,Map.GetPlotDistance(cityCoords[i].x,cityCoords[i].y,cityCoords[j].x,cityCoords[j].y))
 end end
-emit("CITY_COUNT", cityCount)
-print("CITY_JSON|"..encode({schema_version=1,rows=rows}))
-print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+emit("CITY_COUNT",cityCount); print("CITY_JSON|"..encode({schema_version=1,rows=rows}))""")
 
 
 def build_city_attack(city_id: int, target_x: int, target_y: int, *, witness_token: str | None = None) -> str:
     witness = ""
     if witness_token is not None:
         witness = f'''
-local prior = __civmcpCityAttack
-if prior and not prior.closed then
-    {_bail("ERR:OUTCOME_UNKNOWN|Prior native city attack witness is unresolved; no shot submitted.")}
-end
-if prior and prior.handler then
-    pcall(function() Events.CityCommandStarted.Remove(prior.handler) end)
-end
-local cfg = PlayerConfigurations[me]
-local q = {{token="{witness_token}", owner=me, cityId=pCity:GetID(),
-    districtOwner=cityCenter:GetOwner(), districtId=cityCenter:GetID(),
-    civ=cfg:GetCivilizationTypeName(), seed=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),
-    turn=Game.GetCurrentGameTurn(), command=CityCommandTypes.RANGE_ATTACK,
-    targetX={target_x}, targetY={target_y}, targetOwner=enemy:GetOwner(),
-    targetId=enemy:GetID(), preHP=eHP, started=false, closed=false}}
-__civmcpCityAttack = q
+local prior=__civmcpCityAttack
+if prior and not prior.closed then {_bail("ERR:OUTCOME_UNKNOWN|Prior native city attack witness is unresolved; no shot submitted.")} end
+if prior and prior.handler then pcall(function() Events.CityCommandStarted.Remove(prior.handler) end) end
+local q={{token="{witness_token}",owner=me,cityId=pCity:GetID(),districtOwner=cityCenter:GetOwner(),districtId=cityCenter:GetID(),
+ civ=PlayerConfigurations[me]:GetCivilizationTypeName(),seed=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),turn=Game.GetCurrentGameTurn(),
+ command=CityCommandTypes.RANGE_ATTACK,targetX={target_x},targetY={target_y},targetOwner=enemy:GetOwner(),targetId=enemy:GetID(),preHP=eHP,started=false,closed=false}}
+__civmcpCityAttack=q
 q.handler = function(cityOwnerID, cityID, districtOwnerID, districtID, commandType, iData1)
-    pcall(function()
-        if __civmcpCityAttack ~= q or q.entered ~= true or q.closed or q.started then return end
-        if cityOwnerID ~= q.owner or cityID ~= q.cityId
-            or districtOwnerID ~= q.districtOwner or districtID ~= q.districtId
-            or commandType ~= q.command then return end
-        if Game.GetLocalPlayer() ~= q.owner or Game.GetCurrentGameTurn() ~= q.turn then return end
-        local currentCfg = PlayerConfigurations[q.owner]
-        if currentCfg:GetCivilizationTypeName() ~= q.civ
-            or GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED") ~= q.seed then return end
-        q.started = true
-        q.rawCommand, q.rawData = tostring(commandType), tostring(iData1)
-        pcall(function() Events.CityCommandStarted.Remove(q.handler) end)
-    end)
+ pcall(function()
+  if __civmcpCityAttack ~= q or q.entered ~= true or q.closed or q.started then return end
+  if cityOwnerID ~= q.owner or cityID ~= q.cityId or districtOwnerID ~= q.districtOwner
+   or districtID ~= q.districtId or commandType ~= q.command then return end
+  if Game.GetLocalPlayer() ~= q.owner or Game.GetCurrentGameTurn() ~= q.turn then return end
+  if PlayerConfigurations[q.owner]:GetCivilizationTypeName() ~= q.civ
+   or GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED") ~= q.seed then return end
+  q.started = true
+  q.rawCommand, q.rawData = tostring(commandType), tostring(iData1)
+  pcall(function() Events.CityCommandStarted.Remove(q.handler) end)
+ end)
 end
 local armed = pcall(function() Events.CityCommandStarted.Add(q.handler) end)
 if not armed then
-    q.closed = true
-    pcall(function() Events.CityCommandStarted.Remove(q.handler) end)
-    {_bail("ERR:CITY_ATTACK_WITNESS_UNAVAILABLE|Native command witness unavailable; no shot submitted.")}
-end
-'''
-    return f"""
-{_lua_get_city(city_id)}
-local cx, cy = pCity:GetX(), pCity:GetY()
-local dist = Map.GetPlotDistance(cx, cy, {target_x}, {target_y})
-local enemy = nil
-local pu = Map.GetUnitsAt({target_x}, {target_y})
-if pu then for other in pu:Units() do if other:GetOwner() ~= me then enemy = other end end end
+ q.closed=true; pcall(function() Events.CityCommandStarted.Remove(q.handler) end)
+ {_bail("ERR:CITY_ATTACK_WITNESS_UNAVAILABLE|Native command witness unavailable; no shot submitted.")}
+end'''
+    return end_lua(f"""{_lua_get_city(city_id)}
+{LUA_CITY_CENTER}
+local dist=Map.GetPlotDistance(pCity:GetX(),pCity:GetY(),{target_x},{target_y})
+local enemy,pu=nil,Map.GetUnitsAt({target_x},{target_y})
+if pu then for other in pu:Units() do if other:GetOwner()~=me then
+ local info=GameInfo.Units[other:GetType()]
+ -- A city shot targets the combat unit when a civilian shares its tile.
+ if info and (info.Combat or 0)>0 then enemy=other; break end
+ enemy=other
+end end end
 if not enemy then {_bail("ERR:NO_ENEMY|No hostile unit at target tile")} end
-local eInfo = GameInfo.Units[enemy:GetType()]
-local eName = eInfo and eInfo.UnitType or "UNKNOWN"
-local eHP = enemy:GetMaxDamage() - enemy:GetDamage()
-local targetTag = "|target_owner:" .. enemy:GetOwner() .. "|target_id:" .. enemy:GetID()
-local params = {{}}
-params[CityCommandTypes.PARAM_X] = {target_x}
-params[CityCommandTypes.PARAM_Y] = {target_y}
-local ccIdx = GameInfo.Districts["DISTRICT_CITY_CENTER"].Index
-local hasWalls = false
-local cityCenter = nil
-for _, d in pCity:GetDistricts():Members() do
-    if d:GetType() == ccIdx then
-        cityCenter = d
-        local wHP = d:GetMaxDamage(DefenseTypes.DISTRICT_OUTER)
-        if wHP and wHP > 0 then hasWalls = true end
-        break
-    end
-end
-if not hasWalls then
-    {_bail("ERR:NO_WALLS|City has no walls — build Ancient Walls first")}
-end
-if dist > 2 then
-    {_bail_lua('"ERR:OUT_OF_RANGE|Target is " .. dist .. " tiles away (city attack range is 2)"')}
-end
-local validTargets = CityManager.GetCommandTargets(pCity, CityCommandTypes.RANGE_ATTACK, {{}})
-local plots = validTargets and validTargets[CityCommandResults.PLOTS]
-local modifiers = validTargets and validTargets[CityCommandResults.MODIFIERS]
-if type(plots) ~= "table" or type(modifiers) ~= "table" or #plots ~= #modifiers then
-    {_bail("ERR:TARGETS_UNKNOWN|Native city ranged targets unavailable; no shot submitted")}
-end
-local targetPlotIdx = {target_y} * Map.GetGridSize() + {target_x}
-local inTargets = false
-for i,idx in ipairs(plots) do
-    if idx == targetPlotIdx and modifiers[i] == CityCommandResults.MODIFIER_IS_TARGET then inTargets=true end
-end
-if not inTargets then
-    {_bail("ERR:TARGET_NOT_AVAILABLE|Native ranged targets do not allow this tile; cause not reported")}
-end
-local canAttack = CityManager.CanStartCommand(pCity, CityCommandTypes.RANGE_ATTACK, params)
-if not canAttack then
-    {_bail("ERR:CANNOT_ATTACK|City cannot attack this target (unknown reason)")}
-end
+local eInfo=GameInfo.Units[enemy:GetType()]; local eName,eHP=(eInfo and eInfo.UnitType or "UNKNOWN"),enemy:GetMaxDamage()-enemy:GetDamage()
+local params={{[CityCommandTypes.PARAM_X]={target_x},[CityCommandTypes.PARAM_Y]={target_y}}}
+local cityCenter=_cityCenter(pCity); local wHP=cityCenter and cityCenter:GetMaxDamage(DefenseTypes.DISTRICT_OUTER)
+if not wHP or wHP<=0 then {_bail("ERR:NO_WALLS|City has no walls — build Ancient Walls first")} end
+if dist>2 then {_bail_lua('"ERR:OUT_OF_RANGE|Target is "..dist.." tiles away (city attack range is 2)"')} end
+local vt=CityManager.GetCommandTargets(pCity,CityCommandTypes.RANGE_ATTACK,{{}}); local plots,mods=vt and vt[CityCommandResults.PLOTS],vt and vt[CityCommandResults.MODIFIERS]
+if type(plots)~="table" or type(mods)~="table" or #plots~=#mods then {_bail("ERR:TARGETS_UNKNOWN|Native city ranged targets unavailable; no shot submitted")} end
+local targetPlotIdx,inTargets={target_y}*Map.GetGridSize()+{target_x},false
+for i,idx in ipairs(plots) do if idx==targetPlotIdx and mods[i]==CityCommandResults.MODIFIER_IS_TARGET then inTargets=true end end
+if not inTargets then {_bail("ERR:TARGET_NOT_AVAILABLE|Native ranged targets do not allow this tile; cause not reported")} end
+if not CityManager.CanStartCommand(pCity,CityCommandTypes.RANGE_ATTACK,params) then {_bail("ERR:CANNOT_ATTACK|City cannot attack this target (unknown reason)")} end
 {witness}
-{"q.entered = true" if witness_token is not None else ""}
-{"q.returned = " if witness_token is not None else ""}CityManager.RequestCommand(pCity, CityCommandTypes.RANGE_ATTACK, params){" ~= false" if witness_token is not None else ""}
+{"q.entered=true; q.returned=" if witness_token is not None else ""}CityManager.RequestCommand(pCity,CityCommandTypes.RANGE_ATTACK,params){" ~= false" if witness_token is not None else ""}
 {('if not q.returned then ' + _bail("ERR:OUTCOME_UNKNOWN|Native city attack returned false after entry.") + ' end') if witness_token else ""}
-print("OK:CITY_RANGE_ATTACK|" .. Locale.Lookup(pCity:GetName()) .. " -> " .. eName .. "@{target_x},{target_y}|pre_hp:" .. eHP .. "/" .. enemy:GetMaxDamage() .. targetTag)
-print("{SENTINEL}")
-"""
+print("OK:CITY_RANGE_ATTACK|"..Locale.Lookup(pCity:GetName()).." -> "..eName.."@{target_x},{target_y}|pre_hp:"..eHP.."/"..enemy:GetMaxDamage().."|target_owner:"..enemy:GetOwner().."|target_id:"..enemy:GetID())""")
 
 
 def build_city_attack_followup(city_id: int, target_x: int, target_y: int, witness_token: str) -> str:
     from civ_mcp.lua.units import build_attack_followup_query
-
-    return f'''
+    return f'''{LUA_CITY_CENTER}
 pcall(function()
-    local q = __civmcpCityAttack
-    local me = Game.GetLocalPlayer()
-    if not q or q.token ~= "{witness_token}" or q.owner ~= me
-        or q.turn ~= Game.GetCurrentGameTurn() then return end
-    local cfg = PlayerConfigurations[me]
-    if q.civ ~= cfg:GetCivilizationTypeName()
-        or q.seed ~= GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")
-        or q.command ~= CityCommandTypes.RANGE_ATTACK
-        or q.targetX ~= {target_x} or q.targetY ~= {target_y} then return end
-    local city = CityManager.GetCity(me, {city_id} % 65536)
-    if not city or city:GetID() ~= q.cityId or city:GetOwner() ~= q.owner then return end
-    local center = nil
-    local ccIdx = GameInfo.Districts["DISTRICT_CITY_CENTER"].Index
-    for _, d in city:GetDistricts():Members() do
-        if d:GetType() == ccIdx then center = d; break end
-    end
-    if not center or center:GetID() ~= q.districtId or center:GetOwner() ~= q.districtOwner
-        or center:GetCity():GetID() ~= q.cityId then return end
-    print("CITY_ATTACK_SOURCE|" .. me .. "|" .. city:GetID() .. "|" .. center:GetOwner() .. "|" .. center:GetID())
-    print("CITY_ATTACK_WITNESS|" .. q.token .. "|" .. q.owner .. "|" .. q.cityId
-        .. "|" .. q.districtOwner .. "|" .. q.districtId .. "|" .. q.civ .. "|" .. q.seed
-        .. "|" .. q.turn .. "|" .. q.targetX .. "|" .. q.targetY .. "|" .. q.targetOwner .. "|" .. q.targetId
-        .. "|started:" .. tostring(q.started) .. "|command_matches:" .. tostring(q.command == CityCommandTypes.RANGE_ATTACK)
-        .. "|rawCommand:" .. tostring(q.rawCommand) .. "|rawData:" .. tostring(q.rawData))
-    if UI.IsGameCoreBusy() ~= false then return end
-    local changedHP = false
-    if not q.started then
-        local plot = Map.GetPlot(q.targetX, q.targetY)
-        local visibility = PlayersVisibility[me]
-        if plot and visibility and visibility:IsVisible(plot:GetIndex()) then
-            local target = Players[q.targetOwner] and Players[q.targetOwner]:GetUnits():FindID(q.targetId)
-            changedHP = target and target:GetID() == q.targetId
-                and target:GetX() == q.targetX and target:GetY() == q.targetY
-                and target:GetMaxDamage() - target:GetDamage() ~= q.preHP
-        end
-    end
-    if q.started or changedHP then
-        q.closed = true
-        pcall(function() Events.CityCommandStarted.Remove(q.handler) end)
-    end
+ local q,me=__civmcpCityAttack,Game.GetLocalPlayer()
+ if not q or q.token~="{witness_token}" or q.owner~=me or q.turn~=Game.GetCurrentGameTurn()
+  or q.civ~=PlayerConfigurations[me]:GetCivilizationTypeName() or q.seed~=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED")
+  or q.command~=CityCommandTypes.RANGE_ATTACK or q.targetX ~= {target_x} or q.targetY ~= {target_y} then return end
+ local city=CityManager.GetCity(me,{city_id}%65536); if not city or city:GetID()~=q.cityId or city:GetOwner()~=q.owner then return end
+ local center = _cityCenter(city)
+ if not center or center:GetID() ~= q.districtId or center:GetOwner() ~= q.districtOwner
+  or center:GetCity():GetID() ~= q.cityId then return end
+ print("CITY_ATTACK_SOURCE|"..me.."|"..city:GetID().."|"..center:GetOwner().."|"..center:GetID())
+ print("CITY_ATTACK_WITNESS|"..q.token.."|"..q.owner.."|"..q.cityId.."|"..q.districtOwner.."|"..q.districtId.."|"..q.civ.."|"..q.seed
+  .."|"..q.turn.."|"..q.targetX.."|"..q.targetY.."|"..q.targetOwner.."|"..q.targetId.."|started:"..tostring(q.started)
+  .."|command_matches:"..tostring(q.command==CityCommandTypes.RANGE_ATTACK).."|rawCommand:"..tostring(q.rawCommand).."|rawData:"..tostring(q.rawData))
+ if UI.IsGameCoreBusy()~=false then return end
+ local changedHP=false
+ if not q.started then
+  local plot,vis=Map.GetPlot(q.targetX,q.targetY),PlayersVisibility[me]
+  if plot and vis and vis:IsVisible(plot:GetIndex()) then
+   local t=Players[q.targetOwner] and Players[q.targetOwner]:GetUnits():FindID(q.targetId)
+   changedHP=t and t:GetID()==q.targetId and t:GetX()==q.targetX and t:GetY()==q.targetY and t:GetMaxDamage()-t:GetDamage()~=q.preHP
+  end
+ end
+ if q.started or changedHP then
+  q.closed = true
+  pcall(function() Events.CityCommandStarted.Remove(q.handler) end)
+ end
 end)
 ''' + build_attack_followup_query(target_x, target_y)
 
 
 def build_city_production_query(city_id: int, item_type: str | None = None, item_name: str | None = None) -> str:
-    return f"""
-{_lua_get_city(city_id)}
-{LUA_PURCHASE_FACTS}
-if pCity:GetOwner()~=me then print("ERR:CITY_NOT_OWNED");print("{SENTINEL}");return end
-local bq = pCity:GetBuildQueue()
-local filterKind={json.dumps(item_type) if item_type else 'nil'}
-local filterName={json.dumps(item_name) if item_name else 'nil'}
-local productionReadUnknown=false
-local function productionNumber(fn,integer)
- local ok,v=pcall(fn)
- if ok and type(v)=='number'and v==v and math.abs(v)<math.huge and v>=0 and (not integer or v==math.floor(v))then return v end
-end
-local function productionWire(v)if v==nil then return 'nil'end;return string.format('%.17g',v)end
-local productionPrefix={{UNIT='Unit',BUILDING='Building',DISTRICT='District',PROJECT='Project'}}
-local productionName={{UNIT='UnitType',BUILDING='BuildingType',DISTRICT='DistrictType',PROJECT='ProjectType'}}
+    return end_lua(f"""{_lua_get_city(city_id)}
+{LUA_PURCHASE_FACTS}{LUA_FINITE_NN}{LUA_INT}
+if pCity:GetOwner()~=me then print("ERR:CITY_NOT_OWNED"); print("{SENTINEL}"); return end
+local bq,filterKind,filterName,productionReadUnknown=pCity:GetBuildQueue(),{json.dumps(item_type) if item_type else 'nil'},{json.dumps(item_name) if item_name else 'nil'},false
+local function productionNumber(fn,isInt) local ok,v=pcall(fn); if ok and finiteNonnegative(v) and (not isInt or integer(v)) then return v end end
+local function productionWire(v) return v==nil and 'nil' or string.format('%.17g',v) end
+local pPfx,pNam={{UNIT='Unit',BUILDING='Building',DISTRICT='District',PROJECT='Project'}},{{UNIT='UnitType',BUILDING='BuildingType',DISTRICT='DistrictType',PROJECT='ProjectType'}}
 local function printProduction(kind,item,canProduce,goldCost,repair,x,y)
- local prefix=productionPrefix[kind];local name=item[productionName[kind]]
- local cost=productionNumber(function()return bq['Get'..prefix..'Cost'](bq,item.Index)end)
- local progress=productionNumber(function()return bq['Get'..prefix..'Progress'](bq,item.Index)end)
- local turns=nil
- if canProduce==true then turns=productionNumber(function()return bq:GetTurnsLeft(name)end,true)end
- local base=productionNumber(function()return item.Cost end)
- local suffix=repair and ('|REPAIR'..(x~=nil and ('|'..x..','..y)or ''))or ''
+ local pfx,name=pPfx[kind],item[pNam[kind]]
+ local cost=productionNumber(function() return bq['Get'..pfx..'Cost'](bq,item.Index) end)
+ local progress=productionNumber(function() return bq['Get'..pfx..'Progress'](bq,item.Index) end)
+ local turns=canProduce==true and productionNumber(function() return bq:GetTurnsLeft(name) end,true) or nil
+ local base=productionNumber(function() return item.Cost end); local suffix=repair and ('|REPAIR'..(x~=nil and ('|'..x..','..y) or '')) or ''
  print(kind..'|'..name..'|'..productionWire(cost)..'|'..productionWire(turns)..'|'..productionWire(goldCost)..suffix)
  print('PRODUCTION_FACTS|'..kind..'|'..name..'|'..productionWire(base)..'|'..productionWire(progress))
 end
@@ -431,446 +240,236 @@ local function candidate(kind,item)
  local prodOK,prodVisible=pcall(function() return bq:CanProduce(item.Hash,true) end)
  if not prodOK or type(prodVisible)~="boolean" then productionReadUnknown=true end
  local canProduce=nil
- if prodOK and type(prodVisible)=="boolean" then
-  canProduce=false
+ if prodOK and type(prodVisible)=="boolean" then canProduce=false
   if prodVisible and item.MustPurchase~=1 and item.MustPurchase~=true then
-   local params={{}}
-   params[kind=="UNIT" and CityOperationTypes.PARAM_UNIT_TYPE or CityOperationTypes.PARAM_BUILDING_TYPE]=item.Hash
-   local ok,value=pcall(CityManager.CanStartOperation,pCity,CityOperationTypes.BUILD,params,true)
-   if ok and type(value)=="boolean" then canProduce=value else canProduce=nil end
+   local ok,val=pcall(CityManager.CanStartOperation,pCity,CityOperationTypes.BUILD,{{[kind=="UNIT" and CityOperationTypes.PARAM_UNIT_TYPE or CityOperationTypes.PARAM_BUILDING_TYPE]=item.Hash}},true)
+   if ok and type(val)=="boolean" then canProduce=val else canProduce=nil end
   end
  end
- local gold=purchaseFacts(pCity,kind,item,"YIELD_GOLD",true)
- local faith=purchaseFacts(pCity,kind,item,"YIELD_FAITH",true)
- if gold.capacity_reached or faith.capacity_reached then
-  canProduce=false
- end
+ local gold,faith=purchaseFacts(pCity,kind,item,"YIELD_GOLD",true),purchaseFacts(pCity,kind,item,"YIELD_FAITH",true)
+ if gold.capacity_reached or faith.capacity_reached then canProduce=false end
  if not filterName and prodVisible~=true and gold.visible~=true and faith.visible~=true then return end
- printProduction(kind,item,canProduce,gold.cost or -1)
- print("PRODUCIBLE|"..kind.."|"..name.."|"..tostring(canProduce))
- printPurchase(kind,name,gold);printPurchase(kind,name,faith)
+ printProduction(kind,item,canProduce,gold.cost or -1); print("PRODUCIBLE|"..kind.."|"..name.."|"..tostring(canProduce))
+ printPurchase(kind,name,gold); printPurchase(kind,name,faith)
 end
 if filterName then
  local item=(filterKind=="UNIT" and GameInfo.Units or GameInfo.Buildings)[filterName]
- if not item then print("ERR:ITEM_UNAVAILABLE");print("{SENTINEL}");return end
- candidate(filterKind,item)
-else
- for unit in GameInfo.Units() do candidate("UNIT",unit) end
- for bldg in GameInfo.Buildings() do candidate("BUILDING",bldg) end
-end
-if not filterName and productionReadUnknown then
- print("ERR:PRODUCTION_OPTIONS_INCOMPLETE");print("{SENTINEL}");return
-end
+ if not item then print("ERR:ITEM_UNAVAILABLE"); print("{SENTINEL}"); return end; candidate(filterKind,item)
+else for u in GameInfo.Units() do candidate("UNIT",u) end; for b in GameInfo.Buildings() do candidate("BUILDING",b) end end
+if not filterName and productionReadUnknown then print("ERR:PRODUCTION_OPTIONS_INCOMPLETE"); print("{SENTINEL}"); return end
 if not filterName then
-print("DISTRICTS:")
-for dist in GameInfo.Districts() do
-    if bq:CanProduce(dist.Hash, true) then
-        printProduction('DISTRICT',dist,true,-1)
-    end
-end
-print("PROJECTS:")
-for proj in GameInfo.Projects() do
-    if bq:CanProduce(proj.Hash, true) then
-        printProduction('PROJECT',proj,true,-1)
-    end
-end
-print("REPAIRS:")
-local pBuildings = pCity:GetBuildings()
-for _, d in pCity:GetDistricts():Members() do
-    if d:IsPillaged() then
-        local dInfo = GameInfo.Districts[d:GetType()]
-        if dInfo and dInfo.DistrictType ~= "DISTRICT_CITY_CENTER" then
-            local repParams = {{}}
-            repParams[CityOperationTypes.PARAM_DISTRICT_TYPE] = dInfo.Hash
-            repParams[CityOperationTypes.PARAM_X] = d:GetX()
-            repParams[CityOperationTypes.PARAM_Y] = d:GetY()
-            local canRepair = CityManager.CanStartOperation(pCity, CityOperationTypes.BUILD, repParams, true)
-            if canRepair then
-                printProduction('DISTRICT',dInfo,true,-1,true,d:GetX(),d:GetY())
-            end
-        end
-    end
-end
-for bldg in GameInfo.Buildings() do
-    if pBuildings:HasBuilding(bldg.Index) and pBuildings:IsPillaged(bldg.Index) then
-        local repCheck = {{}}
-        repCheck[CityOperationTypes.PARAM_BUILDING_TYPE] = bldg.Hash
-        local canRepair = CityManager.CanStartOperation(pCity, CityOperationTypes.BUILD, repCheck, true)
-        if canRepair then
-            printProduction('BUILDING',bldg,true,-1,true)
-        end
-    end
-end
-end
-print("{SENTINEL}")
-"""
+ print("DISTRICTS:"); for d in GameInfo.Districts() do if bq:CanProduce(d.Hash,true) then printProduction('DISTRICT',d,true,-1) end end
+ print("PROJECTS:"); for p in GameInfo.Projects() do if bq:CanProduce(p.Hash,true) then printProduction('PROJECT',p,true,-1) end end
+ print("REPAIRS:"); local pB=pCity:GetBuildings()
+ for _,d in pCity:GetDistricts():Members() do if d:IsPillaged() then local di=GameInfo.Districts[d:GetType()]
+  if di and di.DistrictType~="DISTRICT_CITY_CENTER" and CityManager.CanStartOperation(pCity,CityOperationTypes.BUILD,{{[CityOperationTypes.PARAM_DISTRICT_TYPE]=di.Hash,[CityOperationTypes.PARAM_X]=d:GetX(),[CityOperationTypes.PARAM_Y]=d:GetY()}},true) then
+   printProduction('DISTRICT',di,true,-1,true,d:GetX(),d:GetY())
+  end
+ end end
+ for b in GameInfo.Buildings() do if pB:HasBuilding(b.Index) and pB:IsPillaged(b.Index) and CityManager.CanStartOperation(pCity,CityOperationTypes.BUILD,{{[CityOperationTypes.PARAM_BUILDING_TYPE]=b.Hash}},true) then
+  printProduction('BUILDING',b,true,-1,true)
+ end end
+end""")
 
 
-def build_produce_item(
-    city_id: int,
-    item_type: str,
-    item_name: str,
-    target_x: int | None = None,
-    target_y: int | None = None,
-    *, building_token: str | None = None,
-) -> str:
+def build_produce_item(city_id: int, item_type: str, item_name: str, target_x: int | None = None,
+                       target_y: int | None = None, *, building_token: str | None = None) -> str:
     itype = item_type.upper()
-    table_name = _ITEM_TABLE_MAP.get(itype, "Units")
-    param_key = _ITEM_PARAM_MAP.get(itype, "PARAM_UNIT_TYPE")
+    table_name, param_key = _ITEM_TABLE_MAP.get(itype, "Units"), _ITEM_PARAM_MAP.get(itype, "PARAM_UNIT_TYPE")
     if itype == "DISTRICT" and (target_x is None or target_y is None):
-        return (
-            f'print("ERR:MISSING_COORDS|{item_name} is a district and requires '
-            f"target_x/target_y for placement. Use get_district_advisor(city_id, "
-            f"'{item_name}') to find the best tile.\")\n"
-            f'print("{SENTINEL}")'
-        )
-    xy_params = ""
-    if target_x is not None and target_y is not None:
-        xy_params = f"tParams[CityOperationTypes.PARAM_X] = {target_x}\ntParams[CityOperationTypes.PARAM_Y] = {target_y}"
+        return end_lua(f'print("ERR:MISSING_COORDS|{item_name} is a district and requires target_x/target_y for placement. Use get_district_advisor(city_id, \'{item_name}\') to find the best tile.")')
+    xy_params = f"tParams[CityOperationTypes.PARAM_X]={target_x}; tParams[CityOperationTypes.PARAM_Y]={target_y}" if target_x is not None and target_y is not None else ""
     submit = "CityManager.RequestOperation(pCity, CityOperationTypes.BUILD, tParams)"
     if building_token is not None:
-        submit = f"""
-local placement = {{token={json.dumps(building_token)}, returned=false}}
-__civmcpBuildingPlacement = placement
-placement.returned = {submit} ~= false
-if not placement.returned then {_bail("ERR:OUTCOME_UNKNOWN|Native production returned false after entry")} end
-"""
-    return f"""
-{_lua_get_city(city_id)}
-local item = GameInfo.{table_name}["{item_name}"]
-if item == nil then {_bail(f"ERR:ITEM_NOT_FOUND|{item_name}")} end
-local bq = pCity:GetBuildQueue()
-if "{itype}" ~= "DISTRICT" and not bq:CanProduce(item.Hash, true) then
-    local reason = ""
-    pcall(function()
-        if item.PrereqDistrict then
-            local hasDistrict = false
-            for _, d in pCity:GetDistricts():Members() do
-                local dInfo = GameInfo.Districts[d:GetType()]
-                if dInfo and dInfo.DistrictType == item.PrereqDistrict then hasDistrict = true; break end
-            end
-            if not hasDistrict then reason = " (requires " .. item.PrereqDistrict .. " district)" end
-        end
-        if reason == "" and item.PrereqBuildingType then
-            reason = " (requires " .. item.PrereqBuildingType .. ")"
-        end
-        if reason == "" then
-            local buildings = pCity:GetBuildings()
-            if buildings and buildings:HasBuilding(item.Index) then
-                reason = " (already built)"
-            end
-        end
-    end)
-    {
-        _bail_lua(
-            f'"ERR:CANNOT_PRODUCE|{item_name} cannot be produced in this city" .. reason'
-        )
-    }
+        submit = f'''local placement={{token={json.dumps(building_token)},returned=false}}
+if item.IsWonder==true or item.IsWonder==1 then
+ pcall(function()
+  local plot=Map.GetPlot({target_x},{target_y})
+  placement.emptySite=plot:GetOwner()==me and plot:GetDistrictType()==-1
+ end)
 end
-{
-        ""
-        if itype != "BUILDING" or (target_x is not None and target_y is not None)
-        else f'''if item.IsWonder then
-    {_bail(f"ERR:MISSING_COORDS|{item_name} is a wonder and requires target_x/target_y for placement. Use get_wonder_advisor(city_id, '{item_name}') to find valid tiles.")}
-end'''
-    }
--- Trader cap check: game silently rejects when count >= route capacity
-if "{item_name}" == "UNIT_TRADER" then
-    local pTrade = Players[me]:GetTrade()
-    local traderCount = 0
-    for _, u in Players[me]:GetUnits():Members() do
-        if GameInfo.Units[u:GetType()].UnitType == "UNIT_TRADER" then traderCount = traderCount + 1 end
-    end
-    local routeCap = pTrade:GetOutgoingRouteCapacity()
-    if traderCount >= routeCap then
-        print("ERR:TRADER_CAP|Cannot build Trader: you have " .. traderCount .. " Traders but only " .. routeCap .. " trade route capacity. Build Markets or Lighthouses to increase capacity.")
-        print("{SENTINEL}")
-        return
-    end
+__civmcpBuildingPlacement=placement
+placement.returned={submit}~=false
+if not placement.returned then {_bail("ERR:OUTCOME_UNKNOWN|Native production returned false after entry")} end'''
+    wonder_chk = ("" if itype != "BUILDING" or (target_x is not None and target_y is not None) else
+                  f'if item.IsWonder then {_bail(f"ERR:MISSING_COORDS|{item_name} is a wonder and requires target_x/target_y for placement. Use get_wonder_advisor(city_id, \'{item_name}\') to find valid tiles.")} end')
+    target_tag = f"target:{target_x},{target_y}|" if target_x is not None and target_y is not None else ""
+    return end_lua(f"""{_lua_get_city(city_id)}
+local item=GameInfo.{table_name}["{item_name}"]; if item==nil then {_bail(f"ERR:ITEM_NOT_FOUND|{item_name}")} end
+local bq=pCity:GetBuildQueue()
+if "{itype}"~="DISTRICT" and not bq:CanProduce(item.Hash,true) then
+ local reason=""
+ pcall(function()
+  if item.PrereqDistrict then local hasD=false
+   for _,d in pCity:GetDistricts():Members() do local di=GameInfo.Districts[d:GetType()]; if di and di.DistrictType==item.PrereqDistrict then hasD=true; break end end
+   if not hasD then reason=" (requires "..item.PrereqDistrict.." district)" end
+  end
+  if reason=="" and item.PrereqBuildingType then reason=" (requires "..item.PrereqBuildingType..")" end
+  if reason=="" then local bs=pCity:GetBuildings(); if bs and bs:HasBuilding(item.Index) then reason=" (already built)" end end
+ end); {_bail_lua(f'"ERR:CANNOT_PRODUCE|{item_name} cannot be produced in this city"..reason')}
 end
-local tParams = {{}}
-tParams[CityOperationTypes.{param_key}] = item.Hash
-{xy_params}
-tParams[CityOperationTypes.PARAM_INSERT_MODE] = CityOperationTypes.VALUE_EXCLUSIVE
-local checkOk, canStart, checkResults = pcall(function()
-    return CityManager.CanStartOperation(pCity, CityOperationTypes.BUILD, tParams, true)
-end)
-local target = "{f'target:{target_x},{target_y}|' if target_x is not None and target_y is not None else ''}"
-if not checkOk or type(canStart) ~= "boolean" then
-    print("ERR:PREFLIGHT_UNAVAILABLE|{item_name}|" .. target .. "not submitted|native eligibility unknown")
-    print("{SENTINEL}")
-    return
+{wonder_chk}
+if "{item_name}"=="UNIT_TRADER" then
+ local tc,cap=0,Players[me]:GetTrade():GetOutgoingRouteCapacity()
+ for _,u in Players[me]:GetUnits():Members() do if GameInfo.Units[u:GetType()].UnitType=="UNIT_TRADER" then tc=tc+1 end end
+ if tc>=cap then {_bail_lua('"ERR:TRADER_CAP|Cannot build Trader: you have "..tc.." Traders but only "..cap.." trade route capacity. Build Markets or Lighthouses to increase capacity."')} end
 end
-if canStart == false then
-    local facts = {{}}
-    pcall(function()
-        local reasonKey = CityOperationResults and CityOperationResults.FAILURE_REASONS
-        local reasons = reasonKey and type(checkResults) == "table" and checkResults[reasonKey]
-        if type(reasons) == "table" then
-            for _, reason in ipairs(reasons) do
-                if type(reason) == "string" then
-                    table.insert(facts, "native:" .. Locale.Lookup(reason):gsub("|", "/"))
-                end
-            end
-        end
-    end)
-    pcall(function()
-        local x, y = tParams[CityOperationTypes.PARAM_X], tParams[CityOperationTypes.PARAM_Y]
-        local plot = x ~= nil and y ~= nil and Map.GetPlot(x, y)
-        if plot then
-            table.insert(facts, "owner:" .. tostring(plot:GetOwner()))
-            local terrain = GameInfo.Terrains[plot:GetTerrainType()]
-            if terrain then table.insert(facts, "terrain:" .. terrain.TerrainType) end
-            local feature = GameInfo.Features[plot:GetFeatureType()]
-            if feature then table.insert(facts, "feature:" .. feature.FeatureType) end
-            local district = GameInfo.Districts[plot:GetDistrictType()]
-            if district then table.insert(facts, "existing_district:" .. district.DistrictType) end
-        end
-    end)
-    pcall(function()
-        local tech = item.PrereqTech and GameInfo.Technologies[item.PrereqTech]
-        if tech then
-            table.insert(facts, "prereq_tech:" .. item.PrereqTech .. "|has_tech:" .. tostring(Players[me]:GetTechs():HasTech(tech.Index)))
-        end
-    end)
-    if #facts == 0 then table.insert(facts, "native reason unavailable") end
-    print("ERR:CANNOT_START|{item_name}|" .. target .. "not submitted|" .. table.concat(facts, "|"))
-    print("{SENTINEL}")
-    return
+local tParams={{[CityOperationTypes.{param_key}]=item.Hash,[CityOperationTypes.PARAM_INSERT_MODE]=CityOperationTypes.VALUE_EXCLUSIVE}}; {xy_params}
+local checkOk,canStart,checkResults=pcall(function() return CityManager.CanStartOperation(pCity,CityOperationTypes.BUILD,tParams,true) end)
+if not checkOk or type(canStart)~="boolean" then {_bail(f"ERR:PREFLIGHT_UNAVAILABLE|{item_name}|{target_tag}not submitted|native eligibility unknown")} end
+if canStart==false then
+ local facts={{}}
+ pcall(function() local rk=CityOperationResults and CityOperationResults.FAILURE_REASONS; local rs=rk and type(checkResults)=="table" and checkResults[rk]
+  if type(rs)=="table" then for _,r in ipairs(rs) do if type(r)=="string" then facts[#facts+1]="native:"..Locale.Lookup(r):gsub("|","/") end end end
+ end)
+ pcall(function() local x,y=tParams[CityOperationTypes.PARAM_X],tParams[CityOperationTypes.PARAM_Y]; local plot=x~=nil and y~=nil and Map.GetPlot(x,y)
+  if plot then facts[#facts+1]="owner:"..tostring(plot:GetOwner())
+   for _,spec in ipairs({{{{GameInfo.Terrains,plot:GetTerrainType(),"TerrainType","terrain:"}},{{GameInfo.Features,plot:GetFeatureType(),"FeatureType","feature:"}},{{GameInfo.Districts,plot:GetDistrictType(),"DistrictType","existing_district:"}}}}) do
+    local row=spec[1][spec[2]]; if row then facts[#facts+1]=spec[4]..row[spec[3]] end
+   end
+  end
+ end)
+ pcall(function() local tech=item.PrereqTech and GameInfo.Technologies[item.PrereqTech]; if tech then facts[#facts+1]="prereq_tech:"..item.PrereqTech.."|has_tech:"..tostring(Players[me]:GetTechs():HasTech(tech.Index)) end end)
+ if #facts==0 then facts[1]="native reason unavailable" end
+ {_bail_lua(f'"ERR:CANNOT_START|{item_name}|{target_tag}not submitted|"..table.concat(facts,"|")')}
 end
-{submit}
-local turnsLeft = bq:GetTurnsLeft(item.Hash)
-print("OK:PRODUCING|{item_name}|" .. turnsLeft .. " turns")
-print("{SENTINEL}")
-"""
+{submit}; print("OK:PRODUCING|{item_name}|"..bq:GetTurnsLeft(item.Hash).." turns")""")
 
 
 def build_verify_building_at(city_id: int, item_name: str, position: tuple[int, int], token: str) -> str:
     x, y = position
-    return f"""
-{_lua_get_city(city_id)}
-local request = __civmcpBuildingPlacement
-if not request or request.token ~= {json.dumps(token)} or request.returned ~= true then return end
-local item = GameInfo.Buildings[{json.dumps(item_name)}]
-if not item or type(item.Hash) ~= "number" or item.Hash == 0
-    or pCity:GetBuildQueue():GetCurrentProductionTypeHash() ~= item.Hash then return end
-if item.IsWonder == true or item.IsWonder == 1 then
-    local plot = Map.GetPlot({x}, {y})
-    if not plot or plot:GetX() ~= {x} or plot:GetY() ~= {y} or plot:GetOwner() ~= me
-        or type(item.Index) ~= "number" or item.Index < 0 or plot:GetWonderType() ~= item.Index then return end
-    local city = Cities.GetPlotPurchaseCity(plot)
-    if not city or city:GetOwner() ~= me or city:GetID() ~= pCity:GetID() then return end
-elseif item.IsWonder ~= false and item.IsWonder ~= 0 then
-    return
-end
-print("BUILDING_PRODUCTION|" .. request.token)
-print("{SENTINEL}")
-"""
+    return end_lua(f"""{_lua_get_city(city_id)}
+local function pending(reason) print("BUILDING_PLACEMENT_UNCONFIRMED|"..reason) end
+local request=__civmcpBuildingPlacement; if not request or request.token~={json.dumps(token)} or request.returned~=true then return pending("request") end
+local item=GameInfo.Buildings[{json.dumps(item_name)}]
+if not item or type(item.Hash)~="number" or item.Hash==0 or pCity:GetBuildQueue():GetCurrentProductionTypeHash()~=item.Hash then return pending("queue") end
+if item.IsWonder==true or item.IsWonder==1 then
+ local plot=Map.GetPlot({x},{y}); if not plot or plot:GetX()~={x} or plot:GetY()~={y} or plot:GetOwner()~=me then return pending("plot") end
+ local typeKnown,placed=pcall(function() return GameInfo.Buildings[plot:GetWonderType()] end)
+ if not typeKnown then placed=nil end
+ if placed and placed.BuildingType~={json.dumps(item_name)} then return pending("wonder") end
+ -- The native wonder type can be unavailable during construction. In that case,
+ -- require a new city-owned wonder district at the request's previously empty site.
+ if not placed and request.emptySite~=true then return pending("wonder") end
+ local cityKnown,city=pcall(function() return Cities.GetPlotPurchaseCity(plot) end)
+ if cityKnown and city then
+  if city:GetOwner()~=me or city:GetID()~=pCity:GetID() then return pending("city") end
+ end
+ if not placed or not cityKnown or not city then
+  local districtInfo=GameInfo.Districts and GameInfo.Districts.DISTRICT_WONDER
+  local found=false
+  if districtInfo then for _,district in pCity:GetDistricts():Members() do
+   if district:GetType()==districtInfo.Index and district:GetOwner()==me and district:GetX()=={x} and district:GetY()=={y} then found=true; break end
+  end end
+  if not found then return pending("city") end
+ end
+elseif item.IsWonder~=false and item.IsWonder~=0 then return pending("is_wonder") end
+print("BUILDING_PRODUCTION|"..request.token)""")
 
 
-def build_verify_production(
-    city_id: int, item_name: str, district_position: tuple[int, int] | None = None
-) -> str:
+def build_verify_production(city_id: int, item_name: str, district_position: tuple[int, int] | None = None) -> str:
     if district_position is not None:
-        current_item = '''
-local productionHash = bq:GetCurrentProductionTypeHash()
-local row = productionHash and productionHash ~= 0 and GameInfo.Districts[productionHash]
-local cur = row and row.DistrictType
-'''
-        verification = '''
-print("PRODUCTION|" .. tostring(cur))
-for _, district in pCity:GetDistricts():Members() do
-    local row = GameInfo.Districts[district:GetType()]
-    if row then
-        print("DISTRICT|" .. row.DistrictType .. "|" .. district:GetX() .. "|" .. district:GetY())
-    end
-end
-'''
+        cur = 'local h=bq:GetCurrentProductionTypeHash(); local row=h and h~=0 and GameInfo.Districts[h]; local cur=row and row.DistrictType'
+        ver = 'print("PRODUCTION|"..tostring(cur))\nfor _,d in pCity:GetDistricts():Members() do local r=GameInfo.Districts[d:GetType()]; if r then print("DISTRICT|"..r.DistrictType.."|"..d:GetX().."|"..d:GetY()) end end'
     else:
-        current_item = "local cur = bq:CurrentlyBuilding()"
-        verification = f'''
-if cur == "{item_name}" then
-    print("CONFIRMED|production queue verified")
-else
-    print("NOT_SET|current=" .. tostring(cur) .. "|expected={item_name}")
-end
-'''
-    return f"""
-local me = Game.GetLocalPlayer()
-local pCity = Players[me]:GetCities():FindID({city_id} % 65536)
-if pCity == nil or pCity:GetID() ~= {city_id} then print("NOT_FOUND"); print("{SENTINEL}"); return end
-local bq = pCity:GetBuildQueue()
-{current_item}
--- GameCore GetTurnsLeft is not implemented on macOS. Confirmation uses
--- queue/placement facts; the submission response supplies the estimate.
-{verification}
-print("{SENTINEL}")
-"""
+        cur, ver = 'local cur=bq:CurrentlyBuilding()', f'if cur=="{item_name}" then print("CONFIRMED|production queue verified") else print("NOT_SET|current="..tostring(cur).."|expected={item_name}") end'
+    return end_lua(f"""local me=Game.GetLocalPlayer(); local pCity=Players[me]:GetCities():FindID({city_id}%65536)
+if pCity==nil or pCity:GetID()~={city_id} then print("NOT_FOUND"); print("{SENTINEL}"); return end
+local bq=pCity:GetBuildQueue(); {cur}
+-- GameCore GetTurnsLeft is not implemented on macOS. Confirmation uses queue/placement facts; the submission response supplies the estimate.
+{ver}""")
 
 
 def _city_focus_state(city_id: int, focus: str) -> str:
-    return f"""
-{_lua_get_city(city_id)}
-local focus={json.dumps(focus)}
+    return f"""{_lua_get_city(city_id)}; local focus={json.dumps(focus)}
 local ok,state=pcall(function()
  local owner,id,x,y=pCity:GetOwner(),pCity:GetID(),pCity:GetX(),pCity:GetY()
- local identity={{id,owner,x,y}}
- for i=1,4 do local value=identity[i];if type(value)~="number" or value%1~=0 then error("city identity unknown") end end
+ for _,v in ipairs({{id,owner,x,y}}) do if type(v)~="number" or v%1~=0 then error("city identity unknown") end end
  if owner~=me or ({city_id}>=65536 and id~={city_id}) then error("city identity changed") end
- local citizens=pCity:GetCitizens()
- local result={{city=table.concat({{id,owner,x,y}},","),rows={{}},current={{}},goal={{}}}}
- local indices,names={{}},{{}}
- local targetFound=focus=="DEFAULT"
+ local citizens,result,indices,names,targetFound=pCity:GetCitizens(),{{city=table.concat({{id,owner,x,y}},","),rows={{}},current={{}},goal={{}}}},{{}},{{}},(focus=="DEFAULT")
  for row in GameInfo.Yields() do
-  local index,name=row.Index,row.YieldType
-  if type(index)~="number" or index%1~=0 or index<0 or type(name)~="string" or not name:match("^YIELD_[A-Z0-9_]+$") or indices[index] or names[name] then error("yield identity unknown") end
-  indices[index]=true;names[name]=true
-  local favored,ignored=citizens:IsFavoredYield(index),citizens:IsDisfavoredYield(index)
-  if type(favored)~="boolean" or type(ignored)~="boolean" then error("citizen focus unknown") end
-  local wantedFavored=focus==name
-  local wantedIgnored=focus~="DEFAULT" and focus~=name and ignored
+  local idx,name=row.Index,row.YieldType
+  if type(idx)~="number" or idx%1~=0 or idx<0 or type(name)~="string" or not name:match("^YIELD_[A-Z0-9_]+$") or indices[idx] or names[name] then error("yield identity unknown") end
+  indices[idx]=true; names[name]=true
+  local fav,ign=citizens:IsFavoredYield(idx),citizens:IsDisfavoredYield(idx)
+  if type(fav)~="boolean" or type(ign)~="boolean" then error("citizen focus unknown") end
+  local wFav,wIgn,pfx=(focus==name),(focus~="DEFAULT" and focus~=name and ign),idx..","..name..","
   if focus==name then targetFound=true end
-  local prefix=index..","..name..","
-  table.insert(result.current,prefix..(favored and "1" or "0")..","..(ignored and "1" or "0"))
-  table.insert(result.goal,prefix..(wantedFavored and "1" or "0")..","..(wantedIgnored and "1" or "0"))
-  table.insert(result.rows,{{index=index,name=name,favored=favored,ignored=ignored,wantedFavored=wantedFavored,wantedIgnored=wantedIgnored}})
+  result.current[#result.current+1]=pfx..(fav and "1" or "0")..","..(ign and "1" or "0")
+  result.goal[#result.goal+1]=pfx..(wFav and "1" or "0")..","..(wIgn and "1" or "0")
+  result.rows[#result.rows+1]={{index=idx,name=name,favored=fav,ignored=ign,wantedFavored=wFav,wantedIgnored=wIgn}}
  end
  if #result.rows==0 or not targetFound then error("yield unavailable") end
- table.sort(result.current);table.sort(result.goal)
- result.current=table.concat(result.current,";");result.goal=table.concat(result.goal,";")
- return result
+ table.sort(result.current); table.sort(result.goal); result.current=table.concat(result.current,";"); result.goal=table.concat(result.goal,";"); return result
 end)
-if not ok then print("ERR:FOCUS_STATE_UNKNOWN|City identity or complete Citizens preferences unavailable"); print("{SENTINEL}"); return end
-"""
+if not ok then print("ERR:FOCUS_STATE_UNKNOWN|City identity or complete Citizens preferences unavailable"); print("{SENTINEL}"); return end"""
 
 
-def build_city_yield_focus_query(city_id: int, focus: str = "DEFAULT", *, witness_token: str | None = None, expected_city: str = "", expected_goal: str = "") -> str:
+def build_city_yield_focus_query(city_id: int, focus: str = "DEFAULT", *, witness_token: str | None = None,
+                                 expected_city: str = "", expected_goal: str = "") -> str:
     code = _city_focus_state(city_id, focus)
     if witness_token is not None:
-        return code + f"""
+        return end_lua(code + f"""
 local receipt=type(__civmcpCityFocus)=="table" and __civmcpCityFocus[{city_id}%65536]
 if receipt and receipt.token=={json.dumps(witness_token)} and receipt.complete==true and receipt.city==state.city and receipt.goal==state.current and state.city=={json.dumps(expected_city)} and state.current=={json.dumps(expected_goal)} then
- print("CITY_FOCUS_CONFIRMED|"..receipt.token.."|"..pCity:GetID().."|"..state.current)
-else print("CITY_FOCUS_OBSERVED|"..pCity:GetID().."|"..state.current) end
-print("{SENTINEL}")
-"""
-    return code + f"""
-print("CITY_FOCUS_CITY|"..state.city)
-print("CITY_FOCUS_CURRENT|"..state.current)
-print("CITY_FOCUS_GOAL|"..state.goal)
-for _,row in ipairs(state.rows) do print("FOCUS|"..row.name.."|"..(row.favored and "favored" or (row.ignored and "disfavored" or "neutral"))) end
-print("{SENTINEL}")
-"""
+ print("CITY_FOCUS_CONFIRMED|"..receipt.token.."|"..pCity:GetID().."|"..state.current) else print("CITY_FOCUS_OBSERVED|"..pCity:GetID().."|"..state.current) end""")
+    return end_lua(code + """
+print("CITY_FOCUS_CITY|"..state.city); print("CITY_FOCUS_CURRENT|"..state.current); print("CITY_FOCUS_GOAL|"..state.goal)
+for _,row in ipairs(state.rows) do print("FOCUS|"..row.name.."|"..(row.favored and "favored" or (row.ignored and "disfavored" or "neutral"))) end""")
 
 
-def build_set_yield_focus(city_id: int, yield_type: str, *, expected_city: str, expected_current: str, expected_goal: str, witness_token: str) -> str:
-    return _city_focus_state(city_id, yield_type) + f"""
+def build_set_yield_focus(city_id: int, yield_type: str, *, expected_city: str, expected_current: str,
+                          expected_goal: str, witness_token: str) -> str:
+    return end_lua(_city_focus_state(city_id, yield_type) + f"""
 if state.city~={json.dumps(expected_city)} or state.current~={json.dumps(expected_current)} or state.goal~={json.dumps(expected_goal)} then print("ERR:FOCUS_CHANGED_NO_SUBMIT|City or citizen preferences changed"); print("{SENTINEL}"); return end
 if type(CityManager.RequestCommand)~="function" or CityCommandTypes.SET_FOCUS==nil or CityCommandTypes.PARAM_FLAGS==nil or CityCommandTypes.PARAM_DATA0==nil or CityCommandTypes.PARAM_YIELD_TYPE==nil then print("ERR:FOCUS_COMMAND_NO_SUBMIT|Native SET_FOCUS unavailable"); print("{SENTINEL}"); return end
 if __civmcpCityFocus~=nil and type(__civmcpCityFocus)~="table" then print("ERR:FOCUS_COMMAND_NO_SUBMIT|Receipt unavailable"); print("{SENTINEL}"); return end
-__civmcpCityFocus=__civmcpCityFocus or {{}}
-local receipt={{token={json.dumps(witness_token)},city=state.city,goal=state.goal,complete=false}}
-__civmcpCityFocus[{city_id}%65536]=receipt
-local function setFlag(index,flag,value)
- local params={{}}
- params[CityCommandTypes.PARAM_FLAGS]=flag
- params[CityCommandTypes.PARAM_YIELD_TYPE]=index
- params[CityCommandTypes.PARAM_DATA0]=value and 1 or 0
- CityManager.RequestCommand(pCity,CityCommandTypes.SET_FOCUS,params)
-end
-for _,row in ipairs(state.rows) do
- if row.ignored~=row.wantedIgnored then setFlag(row.index,1,row.wantedIgnored) end
- if row.favored~=row.wantedFavored then setFlag(row.index,0,row.wantedFavored) end
-end
-receipt.complete=true
-print("OK:CITY_FOCUS_REQUESTED|"..pCity:GetID())
-print("{SENTINEL}")
-"""
+__civmcpCityFocus=__civmcpCityFocus or {{}}; local receipt={{token={json.dumps(witness_token)},city=state.city,goal=state.goal,complete=false}}; __civmcpCityFocus[{city_id}%65536]=receipt
+local function setFlag(index,flag,value) CityManager.RequestCommand(pCity,CityCommandTypes.SET_FOCUS,{{[CityCommandTypes.PARAM_FLAGS]=flag,[CityCommandTypes.PARAM_YIELD_TYPE]=index,[CityCommandTypes.PARAM_DATA0]=(value and 1 or 0)}}) end
+for _,row in ipairs(state.rows) do if row.ignored~=row.wantedIgnored then setFlag(row.index,1,row.wantedIgnored) end; if row.favored~=row.wantedFavored then setFlag(row.index,0,row.wantedFavored) end end
+receipt.complete=true; print("OK:CITY_FOCUS_REQUESTED|"..pCity:GetID())""")
 
 
-def _json_int(value) -> int:
-    if type(value) not in (int, float):
-        raise ValueError("Expected a JSON integer")
-    number = float(value)
-    if not math.isfinite(number) or number != math.floor(number):
-        raise ValueError("Expected a finite integer")
-    return int(number)
-
-
-def _json_number(value) -> float:
-    if type(value) not in (int, float):
-        raise ValueError("Expected a JSON number")
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError("Expected a finite number")
-    return number
-
-
-def _string_list(value) -> list[str]:
-    if type(value) is not list or any(type(item) is not str for item in value):
-        raise ValueError("Expected a native JSON string list")
-    return list(value)
-
-
-def _tile_hints(value) -> list[str]:
-    return [item for item in _string_list(value)
-            if re.fullmatch(r"[A-Z][A-Z0-9_]*@-?\d+,-?\d+", item)]
-
-
+def _json_int(v) -> int:
+    if type(v) not in (int, float) or not math.isfinite(float(v)) or float(v) != math.floor(float(v)): raise ValueError("Expected a finite integer")
+    return int(float(v))
+def _json_number(v) -> float:
+    if type(v) not in (int, float) or not math.isfinite(float(v)): raise ValueError("Expected a finite number")
+    return float(v)
+def _string_list(v) -> list[str]:
+    if type(v) is not list or any(type(i) is not str for i in v): raise ValueError("Expected a native JSON string list")
+    return list(v)
+def _tile_hints(v) -> list[str]: return [i for i in _string_list(v) if re.fullmatch(r"[A-Z][A-Z0-9_]*@-?\d+,-?\d+", i)]
 def _city_id(parts: list) -> int | None:
-    try:
-        return _json_int(parts[1])
-    except (IndexError, ValueError, TypeError, OverflowError):
-        return None
+    try: return _json_int(parts[1])
+    except (IndexError, ValueError, TypeError, OverflowError): return None
 
 
 def _attach_city_majorities(records: list[list], cities: list[CityInfo]) -> None:
-    records_by_city: dict[int, list[list]] = {}
-    facts: dict[int, int] = {}
-    counts: dict[int, int] = {}
-    for city in cities:
-        counts[city.city_id] = counts.get(city.city_id, 0) + 1
+    by_city, facts, counts = {}, {}, {}
+    for city in cities: counts[city.city_id] = counts.get(city.city_id, 0) + 1
     for parts in records:
         tag = parts[0]
-        if tag.startswith(("ERR:", "Error:", "DECISION_ERROR")):
-            return
-        if tag not in ("CITYRELIGION", "CITYFACTS"):
-            continue
-        cid = _city_id(parts)
-        if cid is None:
-            return
-        if tag == "CITYFACTS":
-            facts[cid] = facts.get(cid, 0) + 1
-        else:
-            records_by_city.setdefault(cid, []).append(parts)
-    if records_by_city.keys() - counts.keys():
-        return
+        if tag.startswith(("ERR:", "Error:", "DECISION_ERROR")): return
+        if tag not in ("CITYRELIGION", "CITYFACTS"): continue
+        if (cid := _city_id(parts)) is None: return
+        if tag == "CITYFACTS": facts[cid] = facts.get(cid, 0) + 1
+        else: by_city.setdefault(cid, []).append(parts)
+    if by_city.keys() - counts.keys(): return
     for city in cities:
-        entries = records_by_city.get(city.city_id, [])
-        if len(entries) != 1 or facts.get(city.city_id) != 1 or counts[city.city_id] != 1:
-            continue
+        entries = by_city.get(city.city_id, [])
+        if len(entries) != 1 or facts.get(city.city_id) != 1 or counts[city.city_id] != 1: continue
         parts = entries[0]
         try:
-            if len(parts) != 8:
-                continue
+            if len(parts) != 8: continue
             owner, observer, seed = (_json_int(parts[i]) for i in (2, 3, 5))
-            identity = (parts[4].removeprefix("CIVILIZATION_").lower(), seed)
-            if (not 0 <= owner <= 63 or owner != observer or owner != city.owner_id
-                    or not parts[4].startswith("CIVILIZATION_") or identity != city.game_identity):
+            if not 0 <= owner <= 63 or owner != observer or owner != city.owner_id or not parts[4].startswith("CIVILIZATION_") or (parts[4].removeprefix("CIVILIZATION_").lower(), seed) != city.game_identity:
                 continue
-            religion = parts[6]
-            if religion is not None:
-                religion = _json_int(religion)
-                if religion < -1:
-                    continue
-            name = parts[7]
-            if name is not None and (type(name) is not str or not name or religion is None or religion < 0):
-                continue
-            city.religion_majority_id = religion
-            city.religion_majority_name = name
-            city.religion_majority_source = "InGame"
-        except (ValueError, TypeError, AttributeError):
-            continue
+            religion, name = parts[6], parts[7]
+            if religion is not None and (religion := _json_int(religion)) < -1: continue
+            if name is not None and (type(name) is not str or not name or religion is None or religion < 0): continue
+            city.religion_majority_id, city.religion_majority_name, city.religion_majority_source = religion, name, "InGame"
+        except (ValueError, TypeError, AttributeError): continue
 
 
 def parse_cities_response(lines: list[str]) -> tuple[list[CityInfo], list[str]]:
@@ -878,116 +477,57 @@ def parse_cities_response(lines: list[str]) -> tuple[list[CityInfo], list[str]]:
 
 
 def observe_cities_response(lines: list[str], *, require_count: bool = False) -> Observation[tuple[list[CityInfo], list[str]]]:
-    try:
-        records = decode_rows(lines, "CITY_JSON")
-    except (ValueError, TypeError, OverflowError):
-        return Observation(([], []), ("City response contains an invalid JSON frame",))
-    cities = []
-    distances: list[str] = []
-    problems: list[str] = []
-    city_by_id: dict[int, CityInfo] = {}
-    counts: list[int] = []
+    try: records = decode_rows(lines, "CITY_JSON")
+    except (ValueError, TypeError, OverflowError): return Observation(([], []), ("City response contains an invalid JSON frame",))
+    cities, distances, problems, city_by_id, counts = [], [], [], {}, []
     for parts in records:
         tag = parts[0]
         if tag == "CITY_COUNT":
             try:
-                if len(parts) != 2:
-                    raise ValueError("Invalid city count")
-                count = _json_int(parts[1])
-                if count < 0:
-                    raise ValueError("Negative city count")
-                counts.append(count)
-            except (ValueError, TypeError, OverflowError):
-                problems.append("City count is invalid")
-            continue
-        if tag == "CITYRELIGION":
-            continue
-        if tag == "DIST":
-            if len(parts) >= 4:
-                distances.append(f"{parts[1]} <-> {parts[2]}: {parts[3]} tiles")
-            continue
-        if tag == "CITYATTACKS":
-            cid = _city_id(parts)
-            if len(parts) == 3 and cid in city_by_id:
-                city_by_id[cid].attack_targets_known = parts[2] if type(parts[2]) is bool else None
-            continue
-        if tag == "CITYRESOURCES":
-            cid = _city_id(parts)
-            if len(parts) == 3 and cid in city_by_id and type(parts[2]) is bool:
-                city_by_id[cid].resource_visibility_known = parts[2]
-            continue
-        if tag == "CITYSITES":
-            cid = _city_id(parts)
-            if len(parts) == 3 and cid in city_by_id:
-                try:
-                    city_by_id[cid].archaeology_sites = _tile_hints(parts[2])
-                except ValueError:
-                    pass
-            continue
-        if tag == "CITYTILES":
-            cid = _city_id(parts)
-            if len(parts) >= 4 and cid in city_by_id:
-                try:
-                    city_by_id[cid].unimproved_resources = _tile_hints(parts[2])
-                    city_by_id[cid].pillaged_improvements = _tile_hints(parts[3])
-                except ValueError:
-                    pass
-            continue
-        if tag == "CITYFACTS":
+                if len(parts) != 2 or (cnt := _json_int(parts[1])) < 0: raise ValueError("Invalid city count")
+                counts.append(cnt)
+            except (ValueError, TypeError, OverflowError): problems.append("City count is invalid")
+        elif tag == "CITYRELIGION": continue
+        elif tag == "DIST":
+            if len(parts) >= 4: distances.append(f"{parts[1]} <-> {parts[2]}: {parts[3]} tiles")
+        elif tag in ("CITYATTACKS", "CITYRESOURCES", "CITYSITES", "CITYTILES", "CITYBLDG"):
+            if (cid := _city_id(parts)) not in city_by_id: continue
+            city = city_by_id[cid]
+            try:
+                if tag == "CITYATTACKS" and len(parts) == 3: city.attack_targets_known = parts[2] if type(parts[2]) is bool else None
+                elif tag == "CITYRESOURCES" and len(parts) == 3 and type(parts[2]) is bool: city.resource_visibility_known = parts[2]
+                elif tag == "CITYSITES" and len(parts) == 3: city.archaeology_sites = _tile_hints(parts[2])
+                elif tag == "CITYTILES" and len(parts) >= 4: city.unimproved_resources, city.pillaged_improvements = _tile_hints(parts[2]), _tile_hints(parts[3])
+                elif tag == "CITYBLDG" and len(parts) >= 3: city.buildings = _string_list(parts[2])
+            except ValueError: pass
+        elif tag == "CITYFACTS":
             try:
                 cid, owner, seed = (_json_int(parts[i]) for i in (1, 2, 4))
                 if len(parts) == 6 and parts[3].startswith("CIVILIZATION_") and cid in city_by_id:
-                    city = city_by_id[cid]
-                    city.owner_id = owner
-                    city.game_identity = (parts[3].removeprefix("CIVILIZATION_").lower(), seed)
-                    city.completed_districts = _string_list(parts[5])
-            except (IndexError, ValueError, TypeError, AttributeError):
-                pass
-            continue
-        if tag == "CITYBLDG":
-            cid = _city_id(parts)
-            if len(parts) >= 3 and cid in city_by_id:
-                try:
-                    city_by_id[cid].buildings = _string_list(parts[2])
-                except ValueError:
-                    pass
-            continue
-        if tag != "CITY":
+                    c = city_by_id[cid]
+                    c.owner_id, c.game_identity, c.completed_districts = owner, (parts[3].removeprefix("CIVILIZATION_").lower(), seed), _string_list(parts[5])
+            except (IndexError, ValueError, TypeError, AttributeError): pass
+        elif tag != "CITY" or len(parts) != 34:
             problems.append("City response contains a truncated or unrecognized row")
-            continue
-        if len(parts) != 34:
-            problems.append("City response contains a truncated or unrecognized row")
-            continue
-        try:
-            city = CityInfo(
-                city_id=_json_int(parts[1]), name=parts[2],
-                x=_json_int(parts[3]), y=_json_int(parts[4]), population=_json_int(parts[5]),
-                food=_json_number(parts[6]), production=_json_number(parts[7]),
-                gold=_json_number(parts[8]), science=_json_number(parts[9]),
-                culture=_json_number(parts[10]), faith=_json_number(parts[11]),
-                housing=_json_number(parts[12]), amenities=_json_int(parts[13]),
-                turns_to_grow=_json_int(parts[14]), currently_building=parts[15],
-                production_turns_left=_json_int(parts[16]), defense_strength=_json_int(parts[17]),
-                garrison_hp=_json_int(parts[18]), garrison_max_hp=_json_int(parts[19]),
-                wall_hp=_json_int(parts[20]), wall_max_hp=_json_int(parts[21]),
-                attack_targets=_string_list(parts[22]), pillaged_districts=_string_list(parts[23]),
-                districts=_string_list(parts[24]), loyalty=_json_number(parts[25]),
-                loyalty_max=_json_number(parts[26]), loyalty_per_turn=_json_number(parts[27]),
-                turns_to_loyalty_flip=_json_int(parts[28]), food_surplus=_json_number(parts[29]),
-                food_stored=_json_number(parts[30]), growth_threshold=_json_int(parts[31]),
-                pillaged_buildings=_string_list(parts[32]), garrison_unit=parts[33],
-            )
-            if type(city.name) is not str or type(city.currently_building) is not str or type(city.garrison_unit) is not str:
-                raise ValueError("City JSON text field is invalid")
-        except (ValueError, TypeError, OverflowError):
-            problems.append("City response contains invalid city fields")
-            continue
-        city_id = city.city_id
-        if city_id in city_by_id:
-            problems.append(f"City response repeats city ID {city_id}")
-            continue
-        city_by_id[city_id] = city
-        cities.append(city)
+        else:
+            try:
+                city = CityInfo(
+                    city_id=_json_int(parts[1]), name=parts[2], x=_json_int(parts[3]), y=_json_int(parts[4]), population=_json_int(parts[5]),
+                    food=_json_number(parts[6]), production=_json_number(parts[7]), gold=_json_number(parts[8]), science=_json_number(parts[9]),
+                    culture=_json_number(parts[10]), faith=_json_number(parts[11]), housing=_json_number(parts[12]), amenities=_json_int(parts[13]),
+                    turns_to_grow=_json_int(parts[14]), currently_building=parts[15], production_turns_left=_json_int(parts[16]),
+                    defense_strength=_json_number(parts[17]), garrison_hp=_json_int(parts[18]), garrison_max_hp=_json_int(parts[19]),
+                    wall_hp=_json_int(parts[20]), wall_max_hp=_json_int(parts[21]), attack_targets=_string_list(parts[22]),
+                    pillaged_districts=_string_list(parts[23]), districts=_string_list(parts[24]), loyalty=_json_number(parts[25]),
+                    loyalty_max=_json_number(parts[26]), loyalty_per_turn=_json_number(parts[27]), turns_to_loyalty_flip=_json_int(parts[28]),
+                    food_surplus=_json_number(parts[29]), food_stored=_json_number(parts[30]), growth_threshold=_json_int(parts[31]),
+                    pillaged_buildings=_string_list(parts[32]), garrison_unit=parts[33])
+                if any(type(v) is not str for v in (city.name, city.currently_building, city.garrison_unit)): raise ValueError("City JSON text field is invalid")
+            except (ValueError, TypeError, OverflowError):
+                problems.append("City response contains invalid city fields"); continue
+            if city.city_id in city_by_id:
+                problems.append(f"City response repeats city ID {city.city_id}"); continue
+            city_by_id[city.city_id] = city; cities.append(city)
     if (require_count or counts) and counts != [len(cities)]:
         problems.append("City count missing, duplicated or inconsistent with the observed cities")
     _attach_city_majorities(records, cities)
@@ -995,93 +535,55 @@ def observe_cities_response(lines: list[str], *, require_count: bool = False) ->
 
 
 def parse_city_production_response(lines: list[str]) -> list[ProductionOption]:
-    options = []
-    indexed = {}
-    def number(value):
-        try:
-            result=float(value)
-            return result if math.isfinite(result) and result>=0 else None
-        except (TypeError,ValueError):return None
+    options, indexed, tristate = [], {}, {"true": True, "false": False, "nil": None}
+    def number(v):
+        try: r = float(v); return r if math.isfinite(r) and r >= 0 else None
+        except (TypeError, ValueError): return None
     for line in lines:
-        if line.startswith('ERR:'):
-            raise ValueError(line)
-        if line.startswith(
-            ("UNITS:", "BUILDINGS:", "DISTRICTS:", "PROJECTS:", "REPAIRS:")
-        ):
-            continue
+        if line.startswith("ERR:"): raise ValueError(line)
+        if line.startswith(("UNITS:", "BUILDINGS:", "DISTRICTS:", "PROJECTS:", "REPAIRS:")): continue
         parts = line.split("|")
-        if parts[0]=='PRODUCTION_FACTS':
-            if len(parts)!=5 or not options or (options[-1].category,options[-1].item_name)!=(parts[1],parts[2]):
-                raise ValueError('Malformed or unbound production facts')
-            options[-1].base_cost=number(parts[3])
-            options[-1].production_progress=number(parts[4])
-            continue
-        if parts[0] == 'PRODUCIBLE':
-            indexed[(parts[1], parts[2])].can_produce = {'true': True, 'false': False, 'nil': None}[parts[3]]
-            continue
-        if parts[0] == 'PURCHASE':
-            if len(parts) != 9:
-                raise ValueError('Malformed purchase quote')
-            quote = PurchaseQuote(
-                currency=parts[3], cost=float(parts[4]) if parts[4] != 'nil' else None,
-                balance=float(parts[5]) if parts[5] != 'nil' else None,
-                can_purchase={'true': True, 'false': False, 'nil': None}[parts[6]],
-                visible={'true': True, 'false': False, 'nil': None}[parts[7]],
-                reasons=[unquote(value) for value in parts[8].split(';') if value],
-            )
-            indexed[(parts[1], parts[2])].purchases.append(quote)
-            continue
-        if len(parts) >= 3 and parts[0] in ("UNIT", "BUILDING", "DISTRICT", "PROJECT"):
-            is_repair = len(parts) > 5 and parts[5] == "REPAIR"
-            repair_x = None
-            repair_y = None
-            if is_repair and parts[0] == "DISTRICT" and len(parts) > 6:
-                coords = parts[6].split(",")
-                if len(coords) == 2:
-                    repair_x, repair_y = int(coords[0]), int(coords[1])
-            options.append(
-                ProductionOption(
-                    category=parts[0],
-                    item_name=parts[1],
-                    cost=number(parts[2]),
-                    turns=int(parts[3]) if len(parts)>3 and re.fullmatch(r'\d+',parts[3]) else None,
-                    gold_cost=float(parts[4]) if len(parts) > 4 else -1,
-                    is_repair=is_repair,
-                    repair_x=repair_x,
-                    repair_y=repair_y,
-                )
-            )
-            if not is_repair:
-                indexed[(parts[0], parts[1])] = options[-1]
+        if parts[0] == "PRODUCTION_FACTS":
+            if len(parts) != 5 or not options or (options[-1].category, options[-1].item_name) != (parts[1], parts[2]):
+                raise ValueError("Malformed or unbound production facts")
+            options[-1].base_cost, options[-1].production_progress = number(parts[3]), number(parts[4])
+        elif parts[0] == "PRODUCIBLE": indexed[(parts[1], parts[2])].can_produce = tristate[parts[3]]
+        elif parts[0] == "PURCHASE":
+            if len(parts) != 9: raise ValueError("Malformed purchase quote")
+            indexed[(parts[1], parts[2])].purchases.append(PurchaseQuote(
+                currency=parts[3], cost=float(parts[4]) if parts[4] != "nil" else None,
+                balance=float(parts[5]) if parts[5] != "nil" else None, can_purchase=tristate[parts[6]],
+                visible=tristate[parts[7]], reasons=[unquote(v) for v in parts[8].split(";") if v]))
+        elif len(parts) >= 3 and parts[0] in ("UNIT", "BUILDING", "DISTRICT", "PROJECT"):
+            is_repair, rx, ry = len(parts) > 5 and parts[5] == "REPAIR", None, None
+            if is_repair and parts[0] == "DISTRICT" and len(parts) > 6 and len(c := parts[6].split(",")) == 2:
+                rx, ry = int(c[0]), int(c[1])
+            opt = ProductionOption(
+                category=parts[0], item_name=parts[1], cost=number(parts[2]),
+                turns=int(parts[3]) if len(parts) > 3 and re.fullmatch(r"\d+", parts[3]) else None,
+                gold_cost=float(parts[4]) if len(parts) > 4 else -1, is_repair=is_repair, repair_x=rx, repair_y=ry)
+            options.append(opt)
+            if not is_repair: indexed[(parts[0], parts[1])] = opt
     return options
 
 
 def confirm_city_focus(rows: list[str], city: str, name: str, token: str, goal: str) -> str | None:
-    expected = "|".join(("CITY_FOCUS_CONFIRMED", token, city, goal))
-    matches = [row for row in rows if row.startswith("CITY_FOCUS_CONFIRMED|")]
-    if matches == [expected]:
-        label = "FOCUS_CLEARED" if name == "DEFAULT" else "FOCUS_SET"
-        return f"{label}|city:{city}|{name}|Native Citizens confirmed."
+    if [r for r in rows if r.startswith("CITY_FOCUS_CONFIRMED|")] == [f"CITY_FOCUS_CONFIRMED|{token}|{city}|{goal}"]:
+        return f"{'FOCUS_CLEARED' if name == 'DEFAULT' else 'FOCUS_SET'}|city:{city}|{name}|Native Citizens confirmed."
     return None
 
 
 def confirm_production(rows: list[str], receipt: str, item: str, target: tuple[int, int] | None,
                        *, building_token: str | None = None) -> str | None:
     if building_token is not None:
-        records = [row for row in rows if row.startswith("BUILDING_PRODUCTION|")]
-        return receipt if records == [f"BUILDING_PRODUCTION|{building_token}"] else None
+        return receipt if [r for r in rows if r.startswith("BUILDING_PRODUCTION|")] == [f"BUILDING_PRODUCTION|{building_token}"] else None
     if target is None:
         return receipt if any(line.startswith("CONFIRMED|") for line in rows) else None
-    if f"PRODUCTION|{item}" not in rows:
-        return None
+    if f"PRODUCTION|{item}" not in rows: return None
     for line in rows:
         fields = line.split("|")
-        if len(fields) != 4 or fields[:2] != ["DISTRICT", item]:
-            continue
-        try:
-            position = tuple(float(value) for value in fields[2:])
-        except ValueError:
-            continue
-        if position == target:
-            return receipt
+        if len(fields) == 4 and fields[:2] == ["DISTRICT", item]:
+            try:
+                if tuple(float(v) for v in fields[2:]) == target: return receipt
+            except ValueError: pass
     return None

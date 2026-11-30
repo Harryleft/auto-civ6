@@ -206,6 +206,22 @@ def test_original_plan_confirmation_does_not_submit_next_stage_plan():
     assert len(conn.operations) == 3 and conn.actions == ['continue', 'continue']
 
 
+@pytest.mark.parametrize(('completed', 'expected'), [(True, 'NONE'), (False, 'STALE')])
+def test_later_congress_stage_distinguishes_previous_continuation_from_partial_submission(completed, expected):
+    conn, state, _ = setup()
+    if not completed:
+        conn.lua.execute('refuse_at=1')
+    asyncio.run(state.queue_wc_votes(PLAN))
+    if completed:
+        conn.lua.execute('turn=68; in_session=false; segment="TURNSEG_NORMAL"')
+        assert 'WC_STAGE_FINISHED' in asyncio.run(state.queue_wc_votes(PLAN))
+    conn.lua.execute('turn=92; in_session=true; segment="TURNSEG_WORLDCONGRESS_1"')
+    # A newly opened CLI sees the old native marker in the same game process.
+    status = asyncio.run(GameState(conn).get_world_congress())
+    assert (status.native_stage, status.local_request) == ('STAGE1', expected)
+    assert len(conn.operations) == (2 if completed else 1)
+
+
 def test_world_change_observed_then_restored_cannot_resurrect_original_receipt():
     conn, state, _ = setup()
     asyncio.run(state.get_game_identity())

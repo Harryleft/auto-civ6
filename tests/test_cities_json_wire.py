@@ -58,6 +58,15 @@ def test_native_lua_emits_one_versioned_frame_with_typed_rows():
     assert rows[-1] == ["CITY_COUNT", 3]
 
 
+def test_fractional_native_defense_keeps_garrisoned_city_in_complete_roster():
+    row = city_row()
+    row[17] = 30.9375
+    observed = cities.observe_cities_response(frame([row, ["CITY_COUNT", 1]]), require_count=True)
+
+    values, _ = observed.require_complete()
+    assert values[0].defense_strength == 30.9375
+
+
 @pytest.mark.parametrize("damage", ["truncate", "invalid", "duplicate"])
 def test_bad_json_city_retains_valid_neighbour_without_certifying_count(damage):
     first, second = city_row(), city_row(65537, "Eridu")

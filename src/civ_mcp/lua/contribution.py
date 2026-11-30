@@ -100,7 +100,7 @@ receipt.handlers.UnitRemovedFromMap=function(owner,id)
 end
 receipt.handlers.CityProjectCompleted=function(owner,cityID,projectID)
  if cityID~=state.city or projectID~=state.project
-  or not wEvent(receipt,__civmcpContribution,owner) then return end
+  or not wOwnerEvent(receipt,__civmcpContribution,owner) then return end
  receipt.completed=true;receipt.completedSeq=sequenceEvent()
 end
 local armed=pcall(wCheckEv,{{"UnitRemovedFromMap","CityProjectCompleted","UnitCommandStarted","UnitChargesChanged"}},"OBSERVER_UNAVAILABLE")

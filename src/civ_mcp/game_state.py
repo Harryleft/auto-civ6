@@ -477,7 +477,7 @@ class GameState:
         return await self._query(lq.build_city_production_query(city_id, item_type, item_name), lq.parse_city_production_response)
 
     async def get_unit_promotions(self, unit_id: int) -> lq.UnitPromotionStatus:
-        try: return lq.parse_unit_promotions_response(await self.conn.execute_in_named_state("InGame", lq.build_unit_promotions_query(unit_id)), unit_id)
+        try: return unit_promotions.parse(await self.conn.execute_in_named_state("InGame", unit_promotions.build(unit_id)), unit_id)
         except (LuaError, OSError, TimeoutError, ValueError) as error: return unit_promotions.unavailable(unit_id, str(error))
 
     async def get_city_states(self) -> lq.EnvoyStatus:

@@ -99,7 +99,9 @@ __CONTEXT__
   local function m(k,c) local s=type(data)=="table" and data[k];return type(s)=="table" and s.componentType==c.type and s.playerID==c.player and s.componentID==c.id end
   if m(CombatVisType.ATTACKER,r.actor.component) then if m(CombatVisType.DEFENDER,r.city.center) then r.combat=true else r.invalid=true end end
  end
- r.handlers.UnitRemovedFromMap=function(owner,id) if wEvent(r,__civmcpSiege,owner,id) then r.removed=true end end
+ r.handlers.UnitRemovedFromMap=function(owner,id)
+  if id==r.actor.id and wOwnerEvent(r,__civmcpSiege,owner) then r.removed=true end
+ end
  local armed=wArm(r)
  local final,reason=pcall(function() assert(armed,"OBSERVER_UNKNOWN");local known,w=pcall(function() return Game.GetWinningTeam() end);r.activeBefore=known and scopeInteger(w) and w==-1;siegeEligible(r,unit) end)
  if not final then r.closed=true;wRetire(r);print("ERR:UNIT_CITY_ATTACK_REFUSED|"..tostring(reason));print("__END__");return end

@@ -931,6 +931,60 @@ end
 ''')
 
 
+class WarPopupTradeConn(WarTradeConn):
+    def __init__(self, *, enemy=2):
+        super().__init__()
+        self.setup('''
+controls["/InGame/DeclareWarPopup"]={hidden=true}
+local callbacks={}
+LuaEvents={DiplomacyActionView_ConfirmWarDialog={
+ Add=function(fn) callbacks[fn]=true end,
+ Remove=function(fn) callbacks[fn]=nil end,
+}}
+function OnClose() controls["/InGame/DeclareWarPopup"].hidden=true end
+function OnProposeOrAcceptDeal()
+ controls["/InGame/DeclareWarPopup"].hidden=false
+ for fn in pairs(callbacks) do
+  fn(0,war_popup_enemy,1941490022,function()
+   DealManager.SendWorkingDeal(DealProposalAction.ACCEPTED,0,1)
+  end)
+ end
+end
+''')
+        self.lua.globals().war_popup_enemy = enemy
+
+    async def execute_in_named_state(self, name, source, timeout=5):
+        if name == "DeclareWarPopup":
+            if self.deliver_events and self.queue:
+                self.setup(self.queue.pop(0))
+            self.lua.globals().context_name = name
+            return await self.execute_write(source)
+        return await super().execute_in_named_state(name, source, timeout)
+
+
+def test_outgoing_war_trade_confirms_the_original_native_popup_once(quick_trade):
+    conn = WarPopupTradeConn()
+    state = GameState(conn)
+    request = [{"type": "WAR_AGREEMENT", "target": 2}]
+    result = asyncio.run(state.propose_trade(1, [], request))
+    assert "ACCEPTED|" in result
+    assert "HUMAN_ACCEPT_DEAL" in result
+    assert conn.lua.eval('controls["/InGame/DeclareWarPopup"].hidden')
+    assert list(conn.lua.globals().sent_actions.values()) == [9, 1]
+    assert conn.lua.globals().requests == 1
+
+
+def test_outgoing_war_trade_does_not_confirm_a_different_popup(quick_trade):
+    conn = WarPopupTradeConn(enemy=3)
+    state = GameState(conn)
+    request = [{"type": "WAR_AGREEMENT", "target": 2}]
+    result = asyncio.run(state.propose_trade(1, [], request))
+    assert "OUTCOME_UNKNOWN" in result
+    assert "OUTCOME_UNKNOWN" in asyncio.run(state.propose_trade(1, [], request))
+    assert list(conn.lua.globals().sent_actions.values()) == [9]
+    assert conn.lua.globals().requests == 1
+
+
 def test_native_ongoing_war_agreement_binds_counterpart_target_type_and_duration(quick_trade):
     conn=WarTradeConn();state=GameState(conn)
     result=asyncio.run(state.test_trade(1,[],[{'type':'WAR_AGREEMENT','target':2}]))

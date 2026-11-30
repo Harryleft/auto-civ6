@@ -5,42 +5,27 @@ import math
 import re
 
 from civ_mcp.lua._helpers import SENTINEL
+from civ_mcp.lua._json_wire import lua_json_encoder
 from civ_mcp.lua.models import PromotionOption, UnitPromotionStatus
 
 
 _INVALID_ID = "Expected the current unit's full native ID"
+_ENCODER = lua_json_encoder(
+    number='v==math.floor(v) and string.format("%.0f",v) or tostring(v)',
+    stop_at_first_hole=True,
+)
 
 
 def build(unit_id: int) -> str:
     if type(unit_id) is not int or unit_id < 0:
         raise ValueError(_INVALID_ID)
-    return r'''
-local NULL={}
-local function array(t)t=t or {};t.__array=true;return t end
-local function quote(s)
- s=s:gsub("\\","\\\\"):gsub('"','\\"'):gsub("\n","\\n"):gsub("\r","\\r"):gsub("\t","\\t")
- return '"'..s:gsub("[%z\1-\31]",function(c)return string.format("\\u%04x",string.byte(c))end)..'"'
-end
-local function encode(v)
- if v==nil or v==NULL then return "null" end
- local kind=type(v)
- if kind=="boolean" then return v and "true" or "false" end
- if kind=="number" then return v==math.floor(v)and string.format("%.0f",v)or tostring(v)end
- if kind=="string" then return quote(v) end
- local parts={}
- if v.__array then
-  for _,item in ipairs(v)do parts[#parts+1]=encode(item)end
-  return "["..table.concat(parts,",").."]"
- end
- for key,item in pairs(v)do parts[#parts+1]=quote(key)..":"..encode(item)end
- table.sort(parts);return "{"..table.concat(parts,",").."}"
-end
+    return _ENCODER + r'''
 local function finite(v)return type(v)=="number" and v==v and math.abs(v)<math.huge end
 local function integer(v)return finite(v) and v==math.floor(v)end
 local function index(v)return integer(v)and v>=0 end
 local function text(v)return type(v)=="string"and #v>0 end
 local function boolean(v)return type(v)=="boolean"end
-local unknown=array();local missingFields={}
+local unknown=A();local missingFields={}
 local function missing(label)
  if not missingFields[label]then unknown[#unknown+1]=label;missingFields[label]=true end
  return NULL
@@ -80,7 +65,7 @@ local ok,result=pcall(function()
   end
   local values=results[UnitCommandResults.PROMOTIONS]
   if type(values)~="table" then return allowed,missing(label..".candidates")end
-  local list=array();local seen={}
+  local list=A();local seen={}
   for _,value in pairs(values)do
    if not index(value)or seen[value]then return allowed,missing(label..".candidates")end
    local row=GameInfo.UnitPromotions[value]
@@ -91,7 +76,7 @@ local ok,result=pcall(function()
  end
  local uiAllowed,ui=candidates(true,"ui")
  local currentAllowed,current=candidates(false,"current")
- local catalog={};local options=array()
+ local catalog={};local options=A()
  local function add(values)
   if values==NULL then return end
   for _,value in ipairs(values)do
@@ -132,7 +117,7 @@ local ok,result=pcall(function()
   ui_candidates=ui,current_candidates=current,promotions=options,
   moves=moves,xp=xp,xp_needed=xpNeeded,promotion_count=count,core_busy=busy,unknown_fields=unknown}
 end)
-if not ok then result={schema_version=1,status="unknown",requested_unit_id=requested,error=tostring(result),unknown_fields=array({"native.report"})}end
+if not ok then result={schema_version=1,status="unknown",requested_unit_id=requested,error=tostring(result),unknown_fields=A({"native.report"})}end
 print("UNIT_PROMOTIONS|"..encode(result))
 '''.replace("__UNIT_ID__", str(unit_id)) + f'print("{SENTINEL}")'
 
