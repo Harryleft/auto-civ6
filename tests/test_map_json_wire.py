@@ -27,6 +27,8 @@ local function addPlot(x, y, isVisible)
     }
     nextIndex = nextIndex + 1
     function plot:GetIndex() return self.index end
+    function plot:GetX() return self.x end
+    function plot:GetY() return self.y end
     function plot:GetTerrainType() return self.terrain end
     function plot:IsHills() return self.hills end
     function plot:IsRiver() return self.river end
@@ -138,6 +140,35 @@ def test_lua51_visible_zero_yields_do_not_become_unknown():
     conn.lua.execute("visiblePlot.yields={0,0,0,0,0,0}")
     _, visible = read_area(conn)
     assert visible.yields == (0, 0, 0, 0, 0, 0)
+
+
+def test_lua51_wrapped_area_returns_native_coordinates_and_units():
+    conn = MapAreaConn()
+    conn.lua.execute('Map.GetPlot=function(x, y) return plots[(x % 6)..","..y] end')
+
+    fog, visible = asyncio.run(GameState(conn).get_map_area(0, 5, radius=2))
+
+    assert (fog.x, fog.y) == (4, 4)
+    assert (visible.x, visible.y) == (4, 5)
+    assert visible.units == ['Rome|"Quoted"\nRome SCOUT']
+    assert visible.own_units == ["WARRIOR"]
+
+
+def test_lua51_wrapped_move_visibility_matches_native_tile_keys():
+    conn = MapAreaConn()
+    conn.lua.execute('''
+Map.GetPlot=function(x, y) return plots[(x % 6)..","..y] end
+function visiblePlot:IsCity() return false end
+function fogPlot:IsCity() return false end
+PlayersVisibility[0].IsRevealed=function(_, x, y) return Map.GetPlot(x, y) ~= nil end
+PlayersVisibility[0].IsVisible=function(_, x, y) return Map.GetPlot(x, y).visible end
+PlayerConfigurations[1].GetCivilizationShortDescription=function() return "Rome" end
+''')
+    source = lq.build_post_move_visibility_query(0, 5, radius=2)
+    tiles = lq.parse_post_move_visibility(asyncio.run(conn.execute_read(source)))
+
+    assert [(x, y) for x, y, _ in tiles] == [(4, 4), (4, 5)]
+    assert tiles[1][2]["units"] == ["Rome SCOUT"]
 
 
 def test_lua51_nonfinite_yield_is_rejected_not_silently_unknown():

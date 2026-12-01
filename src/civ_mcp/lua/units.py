@@ -793,15 +793,16 @@ def parse_pathing_estimate(lines: list[str]) -> PathingEstimate:
 def build_post_move_visibility_query(now_x: int, now_y: int, radius: int = 4) -> str:
     return end_lua(f"""local cx,cy,r={now_x},{now_y},{radius}; local me=Game.GetLocalPlayer(); local vis,pTech=PlayersVisibility[me],Players[me]:GetTechs()
 {_LUA_RES_VISIBLE}
-for dy=-r,r do for dx=-r,r do local x,y=cx+dx,cy+dy; local plot=Map.GetPlot(x,y)
+for dy=-r,r do for dx=-r,r do local plot=Map.GetPlot(cx+dx,cy+dy)
  if plot and vis:IsRevealed(plot:GetX(),plot:GetY()) then
+  local x,y=plot:GetX(),plot:GetY()
   local terrain=GameInfo.Terrains[plot:GetTerrainType()].TerrainType
   local fi,ri,ii=plot:GetFeatureType(),plot:GetResourceType(),plot:GetImprovementType()
   local feature=(fi>=0 and GameInfo.Features[fi].FeatureType or "none")
   local resource="none"; if ri>=0 then local re=GameInfo.Resources[ri]; if resVisible(re) then resource=re.ResourceType..":"..(re.ResourceClassType or "") end end
   local hills,camp=(plot:IsHills() and "1" or "0"),((ii>=0 and GameInfo.Improvements[ii] and GameInfo.Improvements[ii].ImprovementType=="IMPROVEMENT_BARBARIAN_CAMP") and "1" or "0")
   local units="none"
-  if vis:IsVisible(plot:GetX(),plot:GetY()) then local uP={{}}
+  if vis:IsVisible(x,y) then local uP={{}}
    for pid=0,63 do if pid~=me and Players[pid] and Players[pid]:IsAlive() then for _,u in Players[pid]:GetUnits():Members() do
     if u:GetX()==x and u:GetY()==y then
      local e=GameInfo.Units[u:GetType()]; local nm,ol=(e and e.UnitType or "UNKNOWN"),"Barbarian"

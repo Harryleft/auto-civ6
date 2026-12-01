@@ -69,9 +69,9 @@ def build_map_area_query(center_x: int, center_y: int, radius: int = 2) -> str:
 local me=Game.GetLocalPlayer(); local vis,pTech=PlayersVisibility[me],Players[me]:GetTechs(); local rows,emit=rowSink()
 {_LUA_RES_VISIBLE}
 for dy=-r,r do for dx=-r,r do
-    local x,y=cx+dx,cy+dy; local plot=Map.GetPlot(x,y)
+    local plot=Map.GetPlot(cx+dx,cy+dy)
     if plot then
-        local plotIdx=plot:GetIndex()
+        local x,y,plotIdx=plot:GetX(),plot:GetY(),plot:GetIndex()
         if vis:IsRevealed(plotIdx) then
             local visible=vis:IsVisible(plotIdx); local terrain=GameInfo.Terrains[plot:GetTerrainType()].TerrainType
             local hills,river,coastal=plot:IsHills() and true or false,plot:IsRiver() and true or false,plot:IsCoastalLand() and true or false
