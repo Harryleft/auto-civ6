@@ -35,6 +35,7 @@ infos = {[71]={FromPlayer=1, ToPlayer=0}}
 mutations, reads = {}, 0
 DiplomacyManager = {
     FindOpenSessionID=function(me, other) return sessions[other] end,
+    HasQueuedSession=function() return false end,
     GetSessionInfo=function(sid) return infos[sid] end,
     IsSessionIDOpen=function(sid) return infos[sid] ~= nil end,
     AddResponse=function() table.insert(mutations, "response") end,
