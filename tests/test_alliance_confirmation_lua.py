@@ -72,6 +72,25 @@ def run(awaitable):
     return asyncio.run(awaitable)
 
 
+@pytest.mark.parametrize("blocking_context", ["target dialogue", "other player's dialogue", "queued dialogue"])
+def test_alliance_preserves_blocking_dialogue_before_mutating_the_working_deal(blocking_context):
+    conn = AllianceConn()
+    if blocking_context == "queued dialogue":
+        conn.lua.execute("DiplomacyManager.HasQueuedSession=function() return true end")
+    else:
+        player = 1 if blocking_context == "target dialogue" else 2
+        conn.lua.execute(f"sessions[{player}]=71; infos[71]={{FromPlayer={player},ToPlayer=0}}")
+    state = GameState(conn)
+
+    result = run(state.form_alliance(1, "RESEARCH"))
+
+    assert result.startswith("Error: RELATIONSHIP_REFUSED|DIPLOMACY_SESSION_"), result
+    assert "diplomacy pending" in result
+    assert len(conn.lua.globals().mutations) == 0
+    assert len(conn.lua.globals().friendship_requests) == 0
+    assert not state.pending_action_summary
+
+
 def test_delayed_research_alliance_is_confirmed_instead_of_same_frame_failed(short_confirmation):
     conn = AllianceConn()
     result = run(GameState(conn).form_alliance(1, "RESEARCH"))

@@ -380,6 +380,16 @@ if allied then {_bail("ERR:ALREADY_ALLIED|Already in an alliance")} end
 if not friends then {_bail("ERR:NOT_FRIENDS|Must be declared friends first")} end
 local el,reason=nativeAllianceEligibility(pDiplo,target,allianceKey)
 if el~=true then {_bail_lua('"ERR:"..reason.."|Requested native alliance action unavailable or refused; no proposal submitted"')} end
+for player=0,63 do
+ if player~=me and Players[player] then
+  local sid=DiplomacyManager.FindOpenSessionID(me,player)
+  if sid~=nil and not integer(sid) then {_bail("ERR:DIPLOMACY_SESSION_UNKNOWN|Cannot verify open sessions; run diplomacy pending")} end
+  if sid and sid>=0 then {_bail("ERR:DIPLOMACY_SESSION_OPEN|Existing session preserved; run diplomacy pending before proposing an alliance")} end
+ end
+end
+local queued=DiplomacyManager.HasQueuedSession(me)
+if type(queued)~="boolean" then {_bail("ERR:DIPLOMACY_SESSION_UNKNOWN|Cannot verify queued sessions; run diplomacy pending")} end
+if queued then {_bail("ERR:DIPLOMACY_SESSION_QUEUED|Queued session preserved; run diplomacy pending before proposing an alliance")} end
 local name=Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
 if DealManager.HasPendingDeal(me,target)~=false then {_bail("ERR:PENDING_DEAL|Existing or unknown pending deal; no alliance proposal submitted")} end
 _rel_step("clear_deal",function() return DealManager.ClearWorkingDeal(DealDirection.OUTGOING,me,target) end)
