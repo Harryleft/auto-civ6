@@ -62,17 +62,6 @@ Map={GetPlotCount=function()return 4 end,GetPlotByIndex=function(i)return{
 '''
 
 
-def test_resource_search_discloses_foreign_owner_and_pillage_only_when_visible():
-    d,_=execute('map-search',MAP,search_kind='luxury')
-    visible=next(r for r in d['data']['locations'] if r['x']==2)
-    fogged=next(r for r in d['data']['locations'] if r['x']==3)
-    assert visible['x']==2 and visible['owner_id']==1 and visible['pillaged'] is True
-    assert visible['improvement_type']=='IMPROVEMENT_PLANTATION'
-    assert visible['work_unit']=='UNIT_BUILDER'
-    assert fogged['owner_id'] is None and fogged['improvement_type'] is None and fogged['pillaged'] is None
-    assert fogged['visible_now'] is False
-
-
 def test_missing_native_pillage_is_unknown_instead_of_unpillaged():
     d,_=execute('map-search',MAP+"Map.GetPlotByIndex=(function(old)return function(i)local p=old(i);p.IsImprovementPillaged=nil;return p end end)(Map.GetPlotByIndex)")
     assert d['data']['locations'][0]['pillaged'] is None

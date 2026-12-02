@@ -14,7 +14,6 @@ from tempfile import TemporaryDirectory
 
 from hypothesis import given, settings, strategies as st
 from lupa.lua51 import LuaRuntime
-import pytest
 
 from civ_api import ActionLifecycle, _ActionEvidence, _ActionScope, _PendingAction, _SCOPE_REFUSAL, _native_refusal_code, _submission_receipt, preparation_refusal
 from civ_api import _matches_action_confirmation

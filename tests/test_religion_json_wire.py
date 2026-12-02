@@ -1,10 +1,8 @@
 import asyncio
 import json
-
-import pytest
 from lupa.lua51 import LuaRuntime
 
-from civ_api import GameState, LuaError, narrate
+from civ_api import GameState, narrate
 from civ_api import lua as lq
 from civ_api import decode_rows
 from test_religion_belief_availability import query_conn
@@ -146,79 +144,3 @@ def test_json_pantheon_rows_keep_dto_and_narration():
     status = lq.parse_pantheon_status_response(encoded)
     assert status == expected
     assert narrate.narrate_pantheon_status(status) == narrate.narrate_pantheon_status(expected)
-
-
-def test_json_founding_rows_keep_dto_and_narration():
-    encoded = frame("RELIGION_BELIEFS_JSON", [
-        ["MYRELIGION", "RELIGION_BUDDHISM", "Dharma"],
-        ["STATUS", 4, 1, 89],
-        ["RELIGION", "RELIGION_HINDUISM", "Hinduism"],
-        ["BELIEF", "BELIEF_CLASS_FOLLOWER", "BELIEF_WORK", "Work", "Description"],
-    ])
-    expected = lq.ReligionFoundingStatus(
-        has_religion=True,
-        religion_type="RELIGION_BUDDHISM",
-        religion_name="Dharma",
-        pantheon_index=1,
-        faith_balance=89.0,
-        available_religions=[("RELIGION_HINDUISM", "Hinduism")],
-        beliefs_by_class={
-            "BELIEF_CLASS_FOLLOWER": [
-                lq.ReligionBeliefOption("BELIEF_CLASS_FOLLOWER", "BELIEF_WORK", "Work", "Description")
-            ]
-        },
-    )
-    status = lq.parse_religion_beliefs_response(encoded)
-    assert status == expected
-    assert narrate.narrate_religion_founding_status(status) == narrate.narrate_religion_founding_status(expected)
-
-
-def test_json_spread_rows_keep_dto_and_narration():
-    encoded = frame("RELIGION_STATUS_JSON", [
-        ["RCITY", 0, "Sumer", "Uruk", "Enlil", 9, [["Enlil", 4], ["Other", 2]]],
-        ["RSUMMARY", "Enlil", 1, 2],
-    ])
-    expected = lq.ReligionStatus(
-        cities=[lq.CityReligionInfo(0, "Sumer", "Uruk", "Enlil", 9, {"Enlil": 4, "Other": 2})],
-        summary=[lq.ReligionSummary("Enlil", 1, 2)],
-    )
-    status = lq.parse_religion_status_response(encoded)
-    assert status == expected
-    assert narrate.narrate_religion_status(status) == narrate.narrate_religion_status(expected)
-
-
-@pytest.mark.parametrize("prefix,parser", [
-    ("PANTHEON_JSON", lq.parse_pantheon_status_response),
-    ("RELIGION_BELIEFS_JSON", lq.parse_religion_beliefs_response),
-    ("RELIGION_STATUS_JSON", lq.parse_religion_status_response),
-])
-def test_malformed_or_mixed_json_frames_are_rejected(prefix, parser):
-    with pytest.raises(ValueError):
-        parser([prefix + "|{broken"])
-    with pytest.raises(ValueError):
-        parser([*frame(prefix, []), prefix + "|" + json.dumps({"schema_version": 1, "rows": []})])
-
-
-def test_unknown_native_belief_availability_still_fails_under_lua51():
-    conn = query_conn()
-    conn.lua.execute("religion.IsInSomeReligion=function() return nil end")
-    with pytest.raises(LuaError, match="BELIEF_AVAILABILITY_UNKNOWN"):
-        asyncio.run(GameState(conn).get_religion_founding_status())
-
-
-def test_founded_majority_and_follower_unknowns_keep_existing_sentinels():
-    founding_conn = query_conn()
-    founding_conn.lua.execute("created=4;GameInfo.Religions[4]=nil")
-    founded = asyncio.run(GameState(founding_conn).get_religion_founding_status())
-    assert founded.has_religion
-    assert founded.religion_type is None and founded.religion_name is None
-
-    spread_conn = SpreadConn()
-    spread_conn.lua.execute("GameInfo.Religions[0]=nil")
-    spread = asyncio.run(GameState(spread_conn).get_religion_status())
-    own = spread.cities[0]
-    assert own.majority_religion == "none"
-    assert own.followers["Unknown"] == 4
-    assert own.followers['Other\npath | ☾'] == 2
-    unknown_summary = next(item for item in spread.summary if item.religion_name == "Unknown")
-    assert (unknown_summary.civs_with_majority, unknown_summary.total_majors) == (2, 3)

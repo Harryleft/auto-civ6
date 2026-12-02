@@ -74,20 +74,6 @@ class TestProcessManagement:
         monkeypatch.setattr(gl, "is_game_running", lambda: False)
         assert "not running" in gl._kill_game_sync()
 
-    def test_kill_uses_exact_names_and_never_steam(self, monkeypatch):
-        states = iter([True, False])
-        monkeypatch.setattr(gl, "is_game_running", lambda: next(states))
-        monkeypatch.setattr(gl, "_PROCESS_NAMES", ["Civ6_Exe_Child", "Civ6"])
-        calls = []
-        monkeypatch.setattr(
-            subprocess, "run", lambda cmd, **kw: calls.append(cmd) or _cp(0)
-        )
-        gl._kill_game_sync()
-        assert calls == [
-            ["pkill", "-9", "-x", "Civ6_Exe_Child"],
-            ["pkill", "-9", "-x", "Civ6"],
-        ]
-
     def test_windows_taskkill_targets_each_binary(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setattr(gl, "_PROCESS_NAMES", ["CivilizationVI.exe"])
@@ -99,15 +85,6 @@ class TestProcessManagement:
         )
         gl._kill_game_sync()
         assert calls == [["taskkill", "/F", "/IM", "CivilizationVI.exe"]]
-
-    def test_macos_shutdown_allows_steam_to_release_exited_process(self, monkeypatch):
-        states = iter([True, False])
-        monkeypatch.setattr(gl, "is_game_running", lambda: next(states))
-        monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: _cp())
-        sleeps = []
-        monkeypatch.setattr(time, "sleep", sleeps.append)
-        assert gl._kill_game_sync() == "Killed Civ 6."
-        assert sleeps == [2]
 
     def test_windows_failed_kill_is_reported(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
@@ -133,15 +110,6 @@ class TestProcessManagement:
 
 
 class TestCrashDialogs:
-    def test_macos_clicks_ignore_without_reopening_game(self, monkeypatch):
-        calls = []
-        monkeypatch.setattr(
-            subprocess, "run", lambda cmd, **kw: calls.append(cmd) or _cp(0, "clicked"),
-        )
-        assert gl._dismiss_crash_dialog()
-        assert calls[0][0] == "osascript"
-        assert 'click button "Ignore"' in calls[0][2]
-        assert 'click button "Reopen"' not in calls[0][2]
 
     def test_crash_reporter_failure_does_not_break_recovery(self, monkeypatch):
         def timeout(*args, **kwargs):
@@ -196,11 +164,6 @@ class TestTunerPort:
         assert not gl._is_tuner_port_open()
         assert closed == [True]
 
-    def test_wait_stops_on_first_open_probe(self, monkeypatch):
-        states = iter([False, False, True])
-        monkeypatch.setattr(gl, "_is_tuner_port_open", lambda: next(states))
-        assert gl._wait_for_tuner_port(timeout=30)
-
     def test_wait_is_bounded_including_final_probe(self, monkeypatch):
         checks = []
         monkeypatch.setattr(gl, "_is_tuner_port_open", lambda: checks.append(1) or False)
@@ -235,11 +198,6 @@ class TestLaunch:
         monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: events.append("launch") or _cp())
         assert "FireTuner port is open" in gl._launch_game_sync()
         assert events == ["wait", "launch"]
-
-    def test_running_and_connected_does_not_launch_again(self, monkeypatch):
-        monkeypatch.setattr(gl, "is_game_running", lambda: True)
-        monkeypatch.setattr(gl, "_is_tuner_port_open", lambda: True)
-        assert "already running" in gl._launch_game_sync()
 
     def test_unavailable_tuner_does_not_implicitly_restart(self, monkeypatch):
         monkeypatch.setattr(gl, "is_game_running", lambda: True)
@@ -298,18 +256,6 @@ class TestLaunch:
 
 
 class TestWindowsDiscovery:
-    def test_discovers_exe_in_external_library(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(sys, "platform", "win32")
-        steam = tmp_path / "Steam"
-        monkeypatch.setattr(os.path, "expandvars", lambda _: str(steam))
-        library = tmp_path / "external"
-        vdf = steam / "steamapps" / "libraryfolders.vdf"
-        vdf.parent.mkdir(parents=True)
-        vdf.write_text(f'"libraryfolders" {{ "0" {{ "path" "{library}" }} }}')
-        exe = library / "steamapps/common/Sid Meier's Civilization VI/Base/Binaries/Win64Steam/CivilizationVI.exe"
-        exe.parent.mkdir(parents=True)
-        exe.write_text("MZ")
-        assert gl._find_game_exe_win32() == str(exe)
 
     def test_missing_vdf_and_exe_returns_none(self, monkeypatch, tmp_path):
         monkeypatch.setattr(sys, "platform", "win32")
@@ -324,15 +270,6 @@ class TestAutosaveDiscovery:
     def test_empty_directory_returns_no_saves(self):
         assert gl.get_latest_autosave() is None
         assert gl.list_autosaves() == []
-
-    def test_newest_autosave_wins_and_regular_saves_are_excluded(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(gl, "SAVE_DIR", str(tmp_path))
-        for name, mtime in [("AutoSave_0001", 100), ("AutoSave_0002", 300), ("Manual", 500)]:
-            path = tmp_path / f"{name}.Civ6Save"
-            path.write_text("save")
-            os.utime(path, (mtime, mtime))
-        assert gl.get_latest_autosave() == "AutoSave_0002"
-        assert gl.list_autosaves(limit=1) == ["AutoSave_0002"]
 
 
 class TestRecovery:

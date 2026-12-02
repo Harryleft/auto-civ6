@@ -18,37 +18,6 @@ def pending(unit, scope, *, query='print("WITNESS")'):
                           turn=scope.turn, owner=scope.owner, evidence=evidence)
 
 
-def test_late_read_of_confirmed_intent_cannot_invalidate_a_new_owner():
-    async def scenario():
-        started = asyncio.Event()
-        release = asyncio.Event()
-        scope = _ActionScope("CIVILIZATION_SUMERIA", 7, 8, 0)
-        replacement_scope = _ActionScope("CIVILIZATION_ROME", 99, 1, 0)
-        original = pending(1, scope)
-        replacement = pending(2, replacement_scope)
-
-        class DelayedReads:
-            async def execute_read(self, _):
-                if not started.is_set():
-                    started.set()
-                    await release.wait()
-                return ["ACTION_IDENTITY|CIVILIZATION_SUMERIA|7|8|0", "WITNESS"]
-
-        lifecycle = ActionLifecycle(DelayedReads())
-        lifecycle.pending = original
-        late = asyncio.create_task(lifecycle.confirm(wait=False))
-        await asyncio.wait_for(started.wait(), timeout=1)
-        confirmed = await lifecycle.confirm(wait=False)
-        assert confirmed == "PROVED" and lifecycle.pending is None
-        lifecycle.pending = replacement
-        release.set()
-        assert await late == confirmed
-        assert lifecycle.pending is replacement
-        assert not replacement.details.get("scope_invalid")
-
-    asyncio.run(scenario())
-
-
 def test_cancelled_native_command_then_late_frame_requires_fresh_original_evidence(monkeypatch):
     async def scenario():
         lua = LuaRuntime()

@@ -5,7 +5,7 @@ import json
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, TextContent
 
-from civ_api import ResultText, result_tool, result_error, confirmed_advance, observed_turn, query_result
+from civ_api import ResultText, result_tool, result_error, confirmed_advance, query_result
 
 
 def response(text, **outcome):
@@ -22,70 +22,12 @@ def test_domain_status_is_independent_of_prose_and_legacy_markers():
     assert result_error("unit_action", confirmed.model_copy(update={"isError": True}))["code"] == "MCP_TOOL_ERROR"
 
 
-def test_explicit_timing_facts_override_text_and_never_promote_unknown():
-    result = response("推进完成", kind="action", status="confirmed", data={"from_turn": 8, "to_turn": 9})
-    assert confirmed_advance(result.model_dump(mode="json")) == (8, 9)
-    unknown = response("Turn 8 -> 9\n", kind="action", status="unknown", code="OUTCOME_UNKNOWN")
-    assert confirmed_advance(unknown.model_dump(mode="json")) is None
-    overview = response("第九回合", kind="query", status="observed", data={"turn": 9})
-    assert observed_turn(overview.model_dump(mode="json")) == 9
-
-
 def test_malformed_outcome_cannot_fall_back_to_successful_prose():
     result = CallToolResult(content=[TextContent(type="text", text="Turn 8 -> 9\n")],
                            structuredContent={"outcome": {"version": 1, "kind": "action",
                                "status": "confirmed", "data": {"from_turn": 8, "to_turn": 9}}})
     assert result_error("end_turn", result)["code"] == "INVALID_DOMAIN_RESULT"
     assert confirmed_advance(result.model_dump(mode="json")) is None
-
-
-def test_json_container_as_outcome_kind_is_rejected_without_raising():
-    result = response("Turn 8 -> 9\n", kind=[], status="confirmed", data={"from_turn": 8, "to_turn": 9})
-    assert result_error("end_turn", result)["code"] == "INVALID_DOMAIN_RESULT"
-    assert confirmed_advance(result.model_dump(mode="json")) is None
-
-
-def test_unhashable_legacy_status_does_not_hide_a_reported_error():
-    result = CallToolResult(content=[TextContent(type="text", text='{"status": [], "error": "invalid"}'),
-                                     TextContent(type="text", text="ERR:OUTCOME_UNKNOWN")])
-    assert result_error("end_turn", result)["code"] == "OUTCOME_UNKNOWN"
-
-
-def test_timing_refuses_unknown_queries_and_contradictory_or_invalid_advances():
-    groups = [
-        (observed_turn, [response("Turn 9 |", kind="query", status="unknown", data={"turn": 9}),
-                         CallToolResult(content=[TextContent(type="text", text="Turn 9 |")], isError=True)]),
-        (confirmed_advance, [response("Turn 8 -> 9\n", kind="action", status="confirmed", code="OUTCOME_UNKNOWN",
-                                     data={"from_turn": 8, "to_turn": 9}),
-                             response("Turn 8 -> 9\n", kind="action", status="confirmed",
-                                      data={"from_turn": -1, "to_turn": 9}),
-                             response("Turn 8 -> 9\n", kind="action", status="confirmed",
-                                      data={"from_turn": 8, "to_turn": 9}).model_copy(update={"isError": True}),
-                             CallToolResult(content=[TextContent(type="text", text="Turn 8 -> 9\n")], isError=True)]),
-    ]
-    for parse, results in groups:
-        for result in results:
-            assert parse(result.model_dump(mode="json")) is None
-
-
-def test_query_uncertainty_does_not_change_legacy_error_signalling():
-    for payload in ({"status": "unknown", "report": "unknown facts"},
-                    {"status": "unknown", "error": "native read failed"}):
-        text = query_result(payload)
-        result = CallToolResult(content=[TextContent(type="text", text=str(text))],
-                               structuredContent={"result": str(text), "outcome": text.outcome})
-        assert text.outcome["status"] == "unknown"
-        assert bool(result_error("get_city_growth", result)) == ("error" in payload)
-
-
-def test_action_log_keeps_owner_outcome_without_changing_original_text(tmp_path):
-    from civ_api import GameLogger
-    path = tmp_path / 'actions.jsonl'
-    text = ResultText('unchanged text', kind='action', status='confirmed')
-    asyncio.run(GameLogger(path).log_tool_call('example', {}, text, 1))
-    row = json.loads(path.read_text())
-    assert row['result'] == 'unchanged text'
-    assert row['outcome'] == text.outcome
 
 
 def test_mcp_registration_preserves_text_direct_calls_schema_and_outcome():

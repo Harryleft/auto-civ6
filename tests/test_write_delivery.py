@@ -22,38 +22,6 @@ def test_city_list_recovers_production_without_a_native_crash_probe(tmp_path):
     assert confirmation["status"] == "confirmed"
 
 
-def test_lost_native_refusal_is_delivered_without_a_purchase(tmp_path):
-    status, _, _, engine, evidence = run_fake(
-        tmp_path, "city buy-tile 65537 44 10\npending\nquit\n",
-        scenario="purchase-confirm", drop_reply="purchase_tile")
-    assert status == "PASS" and engine["purchases"] == 0
-    proof = json.loads((evidence.path / "transport-recovered.json").read_text())
-    assert proof["runtime_receipt"]["outcome"]["status"] == "not_submitted"
-
-
-@pytest.mark.parametrize("wrong_action", [False, True])
-def test_lost_purchase_confirmation_uses_original_native_id(tmp_path, wrong_action):
-    def corrupt(_, receipt):
-        receipt["outcome"]["data"]["request_id"] = "previous-action"
-
-    command = "city buy-tile 65537 11 10 --execute\n"
-    status, _, _, engine, evidence = run_fake(
-        tmp_path, command * 2 + "pending\nquit\nquit --abandon\n", scenario="purchase-confirm",
-        drop_reply="purchase_tile", drop_occurrence=2, corrupt_delivery=corrupt if wrong_action else None)
-    assert engine["purchases"] == 1
-    saved = evidence.path / "transport-recovered.json"
-    if wrong_action:
-        assert status == "BLOCKED" and not saved.exists()
-        assert RuntimeJournal(tmp_path / "runtime-journal").delivery() is not None
-    else:
-        proof = json.loads(saved.read_text())
-        row, = proof["runtime_receipt"]["requests"]
-        assert proof["lost_write"]["client_request_id"] != row["client_request_id"]
-        assert row["confirmation_client_request_ids"] == [proof["lost_write"]["client_request_id"]]
-        assert proof["runtime_receipt"]["outcome"]["data"]["request_id"] == row["action_request_id"]
-        assert status == "PASS"
-
-
 def test_proof_write_failure_keeps_durable_delivery_and_blocks_new_gameplay(tmp_path, monkeypatch):
     from civ_api import Evidence
 

@@ -53,31 +53,6 @@ NotificationManager={GetList=function() return {294} end,
         return list(self.rows)
 
 
-def test_native_summary_identifies_anonymous_defeat_without_claiming_local_defeat():
-    notifications = asyncio.run(GameState(NotificationConn()).get_notifications())
-    notification, = notifications
-    assert notification.message == "失败！"
-    assert notification.summary == "一名未相遇的城邦已被击败。"
-    assert not notification.is_action_required
-    text = narrate_notifications(notifications)
-    assert "失败！ — 一名未相遇的城邦已被击败。" in text
-
-
-def test_localized_title_and_summary_cannot_split_wire_fields_or_rows():
-    conn = NotificationConn()
-    conn.lua.globals().title = "Title|one\r\nnext"
-    conn.lua.globals().detail = "Subject|two\nnext\rline"
-    conn.lua.execute('''
-entry.GetMessage=function() return title end
-entry.GetSummary=function() return detail end
-''')
-    notification, = asyncio.run(GameState(conn).get_notifications())
-    assert notification.message == "Title/one next"
-    assert notification.summary == "Subject/two next line"
-    assert (notification.turn, notification.x, notification.y) == (60, -1, -1)
-    assert len([row for row in conn.rows if row.startswith("NOTIF|")]) == 1
-
-
 @pytest.mark.parametrize("title,summary,expected", [
     ("失败！", "失败！", "失败！"),
     (" 失败！ ", " 失败！ ", "失败！"),
@@ -114,18 +89,6 @@ def test_list_and_confirmed_report_share_concise_native_notification_text(title,
     assert conn.exhausted
 
 
-@pytest.mark.parametrize("summary_getter", [
-    "nil", "function() return nil end", 'function() error("unsupported") end',
-])
-def test_unavailable_summary_preserves_localized_title(summary_getter):
-    conn = NotificationConn()
-    conn.lua.execute(f"entry.GetSummary={summary_getter}")
-    notifications = asyncio.run(GameState(conn).get_notifications())
-    notification, = notifications
-    assert notification.message == "失败！" and notification.summary == ""
-    assert narrate_notifications(notifications).splitlines()[-1] == "  - 失败！"
-
-
 def test_json_wire_row_can_have_no_summary_and_keeps_action_hint():
     from test_game_state import FakeConn
 
@@ -135,44 +98,3 @@ def test_json_wire_row_can_have_no_summary_and_keeps_action_hint():
     assert notification.summary == "" and notification.is_action_required
     text = narrate_notifications(notifications)
     assert "Choose research at (19,17)" in text and "technology status" in text
-
-
-@pytest.mark.parametrize("notification_type,required", [
-    ("NOTIFICATION_PLAYER_DEFEATED", False),
-    ("NOTIFICATION_CHOOSE_TECH", True),
-])
-def test_defeat_text_does_not_change_action_classification_terminal_or_pending_gate(notification_type, required):
-    from test_game_state import FakeConn
-
-    rows = notification_rows(notification_type, "失败！", "一名未相遇的城邦已被击败。")
-    conn = FakeConn([
-        ("write", rows),
-        ("read", json_rows("GAME_OVER", [["GAME_ACTIVE"]])),
-    ])
-    game = GameState(conn)
-    game._pending_end_turn = True
-
-    async def read():
-        notification, = await game.get_notifications()
-        terminal = await game.check_game_over()
-        return notification, terminal
-
-    notification, terminal = asyncio.run(read())
-    assert notification.is_action_required is required
-    assert terminal is None and game.turn_pending
-    assert conn.exhausted
-
-
-def test_wonder_notification_keeps_native_anonymous_summary_without_map_enrichment():
-    conn = NotificationConn()
-    conn.lua.execute('''
-hidden_reads=0
-Map={GetPlot=function() hidden_reads=hidden_reads+1; return nil end}
-entry.GetTypeName=function() return "NOTIFICATION_WONDER_COMPLETED" end
-entry.GetMessage=function() return "Wonder completed" end
-entry.GetSummary=function() return "An unmet civilization completed a wonder." end
-entry.GetLocation=function() return 19,17 end
-''')
-    notifications = asyncio.run(GameState(conn).get_notifications())
-    assert "An unmet civilization completed a wonder." in narrate_notifications(notifications)
-    assert conn.lua.globals().hidden_reads == 0

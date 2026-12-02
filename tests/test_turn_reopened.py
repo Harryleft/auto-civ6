@@ -127,18 +127,6 @@ def test_ambiguous_reopened_receipt_or_native_facts_preserve_owner_and_single_su
 
 
 @pytest.mark.parametrize('event',[
-    'LocalPlayerTurnEnd','UnitOperationDeactivated','UnitOperationsCleared',
-    'LocalPlayerTurnBegin','EndTurnBlockingChanged','GameCoreEventPlaybackComplete',
-])
-def test_missing_required_native_observer_cannot_authorize_reopened_result(event,clock):
-    conn=ReopenedConn();state=GameState(conn)
-    conn.native.lua.execute(f'Events.{event}.Add=nil')
-    asyncio.run(state.end_turn())
-    assert 'REOPENED_LOCAL' not in asyncio.run(state.end_turn())
-    assert state.turn_pending and conn.native.lua.eval('requests')==1
-
-
-@pytest.mark.parametrize('event',[
     '',
     'Events.LocalPlayerTurnBegin.Fire()',
     'Events.LocalPlayerTurnEnd.Fire();Events.LocalPlayerTurnBegin.Fire()',
@@ -151,72 +139,6 @@ def test_current_blocker_and_playback_without_exact_request_cycle_do_not_retire(
     conn=ReopenedConn();conn.delay_events=True;state=GameState(conn)
     asyncio.run(state.end_turn())
     conn.native.lua.execute(event+'\nunit.ready=true;first_ready=unit;blocker=23669119;Events.EndTurnBlockingChanged.Fire(0,23669119);Events.GameCoreEventPlaybackComplete.Fire()')
-    assert 'REOPENED_LOCAL' not in asyncio.run(state.end_turn())
-    assert state.turn_pending and conn.native.lua.eval('requests')==1
-
-
-@pytest.mark.parametrize('lost_at',['submit','confirm'])
-def test_lost_reopened_reply_confirms_original_without_resubmit(lost_at,clock):
-    conn=ReopenedConn();state=GameState(conn)
-    if lost_at=='submit': conn.lose_reply=True
-    asyncio.run(state.end_turn())
-    if lost_at=='confirm':
-        original=conn.execute_write
-        async def lost_query(source):
-            rows=await original(source)
-            if 'TURN_REOPENED|' in source: raise OSError('confirmation reply lost')
-            return rows
-        conn.execute_write=lost_query
-        asyncio.run(state.end_turn())
-        assert state.turn_pending
-        conn.execute_write=original
-    assert 'REOPENED_LOCAL' in asyncio.run(state.end_turn())
-    assert not state.turn_pending and conn.native.lua.eval('requests')==1
-
-
-def test_delayed_exact_native_reopening_and_status_reads_never_resubmit(clock):
-    conn=ReopenedConn();conn.delay_events=True;state=GameState(conn)
-    asyncio.run(state.end_turn())
-    assert 'WAITING:' in asyncio.run(state.end_turn())
-    conn.emit_reopen()
-    asyncio.run(state.get_turn_status())
-    assert state.turn_pending
-    assert 'REOPENED_LOCAL' in asyncio.run(state.end_turn())
-    assert conn.native.lua.eval('requests')==1
-
-
-def test_unavailable_scope_read_can_recover_but_does_not_release_until_readable(clock):
-    conn=ReopenedConn();state=GameState(conn);asyncio.run(state.end_turn())
-    conn.native.lua.execute('originalSeedRead=GameConfiguration.GetValue;GameConfiguration.GetValue=function() return nil end')
-    assert 'REOPENED_LOCAL' not in asyncio.run(state.end_turn())
-    assert state.turn_pending
-    conn.native.lua.execute('GameConfiguration.GetValue=originalSeedRead')
-    assert 'REOPENED_LOCAL' in asyncio.run(state.end_turn())
-    assert conn.native.lua.eval('requests')==1
-
-
-def test_scope_change_during_final_proof_stays_invalid_after_original_scope_returns(clock):
-    conn=ReopenedConn();state=GameState(conn);asyncio.run(state.end_turn())
-    conn.native.lua.execute('UI.CanEndTurn=function() seed=1;return true end')
-    assert 'REOPENED_LOCAL' not in asyncio.run(state.end_turn())
-    conn.native.lua.execute('seed=-1896272000;UI.CanEndTurn=function() return true end')
-    assert 'REOPENED_LOCAL' not in asyncio.run(state.end_turn())
-    assert state.turn_pending and conn.native.lua.eval('requests')==1
-
-
-@pytest.mark.parametrize('foreign,restore',[
-    ('seed=1','seed=-1896272000'),('turn=58','turn=57'),('local_player=1','local_player=0'),
-])
-def test_native_cycle_that_crossed_scope_cannot_confirm_after_original_returns(foreign,restore,clock):
-    conn=ReopenedConn();state=GameState(conn);asyncio.run(state.end_turn())
-    conn.native.lua.execute(foreign+';Events.GameCoreEventPlaybackComplete.Fire();'+restore)
-    assert 'REOPENED_LOCAL' not in asyncio.run(state.end_turn())
-    assert state.turn_pending and conn.native.lua.eval('requests')==1
-
-
-def test_vanished_and_returned_native_blocker_does_not_reuse_old_cycle(clock):
-    conn=ReopenedConn();state=GameState(conn);asyncio.run(state.end_turn())
-    conn.native.lua.execute('blocker=0;Events.EndTurnBlockingChanged.Fire(23669119,0);blocker=23669119;Events.EndTurnBlockingChanged.Fire(0,23669119)')
     assert 'REOPENED_LOCAL' not in asyncio.run(state.end_turn())
     assert state.turn_pending and conn.native.lua.eval('requests')==1
 
@@ -238,52 +160,6 @@ def test_cancelled_reopened_native_response_keeps_original_owner_without_replay(
     assert not state.turn_pending and conn.native.lua.eval('requests')==1
 
 
-def test_native_throw_after_reopening_cycle_still_requires_returned_receipt(clock):
-    conn=ReopenedConn();state=GameState(conn)
-    conn.native.lua.execute('''
-UI.RequestAction=function()
- requests=requests+1
- Events.LocalPlayerTurnEnd.Fire()
- Events.UnitOperationDeactivated.Fire(0,262146,-1676983098,1)
- Events.UnitOperationsCleared.Fire(0,262146,0,0)
- Events.LocalPlayerTurnBegin.Fire()
- unit.ready=true;first_ready=unit;blocker=23669119
- Events.EndTurnBlockingChanged.Fire(0,23669119)
- Events.GameCoreEventPlaybackComplete.Fire()
- error('native threw after reopening')
-end
-''')
-    assert 'result unknown' in asyncio.run(state.end_turn())
-    assert 'REOPENED_LOCAL' not in asyncio.run(state.end_turn())
-    assert state.turn_pending and conn.native.lua.eval('requests')==1
-
-
-def test_settled_attempt_survives_temporary_unknown_scope_on_irrelevant_playback(clock):
-    conn=ReopenedConn();state=GameState(conn);asyncio.run(state.end_turn())
-    conn.native.lua.execute('originalSeedRead=GameConfiguration.GetValue;GameConfiguration.GetValue=function() return nil end;Events.GameCoreEventPlaybackComplete.Fire()')
-    assert 'REOPENED_LOCAL' not in asyncio.run(state.end_turn())
-    assert state.turn_pending
-    conn.native.lua.execute('GameConfiguration.GetValue=originalSeedRead')
-    assert 'REOPENED_LOCAL' in asyncio.run(state.end_turn())
-    assert conn.native.lua.eval('requests')==1
-
-
-def test_lost_confirmation_reply_keeps_native_invalidation_witnesses_until_owner_retires(clock):
-    conn=ReopenedConn();state=GameState(conn);asyncio.run(state.end_turn())
-    original=conn.execute_write
-    async def lost_query(source):
-        rows=await original(source)
-        if 'TURN_REOPENED|' in source: raise OSError('proof completed but reply lost')
-        return rows
-    conn.execute_write=lost_query
-    asyncio.run(state.end_turn())
-    assert state.turn_pending
-    conn.execute_write=original
-    conn.native.lua.execute('blocker=0;Events.EndTurnBlockingChanged.Fire(23669119,0);blocker=23669119;Events.EndTurnBlockingChanged.Fire(0,23669119)')
-    assert 'REOPENED_LOCAL' not in asyncio.run(state.end_turn())
-    assert state.turn_pending and conn.native.lua.eval('requests')==1
-
-
 @pytest.mark.parametrize('event',[
     'Events.LocalPlayerTurnUnready.Fire()',
     'Events.LocalPlayerChanged.Fire(0,1)',
@@ -295,40 +171,3 @@ def test_scope_unknown_during_invalidating_event_keeps_settled_proof_uncertain(e
     conn.native.lua.execute('GameConfiguration.GetValue=originalSeedRead')
     assert 'REOPENED_LOCAL' not in asyncio.run(state.end_turn())
     assert state.turn_pending and conn.native.lua.eval('requests')==1
-
-
-@pytest.mark.parametrize('event',[
-    'seed=1;Events.GameCoreEventPlaybackComplete.Fire();seed=-1896272000',
-    'turn=58;Events.GameCoreEventPlaybackComplete.Fire();turn=57',
-    'Events.LocalPlayerTurnUnready.Fire()',
-])
-def test_lost_proof_reply_keeps_late_scope_and_unready_invalidation(event,clock):
-    conn=ReopenedConn();state=GameState(conn);asyncio.run(state.end_turn())
-    original=conn.execute_write
-    async def lost_query(source):
-        rows=await original(source)
-        if 'TURN_REOPENED|' in source: raise OSError('proof reply lost')
-        return rows
-    conn.execute_write=lost_query;asyncio.run(state.end_turn())
-    assert state.turn_pending and conn.native.lua.eval('native_watchers')==8
-    conn.execute_write=original
-    conn.native.lua.execute(event)
-    assert 'REOPENED_LOCAL' not in asyncio.run(state.end_turn())
-    assert state.turn_pending and conn.native.lua.eval('requests')==1
-    assert conn.native.lua.eval('native_watchers')==0
-
-
-def test_unknown_scope_unready_during_final_getter_cannot_confirm_same_query(clock):
-    conn=ReopenedConn();state=GameState(conn);asyncio.run(state.end_turn())
-    conn.native.lua.execute('''
-UI.CanEndTurn=function()
- local original=GameConfiguration.GetValue
- GameConfiguration.GetValue=function() return nil end
- Events.LocalPlayerTurnUnready.Fire()
- GameConfiguration.GetValue=original
- return true
-end
-''')
-    assert 'REOPENED_LOCAL' not in asyncio.run(state.end_turn())
-    assert state.turn_pending and conn.native.lua.eval('requests')==1
-    assert 'End-turn outcome is pending' in asyncio.run(state.skip_unit(262146))

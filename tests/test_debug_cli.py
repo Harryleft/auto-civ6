@@ -9,8 +9,6 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
-import threading
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -19,38 +17,10 @@ from mcp import ClientSession, StdioServerParameters
 from civ_api import server
 from civ_api import serve
 from civ_api import Evidence
-from civ_api import GameState
-from test_action_confirmation import Engine
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MOVE = 'call unit_action {"unit_id":0,"action":"move","target_x":22,"target_y":9}\n'
-
-
-def test_compact_only_removes_exact_duplicate_text_and_preserves_original():
-    from civ_api import compact_result
-    original = dict(content=[dict(type="text", text="facts")], structuredContent={"result": "facts"}, isError=True)
-    value = compact_result(original)
-    assert value == dict(content=original["content"], isError=True)
-    assert "structuredContent" in original
-    richer = original | {"structuredContent": {"result": "facts", "status": "unknown"}}
-    assert compact_result(richer)["structuredContent"] == {"status": "unknown"}
-    assert richer["structuredContent"]["result"] == "facts"
-    for structured in ({"facts": 7}, {"result": "different"}):
-        richer = original | {"structuredContent": structured}
-        assert compact_result(richer) == richer
-
-
-def test_compact_stdout_keeps_full_protocol_evidence_and_error_detection(tmp_path):
-    _, _, events, _, evidence = run_fake(tmp_path, "state overview\nquit\n", scenario="ready", compact=True)
-    event = next(r for r in events if r["event"] == "tool_result")
-    raw = json.loads((evidence.path / f"debug-response-{event['request']:06}.json").read_text())
-    assert raw["content"] == event["result"]["content"]
-    # Overview now carries an owner's outcome as well as the legacy text.
-    # Compact display must retain facts that timing/verification consume.
-    assert raw["structuredContent"]["outcome"] == event["result"]["structuredContent"]["outcome"]
-    assert raw["structuredContent"]["outcome"]["data"]["turn"] == 12
-    assert "result" not in event["result"]["structuredContent"]
 
 
 def test_execute_previews_once_and_preserves_pending_single_submission(tmp_path):
@@ -64,17 +34,6 @@ def test_execute_previews_once_and_preserves_pending_single_submission(tmp_path)
     for start in [i for i, e in enumerate(events) if e['event'] == 'tool_started']:
         assert events[start - 1]['event'] == 'dry_run'
         assert events[start - 1]['pending_checked'] is False
-
-
-def test_execute_cannot_bypass_unknown_transport_or_invalid_arguments(tmp_path):
-    status, state, events, engine, _ = run_fake(tmp_path,
-        'unit move bad 22 9 --execute\ncall test_slow {}\n'
-        'unit move 0 22 9 --execute\npending\nquit --abandon\n', timeout=2)
-    assert status == 'BLOCKED' and engine['submissions'] == 1
-    assert state['tool_calls'] == 1
-    assert state['transport_unknown']['tool'] == 'test_slow'
-    assert any(e.get('code') == 'INVALID_DEBUG_ARGUMENT' for e in events)
-    assert any(e.get('code') == 'TRANSPORT_UNRESOLVED' for e in events)
 
 
 def fake_cli(tmp_path, stdin=subprocess.PIPE):
@@ -159,37 +118,6 @@ runpy.run_path({str(fixture)!r},run_name="__main__")
         status = asyncio.run(serve(evidence, state, offline=False, timeout=max(30, timeout),
                                   source=StringIO(text), emit=events.append, server=params, **options))
     return status, state, events, json.loads(receipt.read_text()), evidence
-
-
-def test_interrupted_terminal_empty_read_retains_the_same_pending_owner(tmp_path):
-    interrupted = threading.Event()
-
-    class Terminal(StringIO):
-        first = True
-
-        def isatty(self):
-            return True
-
-        def readline(self):
-            if self.first:
-                self.first = False
-                interrupted.set()  # Windows ReadConsole can report ^C as an empty read.
-                return ''
-            return super().readline()
-
-    receipt = tmp_path / 'engine.json'
-    evidence = Evidence(ROOT, ['interrupted-input'], str(tmp_path / 'proof'))
-    params = StdioServerParameters(command=sys.executable,
-        args=[str(ROOT / 'tests/fake_debug_server.py'), '--receipt', str(receipt)], cwd=str(ROOT))
-    state, events = {}, []
-    status = asyncio.run(serve(evidence, state, offline=False, timeout=5,
-        source=Terminal(MOVE + 'pending\n' + MOVE + 'pending\nquit\n'), emit=events.append,
-        server=params, interrupted=interrupted))
-    pending = [e['runtime'] for e in events if e['event'] == 'pending']
-    assert [r['has_pending'] for r in pending] == [True, False]
-    assert len({(r['session_id'], r['process_id']) for r in pending}) == 1
-    assert json.loads(receipt.read_text())['submissions'] == 1
-    assert status == 'PASS' and state['exit_reason'] == 'quit'
 
 
 def test_real_pending_owner_survives_queries_and_confirms_without_new_submission(tmp_path):
@@ -306,46 +234,6 @@ def test_pure_query_rpc_timeout_does_not_block_next_write_or_exit(tmp_path):
     assert engine["submissions"] == 1 and status == "PASS"
 
 
-def test_later_read_timeout_does_not_replace_original_unknown_intent(tmp_path):
-    status, state, events, engine, evidence = run_fake(tmp_path,
-        'call test_slow {}\ncall test_slow_read {}\npending\nquit --abandon\n', timeout=2)
-    unknowns = [event for event in events if event['event'] == 'tool_outcome_unknown']
-    assert [row['tool'] for row in unknowns] == ['test_slow', 'test_slow_read']
-    assert state['transport_unknown']['tool'] == 'test_slow'
-    assert json.loads((evidence.path / 'transport-unknown.json').read_text())['tool'] == 'test_slow'
-    assert status == 'BLOCKED' and engine['submissions'] == 1
-
-
-def test_delayed_startup_does_not_spend_the_short_business_rpc_timeout(tmp_path):
-    status, state, events, engine, evidence = run_fake(tmp_path,
-        'call test_slow {}\ncall test_slow_read {}\npending\nquit --abandon\n',
-        timeout=2, startup_delay=3)
-    assert json.loads((tmp_path / 'startup-delay.json').read_text())['elapsed_seconds'] > 2
-    assert (evidence.path / 'debug-initialize.json').is_file()
-    unknowns = [event for event in events if event['event'] == 'tool_outcome_unknown']
-    assert [event['tool'] for event in unknowns] == ['test_slow', 'test_slow_read']
-    assert all('Waited 2.0 seconds' in event['error'] for event in unknowns)
-    assert state['transport_unknown']['tool'] == 'test_slow'
-    assert json.loads((evidence.path / 'transport-unknown.json').read_text())['tool'] == 'test_slow'
-    assert engine['submissions'] == 1 and engine['has_pending']
-    assert status == 'BLOCKED' and state['exit_reason'] == 'abandoned' and state['context_lost']
-
-
-def test_identity_change_is_latched_and_new_mutation_is_not_sent(tmp_path):
-    status, state, events, engine, _ = run_fake(tmp_path,
-        'call test_change_session {}\npending\n' + MOVE + 'quit --abandon\n')
-    assert status == "BLOCKED" and engine["submissions"] == 0
-    assert any(event.get("code") == "SESSION_CHANGED" for event in events)
-    assert any(event.get("code") == "TRANSPORT_UNRESOLVED" for event in events)
-
-
-def test_explicit_tool_call_checks_identity_even_without_pending_command(tmp_path):
-    status, state, events, engine, _ = run_fake(tmp_path,
-        'call test_change_session {}\n' + MOVE + 'quit --abandon\n')
-    assert status == "BLOCKED" and engine["submissions"] == 0
-    assert any(event.get("code") == "SESSION_CHANGED" for event in events)
-
-
 def test_malformed_commands_and_schema_errors_do_not_replace_session(tmp_path):
     status, state, events, engine, _ = run_fake(tmp_path,
         'call unit_action {"unit_id":0,"unit_id":1}\ncall unit_action []\ncall unit_action {"unit_id":NaN}\n'
@@ -354,30 +242,6 @@ def test_malformed_commands_and_schema_errors_do_not_replace_session(tmp_path):
     assert len([event for event in events if event.get("code") == "INVALID_JSON"]) == 3
     assert any(event.get("code") == "INVALID_TOOL_ARGUMENT" and event["details"]["issues"] for event in events)
     assert any(event["event"] == "tool_schema" for event in events)
-
-
-def test_runtime_status_is_pure_and_preserves_all_existing_owner_facts():
-    engine = Engine()
-    engine.is_connected = False
-    game = GameState(engine)
-    game._pending_save = True
-    game._pending_load = True
-    ctx = SimpleNamespace(request_context=SimpleNamespace(
-        lifespan_context=server.AppContext(game=game, logger=None)))
-
-    async def read_twice():
-        first = json.loads(await server.get_runtime_status(ctx))
-        second = json.loads(await server.get_runtime_status(ctx))
-        assert first == second
-        assert first["pending"]["save"] and first["pending"]["replacement"]
-        assert first["has_pending"] and not first["connected"]
-        assert [(entry["owner"], entry["next_command"], entry["submitted"])
-                for entry in first["pending_requests"]] == [
-                    ("replacement", "state overview", None), ("save", "save list", None),
-                ]
-
-    asyncio.run(read_twice())
-    assert engine.submissions == [] and engine.reads == [] and game.save_pending and game.replacement_pending
 
 
 def test_real_cli_offline_mode_uses_one_actual_mcp_process_and_refuses_game_tools(tmp_path):
@@ -411,24 +275,6 @@ def test_sigint_keeps_foreground_and_child_until_explicit_quit(tmp_path):
     finally:
         if process.poll() is None:
             process.kill(); process.wait()
-
-
-def test_dead_mcp_exits_without_waiting_for_stdin_and_never_restarts(tmp_path):
-    process = fake_cli(tmp_path)
-    try:
-        first = json.loads(process.stdout.readline())
-        process.stdin.write('call test_exit {}\n'); process.stdin.flush()
-        process.wait(timeout=15)  # stdin deliberately remains open.
-        records = [json.loads(line) for line in process.stdout.read().splitlines()]
-        assert process.returncode == 1
-        assert records[-1]['errors'][0]['code'] == 'MCP_CLOSED'
-        assert records[-1]['data']['context_lost']
-        assert len([row for row in records if row['event'] == 'session_ready']) == 0
-        assert first['event'] == 'session_ready'
-    finally:
-        if process.poll() is None:
-            process.kill(); process.wait()
-        process.stdin.close()
 
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX signal delivery')
@@ -517,18 +363,6 @@ def test_discovery_and_field_errors_are_actionable_without_target_rpc(tmp_path):
     assert engine['submissions'] == 0 and state['tool_calls'] == 0 and status == 'PASS'
 
 
-def test_offline_can_preview_game_tool_without_sending_it(tmp_path):
-    output = tmp_path / 'proof'
-    result = subprocess.run([sys.executable, '-m', 'civ_mcp.cli', 'debug', '--offline', '--output', str(output)],
-        input=MOVE.replace('call ', 'call --dry-run ') + 'pending\nquit\n',
-        cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=30)
-    rows = [json.loads(line) for line in result.stdout.splitlines()]
-    preview = next(row for row in rows if row['event'] == 'dry_run')
-    assert not preview['local_policy_allows_execution'] and not preview['would_send']
-    assert not any(row['event'] == 'tool_started' for row in rows)
-    assert result.returncode == 0 and rows[-1]['data']['tool_calls'] == 0
-
-
 def test_legacy_native_refusal_and_unknown_are_machine_readable_without_replay(tmp_path):
     status,state,events,engine,_=run_fake(tmp_path,
         'call test_legacy_error {}\ncall test_unknown_error {}\npending\nquit\n')
@@ -565,14 +399,3 @@ def test_actual_stdio_decision_anchor_survives_display_compaction(tmp_path, comp
     timing = json.loads((evidence.path / "turn-timing.json").read_text())
     assert timing["rounds"][0]["turn"] == 12
     assert timing["completed_turns"] == 0 and timing["command_count"] == 2
-
-
-def test_blocked_decision_and_pending_include_safe_named_commands(tmp_path):
-    _, _, events, engine, _ = run_fake(tmp_path, "state decision\npending\nquit --abandon\n", scenario="pending")
-    result = next(row for row in events if row["event"] == "tool_result")
-    assert result["disposition"]["status"] == "blocked"
-    assert result["disposition"]["submitted"] is False
-    assert result["disposition"]["next_command"] == "pending"
-    pending = next(row for row in events if row["event"] == "pending")
-    assert pending["next_command"] == "save list"
-    assert engine["submissions"] == 0

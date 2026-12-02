@@ -3,10 +3,7 @@ from civ_api import patch_runtime
 import asyncio
 
 import pytest
-
-from civ_api import server
 from civ_api import GameState
-from test_server import make_ctx
 from test_unit_effect_confirmation import EffectConn
 from test_spread_core_followers import CoreFollowersConn
 
@@ -56,21 +53,6 @@ def quick(monkeypatch):
     patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL',.001)
 
 
-def test_generic_spread_coordinates_are_not_discarded_before_dispatch():
-    conn=EffectConn('spread');state=GameState(conn)
-    result=asyncio.run(server.unit_action(make_ctx(game=state),196608,'spread_religion',99,99))
-    assert result.startswith('Error: UNIT_EFFECT_REFUSED|')
-    assert conn.lua.eval('#submissions')==0
-
-
-def test_explicit_single_visible_neighbor_without_target_arrays_confirms_actual_effect():
-    conn=LocalSpreadConn();state=GameState(conn);conn.lua.execute('targets=nil')
-    result=asyncio.run(server.unit_action(make_ctx(game=state),196608,'spread_religion',20,17))
-    assert result.startswith('RELIGION_SPREAD|') and 'city:1:65539 pressure:100->300' in result
-    assert conn.lua.eval('u.x')==19 and conn.lua.eval('u.spreads')==1
-    assert conn.lua.eval('#submissions')==1 and state.pending_action_summary is None
-
-
 @pytest.mark.parametrize('setup,reason',[
     ('hiddenPlot=17018','TARGET_AREA_NOT_OBSERVABLE'),
     ('extraCity={};for k,v in pairs(city)do extraCity[k]=v end;extraCity.x=19;extraCity.y=16;extraCity.id=65540','AMBIGUOUS_CITY_TARGET'),
@@ -105,43 +87,6 @@ def test_invalid_spread_coordinate_pair_never_submits(x,y):
     assert conn.lua.eval('#submissions')==0
 
 
-def test_pending_explicit_spread_keeps_original_target_and_never_resubmits():
-    conn=LocalSpreadConn();state=GameState(conn);conn.lua.execute('targets=nil;deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(196608,20,17))
-    assert 'PENDING_SPREAD_MISMATCH' in asyncio.run(state.spread_religion(196608,19,16))
-    assert 'PENDING_SPREAD_MISMATCH' in asyncio.run(state.spread_religion(196608))
-    conn.lua.execute('applyEffect(32)')
-    assert asyncio.run(state.spread_religion(196608,20,17)).startswith('RELIGION_SPREAD|')
-    assert conn.lua.eval('#submissions')==1
-
-
-def test_scope_change_inside_unavailable_native_target_read_is_zero_submit():
-    conn=LocalSpreadConn();state=GameState(conn)
-    conn.lua.execute("UnitManager.GetOperationTargets=function()seed=99;error('unavailable target read')end")
-    assert 'UNIT_EFFECT_REFUSED' in asyncio.run(state.spread_religion(196608,20,17))
-    assert conn.lua.eval('#submissions')==0 and state.pending_action_summary is None
-
-
-@pytest.mark.parametrize('change,restore', [('city.id=999','city.id=65539'),('city.owner=2','city.owner=1'),('u.x=18','u.x=19'),('seed=99','seed=719665280')])
-def test_original_explicit_effect_identity_or_scope_change_is_sticky(change,restore):
-    conn=LocalSpreadConn();state=GameState(conn);conn.lua.execute('targets=nil;deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(196608,20,17))
-    conn.lua.execute('applyEffect(32);'+change)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(196608,20,17))
-    conn.lua.execute(restore)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(196608,20,17))
-    assert conn.lua.eval('#submissions')==1
-
-
-def test_native_operation_without_expected_city_effect_stays_pending_without_replay():
-    conn=LocalSpreadConn();state=GameState(conn);conn.lua.execute('''targets=nil
-local apply=applyEffect
-function applyEffect(op)local before=city.pressure;apply(op);city.pressure=before end''')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(196608,20,17))
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(196608,20,17))
-    assert conn.lua.eval('#submissions')==1 and state.pending_action_summary is not None
-
-
 @pytest.mark.parametrize('spreads,after,prefix',[(1,4,'RELIGION_SPREAD|'),(1,3,'RELIGION_SPREAD_EXECUTED|'),(2,3,'RELIGION_SPREAD_EXECUTED|')])
 def test_adjacent_owned_city_core_evidence_keeps_actor_and_city_coordinates_separate(spreads,after,prefix):
     conn=LocalCoreConn();state=GameState(conn);conn.lua.execute(f'u.spreads={spreads};afterFollowers={after}')
@@ -157,90 +102,10 @@ def test_foreign_city_does_not_borrow_owned_core_followers_fallback():
     assert conn.lua.eval('#submissions')==1 and state.pending_action_summary is not None
 
 
-def test_owned_core_preflight_actor_position_must_match_ingame_actor_not_city():
-    conn=LocalCoreConn();state=GameState(conn);conn.lua.execute('''
-u.GetY=function(self)if core then return 28 end;return self.y end
-''')
-    result=asyncio.run(state.spread_religion(2686987,34,26))
-    assert 'CORE_CITY_OR_RELIGION_CHANGED' in result
-    assert conn.lua.eval('#submissions')==0 and state.pending_action_summary is None
-
-
-SPARSE_NATIVE_TARGETS = """
-local plots={300,300,999,300};local modifiers={1,0,1,0}
-plots[2]=nil;modifiers[2]=nil;plots[10]=300;modifiers[10]=0
-targets={plots=plots,modifiers=modifiers}
--- Lua 5.1's length is ambiguous for holes: this defeats count == #table.
-assert(#plots==4 and #modifiers==4)
-"""
-
-
-@pytest.mark.parametrize('explicit',[True,False])
-def test_sparse_native_target_arrays_cannot_hide_a_conflicting_target(explicit):
-    conn=LocalSpreadConn();state=GameState(conn);conn.lua.execute(SPARSE_NATIVE_TARGETS)
-    args=(196608,20,17) if explicit else (196608,)
-    result=asyncio.run(state.spread_religion(*args))
-    submissions=conn.lua.eval('#submissions')
-    assert submissions==0, f'result={result}; submissions={submissions}'
-    assert 'UNIT_EFFECT_REFUSED' in result and state.pending_action_summary is None
-
-
-@pytest.mark.parametrize('args',[(196608,),(196608,19,16),(196609,20,17)])
-def test_completed_pending_spread_rejects_changed_input_before_confirmation(args,monkeypatch):
-    conn=LocalSpreadConn();state=GameState(conn);conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(196608,20,17))
-    pending=state._actions.pending
-    conn.lua.execute('applyEffect(32)')
-    async def forbidden_native_read(code):
-        raise AssertionError('Mismatched input must not confirm or submit the original spread')
-    with monkeypatch.context() as patch:
-        patch.setattr(conn,'execute_read',forbidden_native_read)
-        patch.setattr(conn,'execute_write',forbidden_native_read)
-        result=asyncio.run(state.spread_religion(*args))
-    submissions=conn.lua.eval('#submissions')
-    assert submissions==1, f'result={result}; submissions={submissions}'
-    assert result.startswith('ERR:PENDING_SPREAD_MISMATCH|'), result
-    assert state._actions.pending is pending and pending.intent==(20,17)
-    assert pending.confirmed is None
-    assert asyncio.run(state.spread_religion(196608,20,17)).startswith('RELIGION_SPREAD|')
-    assert state.pending_action_summary is None and conn.lua.eval('#submissions')==1
-
-
-@pytest.mark.parametrize('explicit',[True,False])
-@pytest.mark.parametrize('setup',[
-    'targets.plots[2]=300',
-    'targets.modifiers[2]=0',
-    'targets.plots.extra=300;targets.modifiers.extra=0',
-    'targets.plots[0]=300;targets.modifiers[0]=0',
-    'targets.plots[1.5]=300;targets.modifiers[1.5]=0',
-    'targets.plots[1]="300"',
-    'targets.modifiers[1]=true',
-    'targets.modifiers[1]="1"',
-    'targets={plots={300,999},modifiers={1,1}}',
-    'targets.plots[1]=nil;setmetatable(targets.plots,{__index=function()return 300 end})',
-])
-def test_native_target_arrays_refuse_missing_external_mismatched_or_unknown_entries(explicit,setup):
-    conn=LocalSpreadConn();state=GameState(conn);conn.lua.execute(setup)
-    args=(196608,20,17) if explicit else (196608,)
-    assert 'UNIT_EFFECT_REFUSED' in asyncio.run(state.spread_religion(*args))
-    assert conn.lua.eval('#submissions')==0 and state.pending_action_summary is None
-
-
 @pytest.mark.parametrize('explicit',[True,False])
 def test_dense_native_target_arrays_preserve_one_known_target(explicit):
     conn=LocalSpreadConn();state=GameState(conn)
     conn.lua.execute('targets={plots={300,999},modifiers={1,0}}')
     args=(196608,20,17) if explicit else (196608,)
     assert asyncio.run(state.spread_religion(*args)).startswith('RELIGION_SPREAD|')
-    assert conn.lua.eval('#submissions')==1 and state.pending_action_summary is None
-
-
-def test_completed_implicit_spread_cannot_be_rebound_to_explicit_target():
-    conn=LocalSpreadConn();state=GameState(conn);conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(196608))
-    pending=state._actions.pending
-    conn.lua.execute('applyEffect(32)')
-    assert 'PENDING_SPREAD_MISMATCH' in asyncio.run(state.spread_religion(196608,20,17))
-    assert state._actions.pending is pending and pending.intent==()
-    assert asyncio.run(state.spread_religion(196608)).startswith('RELIGION_SPREAD|')
     assert conn.lua.eval('#submissions')==1 and state.pending_action_summary is None

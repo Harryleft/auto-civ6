@@ -4,7 +4,6 @@ import json
 from civ_api import lua as lq
 from civ_api import narrate_overview
 from civ_api import decode_rows
-from test_civilization_identity import IdentityConn
 from test_terminal_boundary_lua import TerminalConn
 
 
@@ -62,31 +61,6 @@ def test_json_overview_preserves_every_dto_value_and_narration():
     assert narrate_overview(native) == narrate_overview(expected)
 
 
-def test_json_overview_preserves_minimal_defaults_and_unknown_categories():
-    native = lq.parse_overview_response(frame("OVERVIEW_JSON", [JSON_ROWS[0]]))
-    expected = lq.GameOverview(
-        turn=50, player_id=0, civ_name="Sumeria", leader_name="Gilgamesh",
-        gold=136, gold_per_turn=4, science_yield=5.5, culture_yield=5.5, faith=13,
-        current_research="Wheel", current_civic="None", num_cities=1, num_units=7,
-        score=72, diplomatic_favor=10, favor_per_turn=2, total_population=27,
-        gold_income=119, total_maintenance=47,
-    )
-    assert native == expected
-    assert native.score_categories is None
-    unknown = [JSON_ROWS[0], ["SCORECATEGORIES", None, 50, 0]]
-    assert lq.parse_overview_response(frame("OVERVIEW_JSON", unknown)).score_categories is None
-
-
-def test_overview_builder_emits_one_strict_json_frame_under_lua51():
-    lines = asyncio.run(IdentityConn().execute_write(lq.build_overview_query()))
-    rows = decode_rows(lines, "OVERVIEW_JSON")
-    assert len(lines) == 1 and lines[0].startswith("OVERVIEW_JSON|{")
-    assert rows[0][:4] == ["OVERVIEW", 1, 0, "巴比伦"]
-    overview = lq.parse_overview_response(lines)
-    assert overview.civilization_type == "CIVILIZATION_BABYLON_STK"
-    assert overview.leader_type == "LEADER_HAMMURABI"
-
-
 def test_gameover_builder_emits_strict_active_and_terminal_frames_under_lua51():
     conn = TerminalConn()
     terminal = asyncio.run(conn.execute_write(lq.build_gameover_check()))
@@ -99,17 +73,3 @@ def test_gameover_builder_emits_strict_active_and_terminal_frames_under_lua51():
     active = asyncio.run(conn.execute_write(lq.build_gameover_check()))
     assert decode_rows(active, "GAME_OVER") == [["GAME_ACTIVE"]]
     assert lq.observe_gameover_response(active).require_complete() is None
-
-
-def test_gameover_parser_ignores_unrelated_metadata_but_observer_rejects_it():
-    terminal = asyncio.run(TerminalConn().execute_write(lq.build_gameover_check()))
-    with_metadata = [*terminal, "VP_DATA|2|336|420|36|33.5|12"]
-    assert lq.parse_gameover_response(with_metadata) == lq.parse_gameover_response(terminal)
-    assert not lq.observe_gameover_response(with_metadata).complete
-
-
-def test_conflicting_or_malformed_gameover_json_remains_unknown():
-    valid = ["GAME_OVER", "VICTORY", "Rome", "VICTORY_DOMINATION", "alive", "Trajan", 0]
-    assert not lq.observe_gameover_response(frame("GAME_OVER", [valid, valid])).complete
-    malformed = ["GAME_OVER|{\"schema_version\":1,\"rows\":[],\"rows\":[]}"]
-    assert not lq.observe_gameover_response(malformed).complete

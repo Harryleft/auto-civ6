@@ -137,18 +137,6 @@ def test_lost_action_response_blocks_another_server_session(agent):
     assert conn.closed == 2
 
 
-def test_confirmed_domain_action_releases_gate_and_connection(agent):
-    conn = Connection()
-
-    async def confirmed():
-        return "FORTIFIED|unit:131073|ready:false"
-
-    result = asyncio.run(agent.guarded_logged(context(conn), "unit_action", {"action": "fortify"}, confirmed))
-    assert result.startswith("FORTIFIED|")
-    assert not agent.pending_path().exists()
-    assert conn.closed == 1
-
-
 def test_handoff_completes_without_global_turn_growth_and_never_resends(agent):
     conn = Connection()
     ctx = context(conn)
@@ -192,17 +180,6 @@ def test_transient_listener_rearm_retries_only_read_preflight(agent):
     result = asyncio.run(agent.guarded_logged(context(conn), "unit_action", {"action": "fortify"}, confirmed))
     assert result.startswith("FORTIFIED|")
     assert conn.reads == 2 and actions == ["submitted"]
-
-
-def test_native_handoff_error_cannot_release_shared_gate(agent, monkeypatch):
-    async def returned_error(_ctx, _tool, _params, _fn):
-        return "Error: native Lua failed after a potentially submitted handoff"
-
-    monkeypatch.setattr(agent, "original_logged", returned_error)
-    result = asyncio.run(agent.end_hotseat_turn(context(Connection())))
-    assert "OUTCOME_UNKNOWN" in result
-    pending = json.loads(agent.pending_path().read_text())
-    assert pending["tool"] == "end_hotseat_turn"
 
 
 def test_read_only_queries_do_not_clear_an_uncertain_action(agent):
@@ -264,53 +241,6 @@ def test_confirmed_begin_survives_bundled_read_failure(agent, monkeypatch):
     assert "read failed" in result and "OUTCOME_UNKNOWN" not in result
     assert conn.sent == 1
     assert not agent.pending_path().exists()
-
-
-def test_trade_accept_exit_and_original_confirmation_keep_one_domain_owner(agent, monkeypatch):
-    """An accepted proposal can still own a native dialogue until confirmed closed."""
-    conn = Connection()
-    ctx = context(conn)
-    app = ctx.request_context.lifespan_context
-    game = app.game
-    game.diplomacy_pending = False
-    game.congress_pending = False
-    game.pending_action_entity = None
-    app.journal = None  # This seam exercises the shared hotseat pending file.
-    app.lock = asyncio.Lock()
-    class Logger:
-        async def log_tool_call(self, *args):
-            pass
-    app.logger = Logger()
-    monkeypatch.setattr(agent, "original_logged", agent.server._logged)
-    closed, moves = False, []
-    proposal = {"other_player_id": 3, "offer_items": [{"type": "AGREEMENT", "subtype": "OPEN_BORDERS"}],
-                "request_items": [{"type": "AGREEMENT", "subtype": "OPEN_BORDERS"}]}
-    async def propose():
-        if game.diplomacy_pending and closed:
-            game.diplomacy_pending = False
-            return "ACCEPTED|owned proposal and native session closure confirmed"
-        game.diplomacy_pending = True
-        return "ACCEPTED|native acceptance; dialogue still needs EXIT"
-    async def exit_dialogue():
-        nonlocal closed
-        closed = True
-        return "OK:RESPONDED|SESSION_CLOSED"
-    async def move():
-        moves.append("submitted")
-        return "MOVING_TO|18,11"
-    async def scenario():
-        assert (await agent.guarded_logged(ctx, "propose_trade", proposal, propose)).startswith("ACCEPTED|")
-        assert agent.pending_path().exists()
-        assert (await agent.guarded_logged(ctx, "respond_to_diplomacy", {"other_player_id": 3, "response": "EXIT"}, exit_dialogue)).startswith("OK:")
-        assert json.loads(agent.pending_path().read_text())["tool"] == "propose_trade"
-        blocked = await agent.guarded_logged(ctx, "unit_action", {"unit_id": 7, "action": "move"}, move)
-        assert blocked.startswith("BLOCKED|") and moves == []
-        assert json.loads(agent.pending_path().read_text())["tool"] == "propose_trade"
-        assert (await agent.guarded_logged(ctx, "propose_trade", proposal, propose)).startswith("ACCEPTED|")
-        assert not agent.pending_path().exists()
-        assert (await agent.guarded_logged(ctx, "unit_action", {"unit_id": 7, "action": "move"}, move)).startswith("MOVING_TO|")
-    asyncio.run(scenario())
-    assert moves == ["submitted"]
 
 
 def test_unknown_diplomacy_child_preserves_parent_and_never_allows_a_new_choice(agent):

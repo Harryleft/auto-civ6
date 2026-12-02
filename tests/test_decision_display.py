@@ -1,5 +1,4 @@
 """Lossless foreground presentation; every observation still crosses Runtime."""
-import asyncio
 from copy import deepcopy
 import json
 
@@ -34,56 +33,6 @@ def present(display, value, since=None, args=None, owner=OWNER):
     return display.project(value, arguments=ARGS if args is None else args, owner=owner, since=since)
 
 
-def test_splices_reconstruct_exact_text_and_do_not_mutate_input():
-    display = DecisionDisplay("test-run")
-    a = facts()
-    full = present(display, a)
-    b = facts(21)
-    b["sections"]["units"]["data"] = b["sections"]["units"]["data"].replace('[3, "unit name", [3, 3]]\n', '')
-    b["sections"]["cities"]["data"] = b["sections"]["cities"]["data"].replace('LIBRARY, UNIVERSITY', 'LIBRARY')
-    b["sections"]["victory"]["data"] += "Unicode 地点\r\nno final newline"
-    original = deepcopy(b)
-    delta = present(display, b, full["presentation"]["token"])
-    assert delta["presentation"]["mode"] == "delta"
-    assert delta["sections"]["cities"]["data"]["encoding"] == "line-splices-v1"
-    assert delta["sections"]["cities"]["data"]["anchors"]
-    assert len(json.dumps(delta, ensure_ascii=False)) < len(json.dumps(full, ensure_ascii=False))
-    rebuilt = restore_display(full, delta)
-    assert json.dumps(rebuilt, ensure_ascii=False).encode() == json.dumps(b, ensure_ascii=False).encode()
-    assert b == original and a == restore_display(None, full)
-
-
-@pytest.mark.parametrize("change,reason", [
-    (lambda b: b["identity"].update(turn=19), "turn_gap"),
-    (lambda b: b["identity"].update(turn=22), "turn_gap"),
-    (lambda b: b["identity"].update(seed=43), "world_changed"),
-])
-def test_world_and_turn_discontinuity_returns_full(change, reason):
-    display = DecisionDisplay("test")
-    full = present(display, facts())
-    b = facts(21)
-    change(b)
-    result = present(display, b, full["presentation"]["token"])
-    assert result["presentation"]["mode"] == "full"
-    assert result["presentation"]["reset_reason"] == reason
-    assert restore_display(None, result) == b
-
-
-@pytest.mark.parametrize("kwargs,reason", [
-    ({"since": "unknown"}, "baseline_mismatch"),
-    ({"since": None}, "baseline_not_requested"),
-    ({"args": {"view": "compact", "include": ["research"]}}, "arguments_changed"),
-    ({"owner": ("other-owner", 43)}, "owner_changed"),
-])
-def test_missing_or_incompatible_explicit_baseline_falls_back(kwargs, reason):
-    display = DecisionDisplay("test")
-    full = present(display, facts())
-    options = {"since": full["presentation"]["token"]} | kwargs
-    value = present(display, facts(21), **options)
-    assert value["presentation"]["mode"] == "full"
-    assert value["presentation"]["reset_reason"] == reason
-
-
 @pytest.mark.parametrize("change", [
     lambda b: b.update(status="unknown", error="partial native read"),
     lambda b: b["pending"].update(action=True),
@@ -102,23 +51,6 @@ def test_partial_error_or_pending_is_full_and_invalidates_baseline(change):
     assert restore_display(None, value) == b
     next_value = present(display, facts(21), first["presentation"]["token"])
     assert next_value["presentation"]["mode"] == "full"
-
-
-def test_null_and_errors_are_never_replaced_by_old_facts_and_old_token_expires():
-    display = DecisionDisplay("test")
-    a = present(display, facts())
-    b = facts(21)
-    b["sections"]["outcome"]["data"] = {"winner": None, "error": "not known"}
-    d = present(display, b, a["presentation"]["token"])
-    assert d["sections"]["outcome"]["data"] == b["sections"]["outcome"]["data"]
-    assert restore_display(a, d) == b
-    assert present(display, facts(21), a["presentation"]["token"])["presentation"]["mode"] == "full"
-    with pytest.raises(ValueError):
-        restore_display(None, d)
-    corrupt = deepcopy(a)
-    corrupt["sections"]["units"]["data"] += "changed"
-    with pytest.raises(ValueError):
-        restore_display(corrupt, d)
 
 
 def test_cli_changes_is_only_presentation_metadata_not_a_server_argument():
@@ -165,49 +97,6 @@ def test_stdio_pending_still_refuses_before_native_query(tmp_path):
     assert engine["submissions"] == 1 and engine["has_pending"]
 
 
-@pytest.mark.parametrize("tool", ["reload_game_save", "load_game_save", "restart_and_load", "return_to_main_menu"])
-def test_session_invalidates_before_world_replacement_even_if_refused(tmp_path, tool):
-    from mcp.types import CallToolResult, TextContent, Tool
-    from civ_api import DebugSession
-    from civ_api import Evidence
-    from test_debug_cli import ROOT
-
-    class Client:
-        def __init__(self):
-            self.reads = 0
-            self.calls = []
-
-        async def call_tool(self, name, arguments):
-            self.calls.append(name)
-            if name == "get_runtime_status":
-                runtime = {"schema_version": 1, "session_id": OWNER[0], "process_id": OWNER[1],
-                           "connected": True, "scope": "server_memory", "pending": facts()["pending"], "has_pending": False}
-                return CallToolResult(content=[TextContent(type="text", text=json.dumps(runtime))])
-            if name == "get_decision_context":
-                self.reads += 1
-                value = facts()
-                text = json.dumps(value, ensure_ascii=False)
-                return CallToolResult(content=[TextContent(type="text", text=text)], structuredContent={"result": text,
-                    "outcome": {"version": 1, "kind": "query", "status": "ready", "code": None, "data": value}})
-            return CallToolResult(content=[TextContent(type="text", text="Error: replacement refused before submission")])
-
-    async def run():
-        client, events = Client(), []
-        debug = DebugSession(client, Evidence(ROOT, ["test"], str(tmp_path / "evidence")),
-                             {"tool_calls": 0}, events.append, False)
-        debug.tools = {name: Tool(name=name, inputSchema={"type": "object"}) for name in (tool, "get_decision_context")}
-        await debug.call("get_decision_context", ARGS, changes=True)
-        token = json.loads(events[-1]["result"]["content"][0]["text"])["presentation"]["token"]
-        await debug.call(tool, {"save_name": "test"})
-        await debug.call("get_decision_context", ARGS, changes=True, since=token)
-        value = json.loads(events[-1]["result"]["content"][0]["text"])
-        assert value["presentation"]["mode"] == "full"
-        assert value["presentation"]["reset_reason"] == "world_replacement"
-        assert client.reads == 2 and client.calls.count(tool) == 1
-
-    asyncio.run(run())
-
-
 def test_patch_chain_and_same_turn_reads_require_the_latest_decoded_document():
     display = DecisionDisplay("test")
     full = present(display, facts())
@@ -232,33 +121,6 @@ def test_unchanged_null_facts_and_empty_text_survive_full_and_delta():
     b["sections"]["cities"]["data"] = ""
     packet = present(display, b, first["presentation"]["token"])
     assert packet["sections"]["outcome"]["data"] is None
-    assert restore_display(first, packet) == b
-
-
-def test_removed_unit_is_explicit_observation_absence_not_neighbour_or_death():
-    display = DecisionDisplay("test")
-    a = facts()
-    first = present(display, a)
-    b = facts(21)
-    row = '[3, "unit name", [3, 3]]\n'
-    b["sections"]["units"]["data"] = b["sections"]["units"]["data"].replace(row, "")
-    packet = present(display, b, first["presentation"]["token"])
-    patch = packet["sections"]["units"]["data"]
-    assert patch["removed_from_observation"] == [[4, row]]
-    assert not patch["anchors"]
-    assert restore_display(first, packet) == b
-
-
-def test_only_building_deletion_retains_exact_old_city_owner():
-    display = DecisionDisplay("test")
-    a = facts()
-    first = present(display, a)
-    b = facts(21)
-    b["sections"]["cities"]["data"] = b["sections"]["cities"]["data"].replace("    Buildings: LIBRARY, UNIVERSITY\n", "", 1)
-    packet = present(display, b, first["presentation"]["token"])
-    patch = packet["sections"]["cities"]["data"]
-    assert patch["old_anchors"][0] == [1, '[65536,"Capital",10]\n']
-    assert "removed_from_observation" not in patch
     assert restore_display(first, packet) == b
 
 

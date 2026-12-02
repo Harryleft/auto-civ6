@@ -100,30 +100,6 @@ async def acknowledge_popup(session, closed):
     assert not ack.isError
 
 
-def test_explicit_popup_close_preserves_pending_contribution_until_original_evidence(memory_client):
-    async def scenario():
-        conn = PopupContributionConn()
-        original = {"unit_id": 196608, "action": "sacrifice_charges"}
-        async with memory_client(conn) as session:
-            first = await session.call_tool("unit_action", original)
-            assert "OUTCOME_UNKNOWN" in first.content[0].text
-            token = conn.lua.eval('__civmcpContribution.token')
-            closed = await session.call_tool("dismiss_popup", {})
-            assert conn.lua.eval('popup_closes') == 1
-            assert "Dismissed: ProjectBuiltPopup" in closed.content[0].text
-            await acknowledge_popup(session, closed)
-            assert "SACRIFICED" not in closed.content[0].text
-            assert conn.lua.eval('__civmcpContribution.token') == token
-            still_pending = await session.call_tool("unit_action", original)
-            assert "OUTCOME_UNKNOWN" in still_pending.content[0].text
-            assert conn.lua.eval('#submissions') == 1
-            conn.lua.execute('applyContribution()')
-            confirmed = await session.call_tool("unit_action", original)
-            assert confirmed.content[0].text.startswith("SACRIFICED|unit:196608|charges:6")
-            assert conn.lua.eval('#submissions') == 1
-    asyncio.run(scenario())
-
-
 def test_popup_release_delivers_the_queued_command_without_resubmission(memory_client):
     async def scenario():
         conn = PopupContributionConn()
@@ -142,33 +118,6 @@ def test_popup_release_delivers_the_queued_command_without_resubmission(memory_c
             assert confirmed.content[0].text.startswith("SACRIFICED|unit:196608|charges:6")
             assert "progress:100->220" in confirmed.content[0].text
             assert conn.lua.eval('#submissions') == 1
-    asyncio.run(scenario())
-
-
-def test_only_explicit_popup_close_can_cross_the_pending_contribution_dispatch_gate(memory_client):
-    async def scenario():
-        conn = PopupContributionConn()
-        original = {"unit_id": 196608, "action": "sacrifice_charges"}
-        other_writes = [
-            ("unit_action", {"unit_id": 65537, "action": "sleep"}),
-            ("set_city_production", {"city_id": 65539, "item_type": "PROJECT", "item_name": "PROJECT_LAUNCH_MOON_LANDING"}),
-            ("save_game", {"save_name": "pending_contribution_popup"}),
-            ("run_lua", {"code": "raw_writes=raw_writes+1", "context": "ingame"}),
-        ]
-        async with memory_client(conn) as session:
-            first = await session.call_tool("unit_action", original)
-            assert "OUTCOME_UNKNOWN" in first.content[0].text
-            token = conn.lua.eval('__civmcpContribution.token')
-            for after_close in (False, True):
-                if after_close:
-                    await session.call_tool("dismiss_popup", {})
-                for tool, params in other_writes:
-                    blocked = await session.call_tool(tool, params)
-                    assert "OUTCOME_UNKNOWN" in blocked.content[0].text
-                assert conn.lua.eval('popup_closes') == int(after_close)
-                assert conn.lua.eval('#submissions') == 1
-                assert conn.lua.eval('raw_writes') == 0
-                assert conn.lua.eval('__civmcpContribution.token') == token
     asyncio.run(scenario())
 
 

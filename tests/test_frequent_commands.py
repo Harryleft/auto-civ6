@@ -1,7 +1,5 @@
 """Historical high-frequency commands checked against real MCP input schemas."""
 
-import json
-
 import pytest
 from jsonschema import Draft202012Validator
 

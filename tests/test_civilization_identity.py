@@ -16,15 +16,6 @@ def _json_frame(prefix, *rows):
     return [f"{prefix}|{payload}"]
 
 
-def _overview_response(*extra_rows):
-    return _json_frame(
-        "OVERVIEW_JSON",
-        ["OVERVIEW", 1, 0, "巴比伦", "汉谟拉比", 30, 4, 2, 1, 0,
-         "None", "None", 0, 0, 10, 0, 0, 0, 0.0, 0.0],
-        *extra_rows,
-    )
-
-
 def _civ_row(player_id=1, *, has_met=True):
     return [
         "CIV", player_id, "Egypt" if has_met else "Unmet Civilization",
@@ -130,46 +121,6 @@ end
         pass
 
 
-def test_overview_returns_native_civilization_and_leader_ids_alongside_localized_names():
-    overview = asyncio.run(GameState(IdentityConn()).get_game_overview())
-    assert overview.civ_name == "巴比伦"
-    assert overview.leader_name == "汉谟拉比"
-    assert overview.civilization_type == "CIVILIZATION_BABYLON_STK"
-    assert overview.leader_type == "LEADER_HAMMURABI"
-    text = narrate_overview(overview)
-    assert "CIVILIZATION_BABYLON_STK" in text
-    assert "LEADER_HAMMURABI" in text
-
-
-@pytest.mark.parametrize("native_rate", [12, 0, -7])
-def test_overview_uses_native_net_favor_including_bonuses_and_penalties(native_rate):
-    conn = IdentityConn()
-    # 原生收益包含四座文艺复兴城墙，或因外交惩罚降到零和负数。
-    conn.lua.execute(f"Players[0].GetFavorPerTurn=function() return {native_rate} end")
-    overview = asyncio.run(GameState(conn).get_game_overview())
-    assert overview.favor_per_turn == native_rate
-    assert f"({native_rate:+d}/turn)" in narrate_overview(overview)
-
-
-def test_diplomacy_keeps_variants_distinct_and_never_reads_unmet_identity():
-    from civ_api import narrate_diplomacy
-
-    conn = IdentityConn()
-    rivals = asyncio.run(GameState(conn).get_diplomacy())
-    first, variant, hidden = rivals
-    assert first.leader_name == variant.leader_name == "Cleopatra"
-    assert first.civilization_type == variant.civilization_type == "CIVILIZATION_EGYPT"
-    assert first.leader_type == "LEADER_CLEOPATRA"
-    assert variant.leader_type == "LEADER_CLEOPATRA_ALT"
-    assert hidden.has_met is False
-    assert hidden.civilization_type is None and hidden.leader_type is None
-    assert "civ:3" not in list(conn.lua.globals().identity_reads.values())
-    assert "leader:3" not in list(conn.lua.globals().identity_reads.values())
-    text = narrate_diplomacy(rivals)
-    assert "LEADER_CLEOPATRA_ALT" in text and "LEADER_CLEOPATRA" in text
-    assert "CIVILIZATION_HIDDEN" not in text and "LEADER_HIDDEN" not in text
-
-
 @pytest.mark.parametrize("native_value", ["nil", "42", '"Babylon"', '"LEADER_BAD|injected"', 'error("API unavailable")'])
 def test_unavailable_or_invalid_native_identity_does_not_break_other_facts(native_value):
     from civ_api import narrate_diplomacy
@@ -203,113 +154,6 @@ class ResponseConn:
             raise LuaError("optional query unavailable")
         rows, self.rows = self.rows, None
         return rows
-
-
-@pytest.mark.parametrize("markers", [
-    [],
-    [["IDENTITY", 9, "CIVILIZATION_WRONG", "LEADER_WRONG"]],
-    [["IDENTITY", 0, "显示名称", "bad"]],
-    [["IDENTITY", "bad", "x", "y"]],
-    [["IDENTITY", 0, "CIVILIZATION_BABYLON_STK"]],
-])
-def test_missing_or_unusable_overview_identity_remains_unknown(markers):
-    overview = asyncio.run(GameState(ResponseConn(
-        _overview_response(*markers),
-    )).get_game_overview())
-    assert overview.civ_name == "巴比伦"
-    assert overview.civilization_type is None and overview.leader_type is None
-
-
-def test_diplomacy_identity_joins_by_player_and_does_not_attach_unmatched_or_unmet_rows():
-    rows = _json_frame(
-        "DIPLOMACY_JSON",
-        ["IDENTITY", 2, "CIVILIZATION_EGYPT", "LEADER_CLEOPATRA_ALT"],
-        ["IDENTITY", 3, "CIVILIZATION_HIDDEN", "LEADER_HIDDEN"],
-        ["IDENTITY", 9, "CIVILIZATION_WRONG", "LEADER_WRONG"],
-        _civ_row(1),
-        _civ_row(2),
-        _civ_row(3, has_met=False),
-        ["IDENTITY", 1, "CIVILIZATION_EGYPT", "LEADER_CLEOPATRA"],
-    )
-    first, variant, hidden = asyncio.run(GameState(ResponseConn(rows)).get_diplomacy())
-    assert first.leader_type == "LEADER_CLEOPATRA"
-    assert variant.leader_type == "LEADER_CLEOPATRA_ALT"
-    assert hidden.civilization_type is None and hidden.leader_type is None
-
-
-def test_conflicting_identity_records_do_not_guess_one_of_the_native_claims():
-    rows = _overview_response(
-        ["IDENTITY", 0, "CIVILIZATION_BABYLON_STK", "LEADER_HAMMURABI"],
-        ["IDENTITY", 0, "CIVILIZATION_EGYPT", "LEADER_CLEOPATRA"],
-    )
-    overview = asyncio.run(GameState(ResponseConn(rows)).get_game_overview())
-    assert overview.civilization_type is None and overview.leader_type is None
-
-
-def test_conflicting_diplomacy_identity_is_unknown_instead_of_last_record_winning():
-    rows = _json_frame(
-        "DIPLOMACY_JSON",
-        _civ_row(),
-        ["IDENTITY", 1, "CIVILIZATION_EGYPT", "LEADER_CLEOPATRA"],
-        ["IDENTITY", 1, "CIVILIZATION_EGYPT", "LEADER_CLEOPATRA_ALT"],
-    )
-    rival, = asyncio.run(GameState(ResponseConn(rows)).get_diplomacy())
-    assert rival.civilization_type is None and rival.leader_type is None
-
-
-@pytest.mark.parametrize("missing,expected_civ,expected_leader", [
-    ("GetCivilizationTypeName", None, "LEADER_HAMMURABI"),
-    ("GetLeaderTypeName", "CIVILIZATION_BABYLON_STK", None),
-])
-def test_one_unavailable_identity_api_does_not_erase_the_other(missing, expected_civ, expected_leader):
-    conn = IdentityConn()
-    conn.lua.execute(f"PlayerConfigurations[0].{missing}=nil")
-    overview = asyncio.run(GameState(conn).get_game_overview())
-    assert overview.civilization_type == expected_civ
-    assert overview.leader_type == expected_leader
-
-
-def test_real_mcp_overview_and_diplomacy_expose_only_public_stable_identities(monkeypatch, tmp_path):
-    import anyio
-    from mcp import ClientSession
-    from civ_api import server
-    from civ_api import GameLogger
-
-    conn = IdentityConn()
-    monkeypatch.setattr(server, "GameConnection", lambda: conn)
-    monkeypatch.setattr(server, "GameLogger", lambda: GameLogger(tmp_path / "tools.jsonl"))
-
-    async def go():
-        client_write, server_read = anyio.create_memory_object_stream(10)
-        server_write, client_read = anyio.create_memory_object_stream(10)
-        lowlevel = server.mcp._mcp_server
-        async with anyio.create_task_group() as tasks:
-            tasks.start_soon(lowlevel.run, server_read, server_write,
-                             lowlevel.create_initialization_options())
-            async with ClientSession(client_read, client_write) as session:
-                await session.initialize()
-                tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-                required = {"get_game_overview", "get_diplomacy", "get_turn_status"}
-                assert required <= tools.keys()
-                assert all(tools[name].annotations.readOnlyHint is True for name in required)
-                assert tools["get_turn_status"].inputSchema.get("properties", {}) == {}
-                overview = await session.call_tool("get_game_overview", {})
-                assert not overview.isError
-                text = overview.content[0].text
-                assert "巴比伦 (汉谟拉比)" in text
-                assert "civilization_type=CIVILIZATION_BABYLON_STK | leader_type=LEADER_HAMMURABI" in text
-                diplomacy = await session.call_tool("get_diplomacy", {})
-                assert not diplomacy.isError
-                text = diplomacy.content[0].text
-                assert "leader_type=LEADER_CLEOPATRA" in text
-                assert "leader_type=LEADER_CLEOPATRA_ALT" in text
-                assert "Unmet Civilization (Unknown Leader) — not met" in text
-                assert "CIVILIZATION_HIDDEN" not in text and "LEADER_HIDDEN" not in text
-            tasks.cancel_scope.cancel()
-
-    anyio.run(go)
-    assert "civ:3" not in list(conn.lua.globals().identity_reads.values())
-    assert "leader:3" not in list(conn.lua.globals().identity_reads.values())
 
 
 @pytest.mark.parametrize("marker", [

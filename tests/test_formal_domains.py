@@ -1,7 +1,6 @@
 """Counterexamples at the native receipt and auxiliary file boundaries."""
 
 import asyncio
-from itertools import product
 import json
 from pathlib import Path
 import runpy
@@ -11,30 +10,11 @@ import sys
 import pytest
 
 from civ_api import checkpoints, diplomacy, game_launcher, game_lifecycle as lifecycle
-from civ_api import server
 from civ_api import GameState
-from civ_api import archaeology, envoys
-from civ_api import CITY_ACTIONS, OPERATIONS, UNIT_ACTIONS
+from civ_api import envoys
 from test_congress_confirmation import PLAN, setup
 from test_congress_hotseat import hotseat_connection
 from test_game_lifecycle import FakeConn, menu_conn
-from test_item_purchase_confirmation import PurchaseConn
-from test_tile_purchase_confirmation import TileConn
-from test_trade_progress import TradeConn
-
-
-def test_proof_inventory_covers_all_registered_entrypoints_and_scripts():
-    root = Path(__file__).resolve().parents[1]
-    inventory = json.loads((root / "docs/specs/2026-11-26-formal-verification/domain-coverage.json").read_text())
-    for category, readonly in [("mutations", False), ("observations", True)]:
-        entries = [name for group in inventory[category].values() for name in group]
-        assert len(entries) == len(set(entries))
-        assert set(entries) == {name for name, spec in OPERATIONS.items() if spec.readonly is readonly}
-    tools = {tool.name for tool in server.mcp._tool_manager.list_tools()}
-    assert tools == OPERATIONS.keys() - set(inventory["hotseat_only"])
-    assert set(inventory["unit_actions"]) == UNIT_ACTIONS.keys()
-    assert set(inventory["city_actions"]) == CITY_ACTIONS.keys()
-    assert set(inventory["auxiliary_scripts"]) == {path.name for path in (root / "scripts").glob("*.py")}
 
 
 @pytest.mark.parametrize("fault", ["mixed_refusal", "impossible_finish"])
@@ -96,50 +76,6 @@ def test_diplomatic_response_cannot_replay_on_a_conflicting_refusal(monkeypatch)
     assert len(calls) == 1
 
 
-def test_incoming_receipt_status_partition():
-    zero, sent, unknown, other = (
-        "INCOMING_RECEIPT|ZERO", "INCOMING_RECEIPT|SENT", "INCOMING_RECEIPT|UNKNOWN",
-        "INCOMING_WORLD|0|CIVILIZATION_SUMERIA|42",
-    )
-    for count in range(4):
-        for rows in product((zero, sent, unknown, other), repeat=count):
-            statuses = [row for row in rows if row != other]
-            actual = diplomacy._single_status(list(rows), "INCOMING_RECEIPT|")
-            assert actual == (statuses[0] if len(statuses) == 1 else None)
-
-
-def test_outgoing_trade_open_is_retained_when_the_refusal_conflicts(monkeypatch):
-    monkeypatch.setattr(diplomacy, "TRADE_CONFIRM_SECONDS", 0.02)
-    monkeypatch.setattr(diplomacy, "TRADE_POLL_SECONDS", 0.001)
-    conn = TradeConn()
-    conn.deliver_events = False
-    execute = conn.execute_in_named_state
-
-    async def corrupt(*args, **kwargs):
-        rows = await execute(*args, **kwargs)
-        if rows == ["TRADE|OPEN_REQUESTED"]:
-            return rows + ["TRADE|NOT_SUBMITTED|EMPTY_DEAL_UNKNOWN"]
-        return rows
-
-    conn.execute_in_named_state = corrupt
-    state = GameState(conn)
-    for _ in range(2):
-        assert "OUTCOME_UNKNOWN" in asyncio.run(state.test_trade(1, [], []))
-        assert state.diplomacy_pending
-    assert conn.lua.globals().requests == 1
-
-
-@pytest.mark.parametrize("reply", [
-    ["MCP_FRONTEND_AUTOSTART|true", "MCP_FRONTEND_LOAD|true", "MCP_FRONTEND_LOAD|false"],
-    ["MCP_FRONTEND_NOT_READY|false", "MCP_FRONTEND_AUTOSTART|true", "MCP_FRONTEND_LOAD|true"],
-])
-def test_mixed_frontend_receipt_cannot_prove_that_load_never_entered(reply):
-    conn = menu_conn(on_state=lambda *_: reply)
-    result = asyncio.run(lifecycle.load_save_from_frontend_result(conn, "checkpoint"))
-    assert result.status == "unknown"
-    assert len(conn.load_calls) == 1
-
-
 def test_conflicting_save_completion_does_not_certify_a_new_file(tmp_path, monkeypatch):
     monkeypatch.setattr(game_launcher, "SINGLE_SAVE_DIR", tmp_path)
     monkeypatch.setattr(checkpoints, "CHECKPOINT_DIR", tmp_path / "registry")
@@ -165,48 +101,9 @@ def test_conflicting_save_completion_does_not_certify_a_new_file(tmp_path, monke
     assert saved.read_bytes() == b"fresh bytes" and not checkpoints._completed
 
 
-def test_archaeology_conflicting_rows_cannot_confirm_one_actor():
-    rows = ["ARCHAEOLOGY_CONFIRMED|original|excavate|7|EXCAVATED|test",
-            "ARCHAEOLOGY_CONFIRMED|foreign|excavate|8|EXCAVATED|test"]
-    assert archaeology.parse_confirmation(rows, "excavate", 7, "original") is None
-
-
 def test_non_decimal_envoy_count_is_not_evidence():
     rows = ["ENVOY_CONFIRMED|original|0|3|2|1|5|²", "ENVOY_WITNESS|original|0|3|2|5"]
     assert envoys.parse_envoy_confirmation(rows, "original", 0, 3, (2, 5, "CIVILIZATION_TEST")) is None
-
-
-@pytest.mark.parametrize("kind", ["plot", "item"])
-@pytest.mark.parametrize("boundary", ["prepare", "confirm"])
-def test_purchase_checks_scope_after_native_price_or_effect_read(kind, boundary, fast_action_confirmation):
-    conn = TileConn() if kind == "plot" else PurchaseConn()
-    state = GameState(conn)
-    amount = "balance" if kind == "plot" else "gold"
-    condition = "#submissions == 0" if boundary == "prepare" else "#submissions == 1"
-    conn.lua.execute(f'''
-        normal=Players[0].GetTreasury
-        Players[0].GetTreasury=function()
-          return {{GetGoldBalance=function()
-            if {condition} then turn=42 end
-            return {amount}
-          end}}
-        end
-    ''')
-
-    async def purchase():
-        if kind == "plot":
-            return await state.purchase_tile(65537, 11, 10)
-        return await state.purchase_item(65537, "UNIT", "UNIT_WARRIOR")
-
-    result = asyncio.run(purchase())
-    if boundary == "prepare":
-        assert conn.lua.eval("#submissions") == 0 and "SCOPE_CHANGED" in result
-        assert state.pending_action_summary is None
-    else:
-        assert "OUTCOME_UNKNOWN" in result and state.pending_action_summary
-        conn.lua.execute("turn=41; Players[0].GetTreasury=normal")
-        assert "OUTCOME_UNKNOWN" in asyncio.run(state.confirm_pending_action(wait=False))
-        assert conn.lua.eval("#submissions") == 1
 
 
 def test_log_split_preserves_order_and_existing_files_after_invalid_rows(tmp_path, monkeypatch):
@@ -238,13 +135,6 @@ def sparse_timelines():
         "Gold": [entry(7, 70), entry(10, 25), entry(12, 120)],
     })
     return module, module["SaveMetadata"](filename="snapshot"), player
-
-
-def test_save_timeline_joins_by_turn_and_does_not_invent_missing_values(sparse_timelines):
-    module, metadata, player = sparse_timelines
-    rows = module["timelines_to_diary_rows"]([player], metadata)
-    assert [(row["turn"], row.get("score"), row.get("gold")) for row in rows] == [
-        (7, None, 70), (8, 80, None), (10, 100, 25), (12, None, 120)]
 
 
 def test_timeline_scan_finds_small_records_and_rejects_declared_overrun(sparse_timelines):

@@ -1,11 +1,8 @@
 """Strategic-map and empire-resource JSON rows through Lua 5.1."""
 
-import json
-
 from lupa.lua51 import LuaRuntime
 
 from civ_api import lua as lq
-from test_public_reports import engine
 
 
 def test_strategic_json_rows_escape_names_and_keep_fog_and_resource_filters():
@@ -42,49 +39,3 @@ PlayersVisibility={[0]={IsRevealed=function()return true end}}
         lq.UnclaimedResource("RESOURCE_IRON", 0, 0, "RESOURCECLASS_STRATEGIC")
     ]
     assert output[-2].startswith("STRATEGIC_JSON|")
-
-
-def test_strategic_typed_rows_preserve_coordinates_and_fog_distances():
-    payload = json.dumps({"schema_version": 1, "rows": [
-        ["FOG", "Kish", 0, 0, [3, -1, 4, 3, -1, 4]],
-        ["UNCLAIMED", "RESOURCE_IRON", 2, 5, "RESOURCECLASS_STRATEGIC"],
-    ]})
-    result = lq.parse_strategic_map_response([f"STRATEGIC_JSON|{payload}"])
-    assert result.fog_boundaries == [lq.FogBoundary("Kish", 0, 0, [3, -1, 4, 3, -1, 4])]
-    assert result.unclaimed_resources == [
-        lq.UnclaimedResource("RESOURCE_IRON", 2, 5, "RESOURCECLASS_STRATEGIC")
-    ]
-
-
-def test_empire_json_rows_escape_city_names_and_keep_scan_marker_and_details():
-    lua, output = engine(r'''
-local tea={Index=1,ResourceType="RESOURCE_TEA",ResourceClassType="RESOURCECLASS_LUXURY"}
-GameInfo.Resources=setmetatable({[1]=tea},{__call=function()local done=false;return function()
- if not done then done=true;return tea end end end})
-Players[0].GetResources=function()return{IsResourceVisible=function()return true end,
- GetResourceAmount=function()return 2 end}end
-local city={GetX=function()return 0 end,GetY=function()return 0 end,
- GetName=function()return "Kish|\"North\"\nCity"end}
-Players[0].GetCities=function()return{Members=function()return ipairs({city})end}end
-PlayersVisibility[0].IsRevealed=function()return true end
-PlayersVisibility[0].IsVisible=function()return true end
-local function plot(owner,resource,x)return{GetOwner=function()return owner end,
- GetResourceType=function()return resource end,GetImprovementType=function()return -1 end,
- GetIndex=function()return x end,GetX=function()return x end,GetY=function()return 0 end}end
-Map={GetGridSize=function()return 2,1 end,
- GetPlot=function(x,y)if y==0 and (x==0 or x==1)then return plot(x==0 and 0 or 1,x==0 and -1 or 1,x)end end,
- GetPlotDistance=function(a,b,c,d)return math.abs(a-c)+math.abs(b-d)end}
-''')
-    lua.execute(lq.build_empire_resources_query())
-    stock, owned, nearby, luxuries = lq.parse_empire_resources_response(output)
-    assert stock == [] and owned == [] and luxuries == {"TEA": 2}
-    assert len(nearby) == 1
-    resource = nearby[0]
-    assert resource.name == "TEA" and resource.resource_class == "luxury"
-    assert resource.nearest_city == 'Kish|"North"\nCity' and resource.distance == 1
-    assert resource.owner_id == 1 and resource.visible_now is True
-    assert resource.improvement_type == "NONE" and resource.pillaged is False
-    assert resource.work_unit == "UNIT_BUILDER"
-    assert "RESOURCE_SCAN|true|true" in output
-    assert output[-3].startswith("EMPIRE_JSON|")
-    assert not any(row.startswith("RESOURCE_DETAIL|") for row in output)

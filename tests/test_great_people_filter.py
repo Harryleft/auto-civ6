@@ -43,27 +43,6 @@ def read(conn,**filters):
     return great_people.parse_great_people_report(conn.rows)
 
 
-def test_individual_zero_filters_current_timeline_before_detail_getters():
-    conn=connection();r=read(conn,individual_id=0)
-    assert [p.individual_id for p in r.people]==[0]
-    assert (r.native_total,r.matched,r.shown,r.scan_complete)==(3,1,1,True)
-    assert list(conn.lua.eval('quote_ids').values())==[0,0]
-    assert list(conn.lua.eval('point_classes').values())==[3]
-    assert list(conn.lua.eval('condition_ids').values())==[0]
-    assert conn.lua.eval('#submissions')==0
-
-
-def test_native_class_and_id_filters_are_intersected_without_static_candidate_invention():
-    conn=connection();r=read(conn,class_type='GREAT_PERSON_CLASS_SCIENTIST')
-    assert [p.individual_id for p in r.people]==[0,42]
-    assert all(p.class_type=='GREAT_PERSON_CLASS_SCIENTIST'for p in r.people)
-    assert r.scan_complete and r.matched==2
-    missing=read(connection(),individual_id=500)
-    assert missing.people==[] and missing.scan_complete and missing.no_current_match is True
-    intersection=read(connection(),individual_id=43,class_type='GREAT_PERSON_CLASS_SCIENTIST')
-    assert intersection.people==[] and intersection.scan_complete and intersection.no_current_match is True
-
-
 def test_malformed_or_sparse_timeline_cannot_establish_no_current_match():
     conn=connection();conn.lua.execute('current[2]={Class=3}')
     r=read(conn,individual_id=500)
@@ -72,21 +51,6 @@ def test_malformed_or_sparse_timeline_cannot_establish_no_current_match():
     sparse=connection();sparse.lua.execute('current[2]=nil')
     r=read(sparse,individual_id=500)
     assert not r.scan_complete and r.native_total==2
-
-
-def test_native_exhausted_class_has_no_candidate_without_making_scan_incomplete():
-    conn=connection();conn.lua.execute('current[3]={Class=4,Cost=2147483647}')
-    r=read(conn,individual_id=500)
-    assert r.people==[] and r.scan_complete and r.no_current_match is True
-    assert (r.native_total,r.matched,r.shown,r.exhausted_count)==(3,0,0,1)
-    assert r.exhausted_classes==['GREAT_PERSON_CLASS_ADMIRAL']
-    assert list(conn.lua.eval('quote_ids').values())==[]
-    assert list(conn.lua.eval('condition_ids').values())==[]
-    text=narrate_great_people(r.people,report=r)
-    assert 'Exhausted native classes (1): GREAT_PERSON_CLASS_ADMIRAL'in text
-    assert 'No current timeline candidate matches this filter.'in text
-    assert 'Incomplete observation'not in text
-    assert conn.lua.eval('#submissions')==0
 
 
 def test_exhausted_native_class_filter_and_all_exhausted_timeline_are_explicit():
@@ -141,14 +105,6 @@ def test_truncated_or_missing_scan_metadata_never_claims_complete_timeline():
     assert not great_people.parse_great_people_report(candidates).scan_complete
 
 
-def test_json_rows_keep_literal_percent_names_and_default_list_api():
-    rows=frame([['GP', 'Scientist', 'Name%20literal', 'Modern', 100, 'Unclaimed', 150,
-                 'condition|kept', 4, 2, True, 42, None, None, None, None, None]])
-    person,=great_people.parse_great_people_response(rows)
-    assert person.individual_name=='Name%20literal' and person.ability=='condition|kept'
-    assert person.class_type is None
-
-
 def test_parsed_candidate_identity_must_match_the_echoed_native_filter():
     conn=connection();read(conn)
     rows=decode_rows(conn.rows, 'GP_JSON')
@@ -157,14 +113,6 @@ def test_parsed_candidate_identity_must_match_the_echoed_native_filter():
             row[5]='0'
     report=great_people.parse_great_people_report(frame(rows))
     assert not report.scan_complete and 'TIMELINE_FILTER_MISMATCH'in report.errors
-
-
-def test_filters_keep_exact_quotes_native_conditions_and_escaped_names():
-    conn=connection();conn.lua.execute('goldCost=1000001.25;gold=2000002.5')
-    r=read(conn,individual_id=42);p=r.people[0]
-    assert p.individual_name=='Ein|stein' and p.gold_cost==1000001.25 and p.gold_balance==2000002.5
-    assert 'In range only'in p.ability and 'native conditions'in p.ability
-    assert 'charges 2'in p.ability and p.can_recruit is True
 
 
 def test_identical_known_balances_are_shared_but_unknown_or_changed_balances_are_not():

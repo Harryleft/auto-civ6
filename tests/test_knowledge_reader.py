@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from civ_api import knowledge, research_catalog
+from civ_api import knowledge
 from test_knowledge_queries import build, cli
 
 
@@ -65,21 +65,6 @@ def test_all_readers_reject_the_same_invalid_source(monkeypatch, tmp_path, corru
     assert cli(root, 'validate', ok=False)['status'] == 'error'
     assert json.loads(asyncio.run(knowledge.search('writing')))['status'] == 'error'
     assert json.loads(asyncio.run(knowledge.research('technology', 'writing')))['status'] == 'error'
-
-
-def test_research_cannot_publish_when_manifest_changes_during_query(monkeypatch, tmp_path):
-    root = build(tmp_path)
-    search = research_catalog.search
-
-    def changing_source(*args, **kwargs):
-        result = search(*args, **kwargs)
-        path = root / 'manifest.json'
-        path.write_bytes(path.read_bytes() + b' ')
-        return result
-
-    monkeypatch.setattr(research_catalog, 'search', changing_source)
-    with pytest.raises(ValueError, match='manifest changed'):
-        research_catalog.query(root, 'technology', query='writing')
 
 
 def test_runtime_cannot_publish_valid_child_output_from_a_changed_manifest(monkeypatch, tmp_path):

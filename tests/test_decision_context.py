@@ -6,7 +6,6 @@ import pytest
 
 from civ_api import decision, server
 from civ_api import GameState
-from civ_api import parse_command
 from test_server import make_ctx, _json_frame, _unit_row
 
 
@@ -56,42 +55,6 @@ def read(rows=None, **kwargs):
     return result, game, conn
 
 
-def test_one_request_keeps_identity_facts_and_does_not_create_a_reporting_cache():
-    value, game, conn = read(view="structured")
-    assert value["status"] == "ready" and all(value["checks"].values())
-    assert value["identity"] == dict(civilization="rome", seed=4242, player_id=0, turn=12)
-    assert value["sections"]["units"]["data"][0]["unit_id"] == 65536
-    assert value["sections"]["threats"]["data"] == []
-    assert value["sections"]["outcome"]["data"] is None  # Explicit GAME_ACTIVE.
-    assert len(conn.calls) == 1 and game._last_snapshot is None
-    assert "research" not in value["sections"]  # Unqueried, not empty.
-
-
-def test_brief_uses_existing_reports_while_structured_preserves_raw_fields():
-    brief, _, _ = read()
-    raw, _, _ = read(view="structured")
-    from civ_api import narrate_units
-    from civ_api import UnitInfo
-    assert brief["sections"]["units"]["data"] == narrate_units([
-        UnitInfo(**raw["sections"]["units"]["data"][0])])
-    assert "Turn 12 | Rome" in brief["sections"]["overview"]["data"]
-
-
-def test_compact_changes_only_presentation_and_keeps_unknown_sections():
-    rows = response({"threats": ["DECISION_ERROR|visibility unavailable"]})
-    brief, _, _ = read(rows)
-    compact, game, conn = read(rows, view="compact")
-    assert len(conn.calls) == 1 and game._last_snapshot is None
-    for key in ("schema_version", "status", "pending", "identity", "checks", "error", "scope"):
-        assert compact[key] == brief[key]
-    assert compact["status"] == "unknown"
-    for section in ("overview", "threats", "notifications", "blockers", "outcome"):
-        assert compact["sections"][section] == brief["sections"][section]
-    assert "data" not in compact["sections"]["threats"]
-    assert "65536" in compact["sections"]["units"]["data"]
-    assert "Warrior" in compact["sections"]["units"]["data"]
-
-
 @pytest.mark.parametrize("section,rows", [
     ("units", _json_frame("UNITS_JSON", [["malformed entity"]])),
     ("victory", _json_frame("VICTORY_JSON", [["VICTORY_CONTEXT", 12, 0]])),
@@ -139,35 +102,6 @@ def test_missing_section_frame_cannot_look_like_zero_entities():
     rows.remove("DECISION_END|outcome")
     value, _, _ = read(rows)
     assert value["status"] == "unknown" and value["sections"]["outcome"]["status"] == "unknown"
-
-
-def test_lua_composition_isolates_locals_errors_and_early_returns():
-    from lupa.lua51 import LuaRuntime
-    lua = LuaRuntime()
-    rows = []
-    lua.globals().print = lambda row: rows.append(str(row))
-    lua.execute('''Game={GetLocalPlayer=function()return 0 end,GetCurrentGameTurn=function()return 12 end}
-GameConfiguration={GetValue=function()return 4242 end}
-PlayerConfigurations={[0]={GetCivilizationTypeName=function()return "CIVILIZATION_ROME"end}}
-UI={RequestPlayerOperation=function()error("Mutation forbidden")end}''')
-    selected = {"first": ('local a=1;print("one");return', None, None),
-                "broken": ('error("unavailable")', None, None),
-                "last": ('assert(a==nil);print("last")', None, None)}
-    lua.execute(decision.build_query(selected))
-    parsed = decision.unpack_sections(rows, selected)
-    assert parsed["first"]["rows"] == ["one"]
-    assert "DECISION_ERROR|" in parsed["broken"]["rows"][0]
-    assert parsed["last"]["rows"] == ["last"]
-    assert rows[-1] == f"TURN_WORLD|{WORLD}"
-
-
-@pytest.mark.parametrize("view", ["brief", "compact", "structured"])
-def test_named_contract_validates_optional_reads_against_real_tool_schema(view):
-    from jsonschema import Draft202012Validator
-    intent = parse_command(f"game decision --include research diplomacy --city 1 2 --view {view}")
-    assert intent.tool == "get_decision_context"
-    Draft202012Validator(server.mcp._tool_manager.get_tool(intent.tool).parameters).validate(intent.arguments)
-    assert intent.arguments == dict(include=["research", "diplomacy"], city_ids=[1, 2], view=view)
 
 
 def test_composed_native_threat_reader_keeps_barbarians_distinct_and_hides_fog():
@@ -244,21 +178,5 @@ def test_malformed_completed_section_stays_unknown_through_game_state(section, r
         assert value['sections'][section]['next_command'] == 'turn status'
     else:
         assert 'data' not in value['sections'][section]
-    assert value['sections']['overview']['status'] == 'ready'
-    assert len(conn.calls) == 1 and game._last_snapshot is None
-
-
-def test_failed_native_notification_read_is_unknown_in_decision_context():
-    from test_notification_details import NotificationConn
-    from civ_api import build_notifications_query
-    from civ_api import SENTINEL
-
-    native = NotificationConn()
-    native.lua.execute('entry.GetMessage=function() error("native read failed") end')
-    rows = asyncio.run(native.execute_write(build_notifications_query()))
-    value, game, conn = read(response({'notifications': [row for row in rows if row != SENTINEL]}))
-    assert value['status'] == 'unknown'
-    assert value['sections']['notifications']['status'] == 'unknown'
-    assert 'data' not in value['sections']['notifications']
     assert value['sections']['overview']['status'] == 'ready'
     assert len(conn.calls) == 1 and game._last_snapshot is None

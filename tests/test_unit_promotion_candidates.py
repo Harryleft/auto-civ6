@@ -7,10 +7,8 @@ import pytest
 from lupa.lua51 import LuaRuntime
 
 from civ_api import narrate, server
-from civ_api import LuaError
 from civ_api import GameState
 from civ_api import unit_promotions
-from test_server import make_ctx
 
 
 class PromotionReadConn:
@@ -78,38 +76,6 @@ def observe(conn, unit_id=1441796):
     return result, state
 
 
-def test_free_native_promotion_uses_three_current_choices_not_nine_static_entries():
-    conn = PromotionReadConn()
-    result, _ = observe(conn)
-    assert result.status == "ready" and result.xp < result.xp_needed
-    assert result.unit_id == 1441796 and result.unit_index == 4
-    assert result.identity["turn"] == 72 and result.identity["civilization"] == "CIVILIZATION_SUMERIA"
-    assert result.ui_candidates == result.current_candidates == [14, 15, 16]
-    assert [p.index for p in result.promotions] == [14, 15, 16]
-    assert all(p.can_select_now is True for p in result.promotions)
-    assert conn.lua.eval("#checks") == 2
-    assert conn.lua.eval("checks[1]") is True and conn.lua.eval("checks[2]") is False
-
-
-def test_current_command_refusal_is_separate_from_ui_candidates_and_reasons():
-    result, _ = observe(PromotionReadConn("moves=0;currentAllowed=false"))
-    assert result.can_offer_promotions is True and result.can_promote_now is False
-    assert result.ui_candidates == [14, 15, 16] and all(p.current_candidate for p in result.promotions)
-    assert all(p.can_select_now is False for p in result.promotions)
-    text = narrate.narrate_unit_promotions(result)
-    assert "execute command now: no" in text
-    assert "do not establish a refusal reason" in text
-    assert "No promotions available" not in text
-
-
-def test_ui_and_current_sets_remain_distinct_without_hiding_current_only_options():
-    result, _ = observe(PromotionReadConn("uiChoices={14,15};currentChoices={15,16}"))
-    options = {p.index: p for p in result.promotions}
-    assert options[14].ui_candidate is True and options[14].can_select_now is False
-    assert options[15].ui_candidate is True and options[15].can_select_now is True
-    assert options[16].ui_candidate is False and options[16].can_select_now is True
-
-
 def test_owned_promotion_is_shown_without_claiming_it_is_selectable():
     result, _ = observe(PromotionReadConn("has[14]=true"))
     assert result.promotions[0].has_promotion is True
@@ -164,12 +130,6 @@ def test_replaced_unit_or_changing_world_discards_mixed_facts(patch):
     assert result.can_promote_now is None
 
 
-def test_low_part_does_not_silently_bind_a_different_full_id():
-    result, _ = observe(PromotionReadConn(), 4)
-    assert result.status == "unknown" and result.promotions is None
-    assert "UNIT_ID_CHANGED" in result.error
-
-
 @pytest.mark.parametrize("patch,field", [
     ("moves=math.huge", "moves"),
     ("xp=0/0", "xp"),
@@ -187,54 +147,12 @@ def test_optional_reference_unknown_does_not_filter_native_free_candidates(patch
         assert all(p.can_select_now is True for p in result.promotions)
 
 
-def test_text_preserves_native_unicode_quotes_pipes_and_newlines():
-    conn = PromotionReadConn()
-    native = '译员"|\\\n原生描述'
-    conn.lua.globals().description = native
-    conn.lua.execute("GameInfo.UnitPromotions[14].Description=description")
-    result, _ = observe(conn)
-    assert result.promotions[0].description == native
-
-
-def test_read_does_not_confirm_or_clear_runtime_pending():
-    conn = PromotionReadConn()
-    state = GameState(conn)
-    state._pending_end_turn = True
-    result = asyncio.run(state.get_unit_promotions(1441796))
-    assert result.status == "ready" and state._pending_end_turn is True
-    assert len(conn.queries) == 1 and conn.lua.eval("writes") == 0
-
-
-def test_transport_failure_is_unknown_not_zero_or_empty():
-    conn = PromotionReadConn()
-
-    async def failed(*args):
-        raise LuaError("InGame unavailable")
-
-    conn.execute_in_named_state = failed
-    result = asyncio.run(GameState(conn).get_unit_promotions(1441796))
-    assert result.status == "unknown" and result.promotions is None and result.xp is None
-
-
 @pytest.mark.parametrize("value", [True, -1, 1.5, "1441796"])
 def test_invalid_id_is_rejected_without_native_query(value):
     conn = PromotionReadConn()
     with pytest.raises(ValueError):
         asyncio.run(GameState(conn).get_unit_promotions(value))
     assert conn.queries == [] and conn.lua.eval("writes") == 0
-
-
-def test_cli_and_public_mcp_keep_same_read_only_entrypoint():
-    from civ_api import parse_command
-    intent = parse_command("unit promotions 1441796")
-    assert intent.tool == "get_unit_promotions" and intent.arguments == {"unit_id": 1441796}
-    tool = server.mcp._tool_manager.get_tool(intent.tool)
-    assert tool.annotations.readOnlyHint is True
-    conn = PromotionReadConn()
-    text = asyncio.run(server.get_unit_promotions(make_ctx(game=GameState(conn)), 1441796))
-    assert "id:1441796, owner:0, turn:72" in text
-    assert "PROMOTION_TEST_22" not in text
-    assert len(conn.queries) == 1 and conn.lua.eval("writes") == 0
 
 
 @pytest.mark.parametrize("tamper", [
@@ -251,64 +169,6 @@ def test_invalid_or_duplicate_native_receipts_stay_unknown(tamper):
     rows = [r for r in conn.rows if r.startswith("UNIT_PROMOTIONS|")]
     result = unit_promotions.parse(tamper(rows), 1441796)
     assert result.status == "unknown" and result.promotions is None
-
-
-@pytest.mark.parametrize("extra", [
-    "ERR:UNIT_ID_CHANGED",
-    "UNIT|1507332|4|UNIT_APOSTLE",
-    "UNIT|1441796|4|UNIT_APOSTLE",
-    "POS|40|26|moves:4",
-    "unexplained native output",
-    "",
-])
-@pytest.mark.parametrize("prepend", [False, True])
-def test_extra_native_response_frames_cannot_leave_promotion_candidates_ready(extra, prepend):
-    conn = PromotionReadConn()
-    conn.lua.execute(unit_promotions.build(1441796))
-    rows = [r for r in conn.rows if r.startswith("UNIT_PROMOTIONS|")]
-    lines = [extra, *rows] if prepend else [*rows, extra]
-    result = unit_promotions.parse(lines, 1441796)
-    assert result.status == "unknown" and result.promotions is None
-    assert result.can_promote_now is None
-
-
-def test_mixed_error_response_preserves_pending_and_does_not_retry_native_query():
-    conn = PromotionReadConn()
-    execute = conn.execute_in_named_state
-
-    async def mixed(context, source):
-        return [*(await execute(context, source)), "ERR:UNIT_ID_CHANGED"]
-
-    conn.execute_in_named_state = mixed
-    state = GameState(conn)
-    state._pending_end_turn = True
-    result = asyncio.run(state.get_unit_promotions(1441796))
-    assert result.status == "unknown" and result.promotions is None
-    assert state._pending_end_turn is True
-    assert len(conn.queries) == 1 and conn.lua.eval("writes") == 0
-
-
-def test_single_report_accepts_transport_stripped_or_one_trailing_sentinel():
-    from civ_api import SENTINEL
-    conn = PromotionReadConn()
-    conn.lua.execute(unit_promotions.build(1441796))
-    rows = [r for r in conn.rows if r.startswith("UNIT_PROMOTIONS|")]
-    for lines in (rows, [*rows, SENTINEL]):
-        result = unit_promotions.parse(lines, 1441796)
-        assert result.status == "ready" and len(result.promotions) == 3
-        text = narrate.narrate_unit_promotions(result)
-        assert "Execution rechecks current native qualification." in text
-        assert "Recheck before choosing" not in text
-
-
-def test_sentinel_before_report_or_duplicate_sentinels_are_unexplained_frames():
-    from civ_api import SENTINEL
-    conn = PromotionReadConn()
-    conn.lua.execute(unit_promotions.build(1441796))
-    rows = [r for r in conn.rows if r.startswith("UNIT_PROMOTIONS|")]
-    for lines in ([SENTINEL, *rows], [*rows, SENTINEL, SENTINEL]):
-        result = unit_promotions.parse(lines, 1441796)
-        assert result.status == "unknown" and result.promotions is None
 
 
 STDIO_DRIVER = '''

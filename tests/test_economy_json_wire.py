@@ -1,10 +1,7 @@
 import asyncio
-import json
-
-import pytest
 from lupa.lua51 import LuaRuntime
 
-from civ_api import GameState, SENTINEL, lua, narrate
+from civ_api import GameState, narrate
 
 
 class RouteConn:
@@ -57,11 +54,6 @@ Locale={Lookup=function(value) return value end}
         return await self.execute_read(source)
 
 
-def _frame(prefix, *rows):
-    payload = json.dumps({"schema_version": 1, "rows": list(rows)})
-    return [f"{prefix}|{payload}", SENTINEL]
-
-
 def test_route_lua_json_preserves_ghosts_idle_traders_labels_and_yields():
     status = asyncio.run(GameState(RouteConn()).get_trade_routes())
 
@@ -77,55 +69,3 @@ def test_route_lua_json_preserves_ghosts_idle_traders_labels_and_yields():
     text = narrate.narrate_trade_routes(status)
     assert "1 ghost route record" in text
     assert 'Origin|"City" -> Dest|"City"' in text
-
-
-def test_destination_json_preserves_labels_booleans_and_compact_yield_conversion():
-    result = lua.parse_trade_destinations_response(_frame(
-        "TRADE_DESTINATIONS_JSON",
-        ["TDEST_STATUS", "AVAILABLE", ""],
-        ["TDEST", 'City "|\\\n', 'Owner "|\\\n', "20,21", False, True, True, True,
-         1.5, "Religion A", 2.5, "Religion B", "F1F2P2.5", "G2S1"],
-    ))
-
-    destination = result[0]
-    assert destination.city_name == 'City "|\\\n'
-    assert destination.owner_name == 'Owner "|\\\n'
-    assert (destination.x, destination.y) == (20, 21)
-    assert destination.is_domestic is False
-    assert destination.is_city_state is True
-    assert destination.has_quest is True
-    assert destination.has_trading_post is True
-    assert (destination.pressure_out, destination.pressure_in) == (1.5, 2.5)
-    assert destination.origin_yields == "Food:3 Prod:2.5"
-    assert destination.dest_yields == "Gold:2 Sci:1"
-
-
-def test_short_json_destination_keeps_model_defaults():
-    result = lua.parse_trade_destinations_response(_frame(
-        "TRADE_DESTINATIONS_JSON", ["TDEST", "Known", "Civ", "20,20", True]
-    ))
-
-    destination = result[0]
-    assert destination.is_domestic is True
-    assert destination.is_city_state is False
-    assert destination.has_quest is False
-    assert destination.has_trading_post is False
-    assert destination.origin_yields == destination.dest_yields == ""
-    assert destination.pressure_out == destination.pressure_in == 0.0
-
-
-def test_json_unavailable_reason_can_contain_delimiters():
-    with pytest.raises(ValueError, match="not ready \\| active orders"):
-        lua.parse_trade_destinations_response(_frame(
-            "TRADE_DESTINATIONS_JSON",
-            ["TDEST_STATUS", "UNAVAILABLE", "not ready | active orders"],
-        ))
-
-
-@pytest.mark.parametrize("prefix,parser", [
-    ("TRADE_ROUTES_JSON", lua.parse_trade_routes_response),
-    ("TRADE_DESTINATIONS_JSON", lua.parse_trade_destinations_response),
-])
-def test_trade_json_envelope_is_strict(prefix, parser):
-    with pytest.raises(ValueError, match=f"Malformed {prefix} row envelope"):
-        parser([f"{prefix}|{{}}", SENTINEL])

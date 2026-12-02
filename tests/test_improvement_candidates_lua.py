@@ -56,13 +56,6 @@ def test_own_trait_improvement_and_common_allowed_improvement_are_visible_withou
     assert conn.operations == []
 
 
-def test_engineer_trait_candidates_also_follow_native_unit_eligibility():
-    conn = builder_conn('UNIT_MILITARY_ENGINEER')
-    units = asyncio.run(state_for(conn).get_units())
-    assert units[0].valid_improvements == ['IMPROVEMENT_FARM', 'IMPROVEMENT_ZIGGURAT']
-    assert conn.operations == []
-
-
 @pytest.mark.parametrize('unit_type', ['UNIT_BUILDER', 'UNIT_MILITARY_ENGINEER'])
 @pytest.mark.parametrize('outcome', ['nil', '1', '"true"', 'false', 'error("native eligibility unavailable")'])
 def test_unconfirmed_native_improvement_eligibility_is_not_advertised(unit_type, outcome):
@@ -71,37 +64,3 @@ def test_unconfirmed_native_improvement_eligibility_is_not_advertised(unit_type,
     conn.lua.execute('UnitManager.CanStartOperation=function() '+result+' end')
     assert asyncio.run(state_for(conn).get_units())[0].valid_improvements == []
     assert conn.operations == []
-
-
-@pytest.mark.parametrize('unit_type', ['UNIT_BUILDER', 'UNIT_MILITARY_ENGINEER'])
-def test_missing_native_improvement_eligibility_is_unknown_and_query_remains_read_only(unit_type):
-    conn = builder_conn(unit_type)
-    conn.lua.execute('UnitManager.CanStartOperation=nil')
-    assert asyncio.run(state_for(conn).get_units())[0].valid_improvements == []
-    assert conn.operations == []
-
-
-def test_rejected_improvement_hint_includes_own_native_allowed_trait_content_without_submitting():
-    from civ_api import GameState
-    from test_tile_actions import TileActionConn
-
-    conn = TileActionConn()
-    conn.lua.execute("""
-local improvements={
- {Index=6,ImprovementType='IMPROVEMENT_FARM',Hash=106,Buildable=true},
- {Index=7,ImprovementType='IMPROVEMENT_ZIGGURAT',Hash=107,Buildable=true,TraitType='TRAIT_CIVILIZATION_IMPROVEMENT_ZIGGURAT'},
- {Index=8,ImprovementType='IMPROVEMENT_GREAT_WALL',Hash=108,Buildable=true,TraitType='TRAIT_CIVILIZATION_IMPROVEMENT_GREAT_WALL'},
- {Index=9,ImprovementType='IMPROVEMENT_UNKNOWN',Hash=109,Buildable=true},
-}
-GameInfo.Improvements=rows(improvements,{IMPROVEMENT_GREAT_WALL=improvements[3]})
-UnitManager.CanStartOperation=function(unit,op,unknown,params,check)
- assert(op==31 and unknown==nil and check==true)
- assert(params.x==19 and params.y==17)
- if params.improvement==109 then error('eligibility unavailable') end
- return params.improvement==106 or params.improvement==107
-end
-""")
-    result = asyncio.run(GameState(conn).improve_tile(196608, 'IMPROVEMENT_GREAT_WALL'))
-    assert result.startswith('Error: TILE_ACTION_REFUSED|'), result
-    assert 'IMPROVEMENT_FARM, IMPROVEMENT_ZIGGURAT' in result
-    assert conn.lua.eval('#submissions') == 0

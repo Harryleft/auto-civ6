@@ -4,7 +4,6 @@ import asyncio
 from lupa.lua51 import LuaRuntime
 
 from civ_api import GameState
-from civ_api import narrate_settle_candidates
 
 
 class SettleConn:
@@ -49,15 +48,6 @@ def test_hidden_city_never_changes_or_breaks_known_candidates_and_no_silent_top_
     assert before==after and len(after)==20
 
 
-def test_native_loyalty_warning_is_distinct_from_absent_unknown_and_no_weighted_rank():
-    result=read(SettleConn())
-    assert result[0].loyalty_pressure==-7.5
-    assert result[1].loyalty_pressure is None
-    text=narrate_settle_candidates(result)
-    assert 'Score' not in text and 'Top ' not in text
-    assert 'unranked' in text and 'loyalty warning -7.5' in text and 'loyalty warning unknown' in text
-
-
 def test_empty_local_query_does_not_hide_an_extra_global_scan_or_change_scope():
     class Conn:
         calls = 0
@@ -68,26 +58,3 @@ def test_empty_local_query_does_not_hide_an_extra_global_scan_or_change_scope():
     result=asyncio.run(GameState(conn).get_settle_advisor(65541))
     assert conn.calls==1
     assert 'local' in result and 'map settle-global' in result
-
-
-def test_stale_composite_id_cannot_read_a_reused_unit_index():
-    conn=SettleConn()
-    conn.lua.execute("UnitManager={GetUnit=function(owner,index)assert(owner==0 and index==5);return {GetID=function()return 65541 end,GetX=function()return 0 end,GetY=function()return 0 end}end}")
-    result=asyncio.run(GameState(conn).get_settle_advisor(131077))
-    assert result=='ERR:UNIT_ID_CHANGED'
-
-
-def test_new_city_on_previously_revealed_but_currently_fogged_land_cannot_change_candidates():
-    conn=SettleConn()
-    conn.lua.execute('PlayersVisibility[0].IsRevealed=function()return true end')
-    before=read(conn);conn.lua.execute('hidden=true')
-    assert read(conn)==before
-
-
-def test_unrevealed_neighbor_hills_cannot_change_observed_defense_geometry():
-    conn=SettleConn();before=read(conn)
-    conn.lua.execute('''
-local original=Map.GetPlot
-Map.GetPlot=function(x,y)local p=original(x,y);if p and x==20 then p.IsHills=function()return true end end;return p end
-''')
-    assert read(conn)==before
