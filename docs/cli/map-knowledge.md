@@ -7,6 +7,7 @@
 | `map area X Y [--radius N]` | `get_map_area` | 只读 |
 | `victory show` | `get_victory_progress` | 只读 |
 | `knowledge search QUERY [--topic TOPIC] [--limit N] [--view brief\|evidence]` | `search_knowledge` | 静态只读 |
+| `knowledge read ID [FIELD]` | `get_knowledge` | 列出规则字段，或读取一个字段的全部内容与适用边界 |
 | `knowledge show ID [--level LEVEL]` | `get_knowledge` | 静态只读 |
 
 地图半径默认 2、范围 1～4，越界直接拒绝。知识搜索 limit 默认 5、范围 1～20；LEVEL 为 summary（默认）、brief、rule 或 evidence。brief 保留完整规则，合并来源、父级 ID 和公共字段；公共字段作用于组内每行，格式见[知识说明](../../civ6_knowledge/README.md#cli-查询与内部协议)。静态规则不证明本局资格；迷雾、未知和不存在仍须区分。知识查询也可在 `debug --offline` 内执行。

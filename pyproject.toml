@@ -41,6 +41,8 @@ dev-mode-exact = true
 
 [tool.hatch.build.targets.wheel.force-include]
 "civ6_knowledge/reader.py" = "_civ6_knowledge_reader.py"
+"civ6_knowledge/brief.py" = "_civ6_knowledge_brief.py"
+"civ6_knowledge/query.py" = "_civ6_knowledge_query.py"
 
 [build-system]
 requires = ["hatchling"]

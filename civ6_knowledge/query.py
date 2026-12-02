@@ -5,9 +5,6 @@ import json
 from pathlib import Path
 import sys
 
-from build import coverage, digest, generate, support_files
-from reader import TOPIC_NAMES, VERSION_KEYS, VerifiedSnapshot
-from brief import compact
 
 
 def read(path):
@@ -19,6 +16,8 @@ def summary(card):
 
 
 def compare(profile, expected):
+    from reader import VERSION_KEYS
+
     if not isinstance(profile, dict) or not isinstance(expected, dict):
         raise ValueError('profile must be an object')
     supplied = expected.get('profile', expected)
@@ -31,18 +30,21 @@ def compare(profile, expected):
 
 
 def execute(root, args):
+    from reader import VerifiedSnapshot
+
     with VerifiedSnapshot(root) as source:
         return _execute(source, args)
 
 
 def _execute(source, args):
-    root = source.root
-    manifest, snapshot, documents, cards = source.manifest, source.snapshot, source.documents, source.cards
+    root, manifest, snapshot = source.root, source.manifest, source.snapshot
     if args.profile:
         compare(manifest['profile'], read(args.profile))
     if args.command == 'check-profile':
         return compare(manifest['profile'], read(args.expected))
     if args.command == 'validate':
+        from build import coverage, digest, generate, support_files
+
         if set(manifest.get('support_files', {})) != set(support_files(root)):
             raise ValueError('missing support file coverage')
         for name in support_files(root):
@@ -51,7 +53,7 @@ def _execute(source, args):
         if snapshot['profile'] != manifest['profile']:
             raise ValueError('profile differs from source')
         expected = generate(snapshot, root)
-        if expected != documents:
+        if expected != source.documents:
             raise ValueError('cards, relations or source references differ from source snapshot')
         if coverage(snapshot, root) != manifest['coverage']:
             raise ValueError('coverage differs from actual source tables')
@@ -67,18 +69,28 @@ def _execute(source, args):
     if args.command == 'topics':
         return {'topics': [{'id': topic, 'count': count, 'guide': 'topics/' + topic + '.md'} for topic, count in manifest['counts'].items()], 'coverage': manifest['coverage'], 'profile': manifest['profile']}
     if args.command == 'search':
-        needle = args.text.casefold()
-        matches = [card for ident, card in sorted(cards.items()) if (not args.topic or args.topic == card['topic']) and needle in ' '.join([ident, *card['names'].values()]).casefold()]
-        return {'total': len(matches), 'limit': args.limit, 'truncated': len(matches) > args.limit, 'results': [summary(card) for card in matches[:args.limit]], 'status': 'found' if matches else 'not_found', 'coverage': 'captured_entities_only'}
-    if args.ident not in cards:
-        raise ValueError('unknown ID: ' + args.ident)
-    card = cards[args.ident]
-    if args.level == 'summary':
+        return search_cards(source, args.text, args.topic, args.limit)
+    from brief import compact
+    return show_card(source, args.ident, args.level, compact)
+
+
+def search_cards(source, text, topic, limit):
+    needle = text.casefold()
+    matches = [card for ident, card in sorted(source.cards.items()) if (not topic or topic == card['topic']) and needle in ' '.join([ident, *card['names'].values()]).casefold()]
+    return {'total': len(matches), 'limit': limit, 'truncated': len(matches) > limit, 'results': [summary(card) for card in matches[:limit]], 'status': 'found' if matches else 'not_found', 'coverage': 'captured_entities_only'}
+
+
+def show_card(source, ident, level, compact_card):
+    if ident not in source.cards:
+        raise ValueError('unknown ID: ' + ident)
+    card = source.cards[ident]
+    if level == 'summary':
         return summary(card)
-    if args.level == 'rule':
+    if level == 'rule':
         return card
-    if args.level == 'brief':
-        return compact(card, manifest['profile'])
+    if level == 'brief':
+        return compact_card(card, source.profile)
+    snapshot = source.snapshot
     evidence = [{'source_ref': ref, 'facts': snapshot['tables'][ref['table']][ref['row']]} for ref in card['source_refs']]
     if card['topic'] == 'civilizations':
         for entry in evidence:
@@ -92,7 +104,7 @@ def _execute(source, args):
     prefix = {'technologies': 'technology-', 'civics': 'civic-', 'districts': 'district-', 'congress': 'congress-'}.get(card['topic'], card['topic'] + '-')
     excerpts = [entry for entry in snapshot.get('code_evidence', []) if entry['id'].startswith(prefix)]
     boundary = {key: card['summary'][key] for key in ('source_scope', 'applied', 'conditions_evaluated', 'ownership_verified', 'activation_verified') if key in card['summary']}
-    return {'id': card['id'], **boundary, 'source_refs': card['source_refs'], 'evidence': evidence, 'localization': localization, 'localization_sources': {tag: snapshot.get('localization_sources', {}).get(tag, {}) for tag in localization}, 'code_evidence': excerpts, 'profile': manifest['profile'], 'sources': snapshot.get('sources', [])}
+    return {'id': card['id'], **boundary, 'source_refs': card['source_refs'], 'evidence': evidence, 'localization': localization, 'localization_sources': {tag: snapshot.get('localization_sources', {}).get(tag, {}) for tag in localization}, 'code_evidence': excerpts, 'profile': source.profile, 'sources': snapshot.get('sources', [])}
 
 
 def positive(value):
@@ -103,6 +115,8 @@ def positive(value):
 
 
 def main():
+    from reader import TOPIC_NAMES
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parent)
     parser.add_argument('--profile', type=Path)
