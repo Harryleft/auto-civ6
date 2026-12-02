@@ -15,6 +15,8 @@ from test_debug_cli import ROOT, MOVE, run_fake
 
 
 CASES = [
+    ('knowledge read TECH_WRITING prerequisites', 'get_knowledge', {'entry_id':'TECH_WRITING', 'level':'rule', 'section':'prerequisites'}),
+    ('knowledge read TECH_WRITING', 'get_knowledge', {'entry_id':'TECH_WRITING', 'level':'rule', 'section':'*'}),
     ('session status', 'get_runtime_status', {}),
     ('game snapshot', 'get_game_snapshot', {}),
     ('game launch --dry-run', 'launch_game', {}),

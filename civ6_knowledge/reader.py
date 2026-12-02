@@ -57,9 +57,9 @@ def check_snapshot(snapshot):
 class VerifiedSnapshot:
     """One verified source with selected rule documents, never a live-game fact."""
 
-    def __init__(self, root: Path, *, topics=None):
+    def __init__(self, root: Path, *, topics=None, manifest_bytes=None):
         self.root = Path(root)
-        self._manifest_bytes = (self.root / 'manifest.json').read_bytes()
+        self._manifest_bytes = (self.root / 'manifest.json').read_bytes() if manifest_bytes is None else manifest_bytes
         self.manifest = manifest = json.loads(self._manifest_bytes)
         if not isinstance(manifest, dict):
             raise ValueError('manifest must be an object')
@@ -118,6 +118,16 @@ class VerifiedSnapshot:
     @property
     def source_reference(self):
         return {'path': self.manifest['snapshot'], 'sha256': self.manifest['snapshot_sha256']}
+
+    def verify_files(self):
+        """A reused parse must still match every source byte in its manifest."""
+        files = {self.manifest['snapshot']: self.manifest['snapshot_sha256'], **self.manifest['files']}
+        for name, expected in files.items():
+            with (self.root / name).open('rb') as stream:
+                actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+            if actual != expected:
+                raise ValueError('knowledge fingerprint mismatch: ' + name)
+        self.verify_unchanged()
 
     def verify_unchanged(self):
         if (self.root / 'manifest.json').read_bytes() != self._manifest_bytes:

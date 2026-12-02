@@ -1,6 +1,6 @@
 # Civ6 本机规则知识
 
-十个主题的本机版本资料。项目日常查询使用[CLI 命令手册](../docs/cli.md)中的 `knowledge search/show`，底层通过 MCP 按需读取；目录可独立复制，独立维护 CLI 只需 Python 3 标准库。
+十个主题的本机版本资料。项目日常查询使用[CLI 命令手册](../docs/cli.md)中的 `knowledge search/read/show`，底层通过 MCP 按需读取；目录可独立复制，独立维护 CLI 只需 Python 3 标准库。
 
 ## 查询
 
@@ -8,19 +8,23 @@
 
 ### CLI 查询与内部协议
 
-在同一个 `civ6 debug` 或 `debug --offline` 会话中执行 `knowledge search`，再用 `knowledge show` 读取；下表保留底层工具合同。规则、前置或机制不清楚时，先搜索名称或内部 ID，再按结果 ID 读取。查询无需游戏启动或客户端文件权限。
+在同一个 `civ6 debug` 或 `debug --offline` 会话中，已有原生 ID 时直接读取，只有名称时先搜索；下表列出底层工具参数。查询无需游戏启动或客户端文件权限。
 
 服务器默认定位源码仓库中的 `civ6_knowledge`；非源码安装需将完整目录放在服务器所在机器，并设置服务器环境变量 `CIV6_KNOWLEDGE_DIR` 指向该目录。客户端不传入文件路径。新增工具或更改配置后，在无未决状态下正常结束并重新启动 CLI 会话，无需重启游戏。
 
 | 工具 | 参数 |
 | --- | --- |
 | `search_knowledge` | `query`：中英文名称或 ID 子串，忽略大小写；`topic`：可选，见下表；`limit`：默认 5，范围 1～20 |
-| `get_knowledge` | `entry_id`：搜索返回的 ID；`level`：默认 `summary`，可选 `brief`、`rule`、`evidence` |
+| `get_knowledge` | `entry_id`：搜索返回的 ID；`level`：默认 `summary`，可选 `brief`、`rule`、`evidence`；`level=rule` 时可传 `section`，用 `*` 列字段 |
 
 ```text
+knowledge read CIVILIZATION_SUMERIA traits
+knowledge read TECH_WRITING prerequisites
 knowledge search 写作 --topic technologies --limit 5
 knowledge show TECH_WRITING --level brief
 ```
+
+`knowledge read ID` 列出该卡实际提供的字段，附当前局面待核对项和完整卡指纹。`knowledge read ID FIELD` 原样返回该字段的全部值；字段不存在时返回可用字段名。一个判断涉及多组条件时，用 `knowledge show ID --level brief` 读取完整规则。
 
 搜索不支持整句语义或全文检索。结果包含总数和截断标记；零命中可换用名称、英文或 ID，不能据此判定规则不存在。`summary` 主要用于确认身份；规划与条件判断先读 `brief`，需要逐行展开时读 `rule`，来源冲突时读 `evidence`。
 

@@ -79,3 +79,67 @@ def test_runtime_cannot_publish_valid_child_output_from_a_changed_manifest(monke
     monkeypatch.setenv('CIV6_KNOWLEDGE_DIR', str(root))
     output = json.loads(asyncio.run(knowledge.search('writing')))
     assert output['status'] == 'error' and 'manifest changed' in output['error']
+
+
+@pytest.mark.parametrize('relative', ['sources/snapshot.json', 'rules/civics.json'])
+def test_warm_lookup_rechecks_content_even_when_size_and_mtime_match(tmp_path, monkeypatch, relative):
+    import os
+
+    root = build(tmp_path)
+    monkeypatch.setenv('CIV6_KNOWLEDGE_DIR', str(root))
+    def lookup():
+        return json.loads(asyncio.run(knowledge.get('TECH_WRITING', 'rule', 'prerequisites')))
+    original = lookup()
+    assert original['value'] == cli(root, 'show', 'TECH_WRITING', '--level', 'rule')['rule']['prerequisites']
+    f = root / relative
+    data, stamp = f.read_bytes(), f.stat()
+    f.write_bytes(data[:-1] + b' ')
+    os.utime(f, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert lookup()['status'] == 'error'
+    f.write_bytes(data)
+    assert lookup() == original
+
+
+def test_field_read_tracks_rebuilt_package_and_preserves_lookup_boundaries(tmp_path, monkeypatch):
+    from test_knowledge_queries import snapshot
+
+    data = snapshot()
+    root = build(tmp_path, data)
+    monkeypatch.setenv('CIV6_KNOWLEDGE_DIR', str(root))
+    def read(field):
+        return json.loads(asyncio.run(knowledge.get('TECH_WRITING', 'rule', field)))
+    with monkeypatch.context() as standard:
+        def unexpected_child(*args, **kwargs):
+            pytest.fail('stock lookup started a child process')
+        standard.setattr(asyncio, 'create_subprocess_exec', unexpected_child)
+        directory = read('*')
+    full = cli(root, 'show', 'TECH_WRITING', '--level', 'rule')
+    assert directory['fields'] == sorted(full['rule'])
+    assert directory['applicability']['current_session_verified'] is False
+    assert read('missing')['status'] == 'error'
+    for field, value in full['rule'].items():
+        response = read(field)
+        assert response['value'] == value
+        assert response['limitations'] == full['rule']['limitations']
+        assert response['full_rule'] == directory['full_rule']
+    data['tables']['Technologies'][1]['Cost'] = 101
+    build(tmp_path, data)
+    assert read('facts')['value']['Cost'] == 101
+    (root / 'query.py').write_text('print(\'{"status":"error","error":"custom query"}\')')
+    assert read('facts')['error'] == 'custom query'
+
+
+def test_custom_cli_in_default_distribution_remains_a_subprocess(tmp_path, monkeypatch):
+    import os
+
+    root = build(tmp_path)
+    monkeypatch.setattr(knowledge, 'DEFAULT_ROOT', root)
+    monkeypatch.delenv('CIV6_KNOWLEDGE_DIR', raising=False)
+    script = root / 'query.py'
+    script.write_text("import os, json\nprint(json.dumps({'status':'error','error':str(os.getpid())}))\n")
+    manifest = root / 'manifest.json'
+    data = json.loads(manifest.read_bytes())
+    data['support_files']['query.py'] = hashlib.sha256(script.read_bytes()).hexdigest()
+    manifest.write_text(json.dumps(data))
+    result = json.loads(asyncio.run(knowledge.search('writing')))
+    assert result['status'] == 'error' and int(result['error']) != os.getpid()

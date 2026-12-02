@@ -1,4 +1,5 @@
-import asyncio, importlib.util, json, os, sys
+import asyncio, hashlib, importlib.util, json, os, sys
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -9,6 +10,10 @@ KnowledgeLevel = Literal["summary", "brief", "rule", "evidence"]
 KnowledgeSearchView = Literal["brief", "evidence"]
 TOPICS, LEVELS = KnowledgeTopic.__args__, KnowledgeLevel.__args__
 QUERY_TIMEOUT = 10.0
+# A rebuilt manifest can legitimately describe a customized executable, even
+# inside the default checkout. Only this reviewed CLI may execute in-process.
+# Recheck the differential benchmark when admitting another CLI revision.
+_STOCK_QUERY_SHA256 = "78561b96d979a8b601fa5b1be0be0ed224302be9498e109fa3a4f63c5cdcbb47"
 DEFAULT_ROOT = Path(__file__).resolve().parents[2] / "civ6_knowledge"
 APPLICABILITY = {"status": "static_snapshot", "current_session_verified": False, "action_applicability": "unverified", "active_mods_verified": False, "active_modes_verified": False}
 SEARCH_PROFILE_DETAILS = frozenset({"configuration_enabled_mods", "installed_catalog_gaps", "derived_tables", "language_preference", "missing_optional_tables"})
@@ -20,16 +25,69 @@ _LEVEL_FIELDS = {
 }
 
 
+def _portable_path(checkout: Path, name: str) -> Path | None:
+    path = checkout / (name + ".py")
+    if path.is_file():
+        return path
+    spec = importlib.util.find_spec("_civ6_knowledge_" + name)
+    return Path(spec.origin) if spec and spec.origin else None
+
+
+@lru_cache(maxsize=3)
+def _portable_module(path, code):
+    # Compile the very bytes used to select the stock protocol. An external
+    # knowledge directory can supply data or its isolated CLI, never host imports.
+    from types import ModuleType
+    module = ModuleType("_civ6_portable_" + path.stem)
+    module.__file__ = str(path)
+    exec(compile(code, str(path), "exec"), module.__dict__)
+    return module
+
+
 def read_snapshot(root: Path, *, topics=None):
-    source = DEFAULT_ROOT / "reader.py"
-    if not source.is_file() and (bundled := importlib.util.find_spec("_civ6_knowledge_reader")) and bundled.origin:
-        source = Path(bundled.origin)
-    spec = importlib.util.spec_from_file_location("civ6_knowledge_reader", source)
-    if spec is None or spec.loader is None:
+    path = _portable_path(DEFAULT_ROOT, "reader")
+    if path is None:
         raise ValueError("Standalone knowledge reader is unavailable")
-    reader = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(reader)
-    return reader.VerifiedSnapshot(root, topics=topics)
+    return _portable_module(path, path.read_bytes()).VerifiedSnapshot(root, topics=topics)
+
+
+@lru_cache(maxsize=1)
+def _parsed_snapshot(reader, root, manifest):
+    return reader.VerifiedSnapshot(root, manifest_bytes=manifest)
+
+
+def _standard_query(root, entry_id, level, search):
+    # Alternative and older CLI programs retain their subprocess, errors and
+    # timeout. Only the packaged implementations participate in parsed reuse.
+    modules = {}
+    manifest = (root / "manifest.json").read_bytes()
+    expected = json.loads(manifest)
+    if not isinstance(expected, dict) or not isinstance(expected.get("support_files"), dict):
+        return None
+    if expected["support_files"].get("query.py") != _STOCK_QUERY_SHA256:
+        return None
+    for name in ("reader", "brief", "query"):
+        path = _portable_path(DEFAULT_ROOT, name)
+        if path is None:
+            return None
+        local = path.read_bytes()
+        installed = root / (name + ".py")
+        if not installed.is_file() or installed.read_bytes() != local:
+            return None
+        if hashlib.sha256(local).hexdigest() != expected["support_files"].get(name + ".py"):
+            return None
+        modules[name] = _portable_module(path, local)
+    query = modules["query"]
+    if not hasattr(query, "search_cards") or not hasattr(query, "show_card"):
+        return None
+    source = _parsed_snapshot(modules["reader"], root, manifest)
+    source.verify_files()
+    if entry_id is None:
+        result = query.search_cards(source, search["query"], search["topic"], search["limit"])
+    else:
+        result = query.show_card(source, entry_id, level, modules["brief"].compact)
+    # Preserve the portable CLI's JSON key order for existing consumers.
+    return source, json.loads(json.dumps(result, sort_keys=True, ensure_ascii=False))
 
 
 def _error(message: str) -> str:
@@ -50,32 +108,64 @@ def _knowledge_root(combined_err: bool = False) -> Path:
     return root.resolve()
 
 
+async def _legacy_query(root, script, arguments):
+    source = read_snapshot(root, topics=())
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-X", "utf8", "-B", str(script), "--root", str(root), *arguments,
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=QUERY_TIMEOUT)
+    except TimeoutError:
+        raise ValueError("Knowledge query timed out") from None
+    finally:
+        if proc.returncode is None:
+            try: proc.kill()
+            except ProcessLookupError: pass
+            await proc.communicate()
+    try: result = json.loads(stdout.decode("utf-8"))
+    except (ValueError, UnicodeError): raise ValueError("Knowledge query returned invalid UTF-8 JSON") from None
+    if not isinstance(result, dict): raise ValueError("Knowledge query did not return a JSON object")
+    if proc.returncode != 0 or result.get("status") == "error":
+        raise ValueError(result.get("error") or f"Knowledge query failed (exit {proc.returncode})")
+    return source, result
+
+
+def _read_section(card, field, source):
+    rule = card["rule"]
+    fields = sorted(rule)
+    if field != "*" and field not in rule:
+        raise ValueError(f"Unknown rule field {field!r}. Available: {', '.join(fields)}")
+    view = {key: card[key] for key in ("id", "topic", "names", "summary")}
+    view.update(view="section", status="found", fields=fields, applicability=APPLICABILITY,
+                snapshot=source.source_reference, profile_sha256=sha256_json(source.profile),
+                full_rule={"entry_id": card["id"], "level": "rule", "card_sha256": sha256_json(card)})
+    for boundary in ("limitations", "current_facts_needed", "source_scope"):
+        if boundary in rule:
+            view[boundary] = rule[boundary]
+    if field != "*":
+        view["field"] = field
+        view["value"] = rule[field]
+    return view
+
+
 async def _query(arguments: list[str], *, entry_id: str | None = None, level: KnowledgeLevel = "summary",
-                 requested_limit: int = 5, search_view: KnowledgeSearchView = "evidence", search_arguments: dict | None = None) -> str:
+                 section: str | None = None, requested_limit: int = 5, search_view: KnowledgeSearchView = "evidence", search_arguments: dict | None = None) -> str:
     try:
         root = _knowledge_root()
         script = root / "query.py"
         if not script.is_file():
             raise ValueError("Knowledge query.py is unavailable; configure CIV6_KNOWLEDGE_DIR with a standalone knowledge directory")
-        source = read_snapshot(root, topics=())
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-X", "utf8", "-B", str(script), "--root", str(root), *arguments,
-            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
         try:
-            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=QUERY_TIMEOUT)
+            lookup = await asyncio.wait_for(
+                asyncio.to_thread(_standard_query, root, entry_id, level, search_arguments),
+                timeout=QUERY_TIMEOUT,
+            )
         except TimeoutError:
             raise ValueError("Knowledge query timed out") from None
-        finally:
-            if proc.returncode is None:
-                try: proc.kill()
-                except ProcessLookupError: pass
-                await proc.communicate()
-        try: result = json.loads(stdout.decode("utf-8"))
-        except (ValueError, UnicodeError): raise ValueError("Knowledge query returned invalid UTF-8 JSON") from None
-        if not isinstance(result, dict): raise ValueError("Knowledge query did not return a JSON object")
-        if proc.returncode != 0 or result.get("status") == "error":
-            raise ValueError(result.get("error") or f"Knowledge query failed (exit {proc.returncode})")
+        if lookup is None:
+            lookup = await _legacy_query(root, script, arguments)
+        source, result = lookup
         if entry_id is None:
             total, limit, rows = result.get("total"), result.get("limit"), result.get("results")
             if (not is_int(total, 0) or limit != requested_limit or type(limit) is not int or not isinstance(rows, list)
@@ -86,6 +176,8 @@ async def _query(arguments: list[str], *, entry_id: str | None = None, level: Kn
         elif result.get("id") != entry_id or any(f not in result for f in _LEVEL_FIELDS[level]):
             raise ValueError("Invalid knowledge entry response")
         source.verify_unchanged()
+        if section is not None:
+            return json.dumps(_read_section(result, section, source), ensure_ascii=False)
         profile = source.profile
         if level == "brief":
             if result.get("profile", {}).get("sha256") != sha256_json(profile) or result["encoding"].get("truncated") is not False:
@@ -95,7 +187,7 @@ async def _query(arguments: list[str], *, entry_id: str | None = None, level: Kn
         if entry_id is None and search_view == "brief":
             envelope = brief_search(envelope, search_arguments)
         return json.dumps(envelope, ensure_ascii=False)
-    except (OSError, ValueError, TypeError, KeyError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
         return _error(str(exc))
 
 
@@ -118,10 +210,12 @@ async def search(query: str, topic: KnowledgeTopic | None = None, limit: int = 5
     return await _query(args, requested_limit=limit, search_view=view, search_arguments={"query": query, "topic": topic, "limit": limit})
 
 
-async def get(entry_id: str, level: KnowledgeLevel = "summary") -> str:
+async def get(entry_id: str, level: KnowledgeLevel = "summary", section: str | None = None) -> str:
     if not isinstance(entry_id, str) or not entry_id.strip(): return _error("entry_id must be nonempty")
     if level not in LEVELS: return _error("unknown knowledge level")
-    return await _query(["show", "--level", level, "--", entry_id], entry_id=entry_id, level=level)
+    if section is not None and (level != "rule" or not isinstance(section, str) or not section.strip()):
+        return _error("section requires level=rule and a nonempty field name")
+    return await _query(["show", "--level", level, "--", entry_id], entry_id=entry_id, level=level, section=section)
 
 
 async def research(kind: str, query: str = "", filters: list[str] | None = None, match: str = "any", limit: int = 20, offset: int = 0) -> str:

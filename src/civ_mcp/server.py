@@ -388,7 +388,7 @@ _SIMPLE_SPECS: list[tuple[str, str, dict[str, Any]]] = [
     ("get_city_workforce", 'city_id: EntityId, view: Literal["brief", "structured", "evidence"] = "brief"', {"json_read": _CITY_ERR}),
     ("search_knowledge", "query: Annotated[str, Field(min_length=1)], topic: Optional[knowledge.KnowledgeTopic] = None, limit: Annotated[int, Field(ge=1, le=20, strict=True)] = 5, view: knowledge.KnowledgeSearchView = 'evidence'", {"target": knowledge.search}),
     ("search_research", 'kind: str, query: str = "", filters: Optional[list[str]] = None, match: str = "any", limit: int = 20, offset: int = 0', {"target": knowledge.research, "kw_only": "*"}),
-    ("get_knowledge", "entry_id: Annotated[str, Field(min_length=1)], level: knowledge.KnowledgeLevel = 'summary'", {"target": knowledge.get}),
+    ("get_knowledge", "entry_id: Annotated[str, Field(min_length=1)], level: knowledge.KnowledgeLevel = 'summary', section: str | None = None", {"target": knowledge.get}),
     ("get_unit_formations", "unit_id: EntityId", {"json_dump": True}),
     ("set_unit_formation", "unit_id: EntityId, action: str, target_unit_id: EntityId | None = None", {"method": "change_unit_formation", "kw_only": "*"}),
     ("get_pathing_estimate", "unit_id: EntityId, target_x: int, target_y: int", {"mod65536": "unit_id", "narrator": nr.narrate_pathing_estimate}),
