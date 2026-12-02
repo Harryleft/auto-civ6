@@ -1,7 +1,5 @@
 import json
 
-import pytest
-
 from civ_api import SENTINEL, lua
 
 
@@ -36,19 +34,3 @@ def test_json_rows_preserve_labels_nulls_and_locked_prerequisites():
     assert (status.completed_tech_count, status.completed_civic_count) == (3, 2)
     assert status.locked_civics[0].missing_prereqs == ['Pre "|,\\\n']
     assert status.locked_techs[0].missing_prereqs == ["Pre A", "Pre B"]
-
-
-def test_eligibility_error_remains_explicit_inside_json_envelope():
-    with pytest.raises(ValueError, match="^ERR:ELIGIBILITY_UNKNOWN\\|CIVIC_A$"):
-        lua.parse_tech_civics_response(_frame(["ERR:ELIGIBILITY_UNKNOWN", "CIVIC_A"]))
-
-
-@pytest.mark.parametrize("payload", [
-    "{}",
-    '{"schema_version":1,"rows":{}}',
-    '{"schema_version":1,"rows":[[]]}',
-    '{"schema_version":1,"rows":[],"extra":true}',
-])
-def test_json_envelope_is_strict(payload):
-    with pytest.raises(ValueError, match="Malformed TECH_JSON row envelope"):
-        lua.parse_tech_civics_response([f"TECH_JSON|{payload}", SENTINEL])

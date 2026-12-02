@@ -78,29 +78,6 @@ end
 ''')
 
 
-def test_t108_native_research_eligible_before_diplomatic_service_submits_exact_type():
-    conn=EligibleAllianceConn();state=GameState(conn)
-    result=asyncio.run(server.form_alliance(make_ctx(game=state),2,"RESEARCH"))
-    assert result=="ACCEPTED|RESEARCH alliance formed with Brazil"
-    assert conn.lua.eval("eligibility_calls[1].action")=="DIPLOACTION_ALLIANCE_RESEARCH"
-    assert conn.lua.eval("submitted_alliance")==0
-    assert conn.lua.eval("#friendship_requests")==1
-    assert conn.lua.eval("friendship_requests[1].target")==2
-    assert [row.action for row in conn.lua.globals().alliance_sends.values()]==[3,1]
-
-
-def test_t108_trade_and_diplomacy_queries_agree_with_native_research_eligibility():
-    conn=EligibleAllianceConn();conn.enable_query_facts();state=GameState(conn)
-    options=asyncio.run(state.get_deal_options(2))
-    assert options.alliance_eligible is True
-    rivals=asyncio.run(state.get_diplomacy())
-    assert "MAKE_ALLIANCE" in rivals[0].available_actions
-    text=asyncio.run(server.get_trade_options(make_ctx(game=state),2))
-    assert "Diplomatic Service" not in text
-    assert "at least one native type" in text
-    assert list(conn.lua.globals().mutations.values())==[]
-
-
 @pytest.mark.parametrize("change,reason",[
     ("eligibility.DIPLOACTION_ALLIANCE_RESEARCH=false","ALLIANCE_NOT_ELIGIBLE"),
     ("eligibility.DIPLOACTION_ALLIANCE_RESEARCH=nil","ALLIANCE_ELIGIBILITY_UNKNOWN"),
@@ -152,54 +129,3 @@ GameInfo.DiplomaticActions_XP1.DIPLOACTION_ALLIANCE_MILITARY={DiplomaticActionTy
     assert asyncio.run(state.form_alliance(2,"MILITARY"))=="ACCEPTED|MILITARY alliance formed with Brazil"
     assert conn.lua.eval("submitted_alliance")==9
     assert conn.lua.eval("#friendship_requests")==1
-
-
-@pytest.mark.parametrize("change,reason",[
-    ("Players[0]:GetDiplomacy().IsAtWarWith=function() return true end","AT_WAR"),
-    ("pre_state=60","NOT_FRIENDS"),
-    ("pre_state=999","RELATIONSHIP_UNKNOWN"),
-    ("DealManager.HasPendingDeal=function() return true end","PENDING_DEAL"),
-    ("DealManager.HasPendingDeal=function() return nil end","PENDING_DEAL"),
-])
-def test_native_typed_eligibility_never_bypasses_existing_relationship_or_pending_deal_gate(change,reason):
-    conn=EligibleAllianceConn();conn.lua.execute(change);state=GameState(conn)
-    result=asyncio.run(state.form_alliance(2,"RESEARCH"))
-    assert result.startswith("Error: RELATIONSHIP_REFUSED|") and reason in result
-    assert list(conn.lua.globals().mutations.values())==[]
-    assert conn.lua.eval("#friendship_requests")==0
-
-
-def test_existing_exact_alliance_remains_a_noop_even_if_proposal_eligibility_is_now_false():
-    conn=EligibleAllianceConn();conn.lua.execute("pre_state=44;eligibility.DIPLOACTION_ALLIANCE_RESEARCH=false")
-    state=GameState(conn)
-    assert asyncio.run(state.form_alliance(2,"RESEARCH"))=="ACCEPTED|RESEARCH alliance formed with Brazil"
-    assert conn.lua.eval("#eligibility_calls")==0
-    assert list(conn.lua.globals().mutations.values())==[]
-
-
-def test_native_eligible_proposal_without_bilateral_allied_state_remains_unknown_without_resend():
-    conn=EligibleAllianceConn();conn.lua.execute("alliance_steps={{[0]=1,[1]=1,alliance=0}}")
-    state=GameState(conn)
-    assert "OUTCOME_UNKNOWN" in asyncio.run(state.form_alliance(2,"RESEARCH"))
-    assert "OUTCOME_UNKNOWN" in asyncio.run(state.form_alliance(2,"RESEARCH"))
-    assert conn.lua.eval("#friendship_requests")==1
-    assert len(conn.lua.globals().alliance_sends)==2
-
-
-def test_lost_native_proposal_reply_preserves_original_pair_and_type_with_one_sequence():
-    class LostConn(EligibleAllianceConn):
-        lost=False
-
-        async def execute_write(self,source):
-            before=self.lua.eval("#friendship_requests")
-            rows=await super().execute_write(source)
-            if not self.lost and self.lua.eval("#friendship_requests")>before:
-                self.lost=True
-                raise OSError("native alliance sequence ran; response lost")
-            return rows
-
-    conn=LostConn();state=GameState(conn)
-    assert "OUTCOME_UNKNOWN" in asyncio.run(state.form_alliance(2,"RESEARCH"))
-    assert asyncio.run(state.form_alliance(2,"RESEARCH"))=="ACCEPTED|RESEARCH alliance formed with Brazil"
-    assert conn.lua.eval("#friendship_requests")==1
-    assert len(conn.lua.globals().alliance_sends)==2

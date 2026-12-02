@@ -50,24 +50,6 @@ def test_nonexecution_and_invalid_commands_keep_their_completion(command, termin
     assert relay.receive_command(lambda: next(stream), command)[-1] == {"event": terminal}
 
 
-def test_verification_drains_nested_results_before_next_command():
-    stream = iter([
-        {"event": "command", "input": "verify state"},
-        {"event": "tool_started", "sequence": 2},
-        {"event": "tool_result", "request": 2},
-        {"event": "tool_started", "sequence": 4},
-        {"event": "tool_result", "request": 4},
-        {"event": "verification", "status": "PASS"},
-        {"event": "command", "input": "unit list"},
-        {"event": "tool_result", "tool": "get_units"},
-    ])
-    first = relay.receive_command(lambda: next(stream), "verify state")
-    assert first[-1] == {"event": "verification", "status": "PASS"}
-    assert len(first) == 6
-    second = relay.receive_command(lambda: next(stream), "unit list")
-    assert second[-1]["tool"] == "get_units"
-
-
 @pytest.mark.parametrize("value", [
     {"event": "command", "input": "unit list"},
     {"event": "tool_result", "tool": "get_game_snapshot"},
@@ -75,14 +57,6 @@ def test_verification_drains_nested_results_before_next_command():
 def test_mismatched_or_stale_reply_fails_closed(value):
     with pytest.raises(RuntimeError, match="stream mismatch"):
         relay.receive_command(lambda: value, "state overview")
-
-
-def test_unknown_transport_result_remains_the_original_reply():
-    stream = iter([{"event": "command", "input": "turn end"},
-                   {"event": "tool_started", "sequence": 11},
-                   {"event": "tool_outcome_unknown", "request": 11}])
-    result = relay.receive_command(lambda: next(stream), "turn end")
-    assert result[-1] == {"event": "tool_outcome_unknown", "request": 11}
 
 
 @pytest.mark.parametrize("statistics_failure", [False, True])

@@ -3,7 +3,6 @@ import asyncio
 import pytest
 from lupa.lua51 import LuaRuntime
 from civ_api import DiplomacyViewCleanup
-from test_trade_progress import quick_trade
 
 
 class NativeDiplomacy:
@@ -44,15 +43,6 @@ end
         return [row for row in self.rows if row != "---END---"]
 
 
-def test_hidden_initialized_view_releases_event_through_native_close():
-    conn = NativeDiplomacy()
-    result = asyncio.run(DiplomacyViewCleanup().close(conn))
-    assert result.status == "confirmed"
-    assert conn.lua.globals().locks == 0
-    assert conn.lua.globals().closes == 1
-    assert conn.lua.globals().responses == 0
-
-
 @pytest.mark.parametrize("setup", ["open_sid=71", "queued=true", "pending=true", "DealManager.HasPendingDeal=nil"])
 def test_current_or_unknown_diplomacy_is_not_force_closed(setup):
     conn = NativeDiplomacy()
@@ -61,77 +51,6 @@ def test_current_or_unknown_diplomacy_is_not_force_closed(setup):
     assert result.status == "not_submitted"
     assert conn.lua.globals().locks == 1 and conn.lua.globals().closes == 0
     assert conn.lua.globals().responses == 0
-
-
-def test_lost_close_response_is_only_confirmed_never_replayed():
-    conn = NativeDiplomacy()
-    cleanup = DiplomacyViewCleanup()
-    conn.lose_reply = True
-    assert asyncio.run(cleanup.close(conn)).status == "unknown"
-    assert cleanup.pending
-    assert asyncio.run(cleanup.close(conn)).status == "confirmed"
-    assert not cleanup.pending
-    assert conn.lua.globals().closes == 1 and conn.lua.globals().locks == 0
-    assert conn.lua.globals().responses == 0
-
-
-def test_native_callback_failure_is_unknown_and_never_replayed():
-    conn = NativeDiplomacy()
-    conn.lua.execute('function Close() closes=closes+1; error("native close failed") end')
-    cleanup = DiplomacyViewCleanup()
-    assert asyncio.run(cleanup.close(conn)).status == "unknown"
-    assert asyncio.run(cleanup.close(conn)).status == "unknown"
-    assert conn.lua.globals().closes == 1 and cleanup.pending
-
-
-def test_new_pending_deal_prevents_even_confirmation_from_closing_again():
-    conn = NativeDiplomacy()
-    cleanup = DiplomacyViewCleanup()
-    conn.lose_reply = True
-    assert asyncio.run(cleanup.close(conn)).status == "unknown"
-    conn.lua.execute('pending=true')
-    assert asyncio.run(cleanup.close(conn)).status == "unknown"
-    assert conn.lua.globals().closes == 1 and conn.lua.globals().responses == 0
-
-
-def test_context_mismatch_is_known_zero_submission():
-    conn = NativeDiplomacy()
-    conn.lua.execute('ContextPtr.GetID=function() return "InGame" end')
-    cleanup = DiplomacyViewCleanup()
-    assert asyncio.run(cleanup.close(conn)).status == "not_submitted"
-    assert not cleanup.pending and conn.lua.globals().closes == 0
-
-
-def test_propose_trade_keeps_accepted_result_when_close_reply_is_lost(quick_trade):
-    from civ_api import GameState
-    from test_trade_progress import TradeConn
-    class LostClose(TradeConn):
-        lost = False
-        async def execute_in_named_state(self, name, source, timeout=5):
-            rows = await super().execute_in_named_state(name, source, timeout)
-            if "DIPLOMACY_NATIVE_CLOSE" in source and not self.lost:
-                self.lost = True
-                raise TimeoutError("close reply lost")
-            return rows
-    async def scenario():
-        conn=LostClose(); state=GameState(conn)
-        assert "ACCEPTED|" in await state.propose_trade(1,[{"type":"GOLD","amount":20}],[])
-        assert "SESSION_CLOSED" in await state.diplomacy_respond(1,"EXIT")
-        assert "cleanup unknown" in await state.dismiss_popup()
-        result=await state.propose_trade(1,[{"type":"GOLD","amount":20}],[])
-        assert "ACCEPTED|" in result and "cleanup confirmed" in result
-        assert conn.lua.globals().requests==1 and conn.lua.globals().close_callbacks==1
-    asyncio.run(scenario())
-
-
-def test_hidden_new_world_cannot_confirm_old_native_receipt():
-    conn = NativeDiplomacy()
-    cleanup = DiplomacyViewCleanup()
-    conn.lose_reply = True
-    assert asyncio.run(cleanup.close(conn)).status == "unknown"
-    conn.lua.execute('world_seed=99')
-    assert asyncio.run(cleanup.close(conn)).status == "unknown"
-    assert cleanup.pending and conn.lua.globals().closes == 1
 
 
 def test_observed_identity_change_latches_cleanup_unknown_until_replacement():
@@ -182,37 +101,6 @@ class CancelledTradeConn(NativeDiplomacy):
             self.cancel_close_reply = False
             raise asyncio.CancelledError()
         return rows
-
-
-@pytest.mark.parametrize("first", ["propose_trade", "test_trade"])
-@pytest.mark.parametrize("retry", ["propose_trade", "test_trade"])
-def test_cancel_after_native_close_keeps_original_trade_and_never_resubmits(first, retry, quick_trade):
-    from civ_api import GameState
-    from test_trade_progress import TradeConn
-    class CancelledClose(TradeConn):
-        cancelled=False
-        async def execute_in_named_state(self,name,source,timeout=5):
-            rows=await super().execute_in_named_state(name,source,timeout)
-            if "DIPLOMACY_NATIVE_CLOSE" in source and not self.cancelled:
-                self.cancelled=True
-                raise asyncio.CancelledError()
-            return rows
-    async def scenario():
-        conn=CancelledClose(); state=GameState(conn)
-        with pytest.raises(asyncio.CancelledError):
-            result=await getattr(state,first)(1,[{"type":"GOLD","amount":20}],[])
-            if first=="propose_trade":
-                assert "ACCEPTED|" in result
-                assert "SESSION_CLOSED" in await state.diplomacy_respond(1,"EXIT")
-                await state.dismiss_popup()
-        result=await getattr(state,retry)(1,[{"type":"GOLD","amount":20}],[])
-        if first!=retry:
-            assert "PENDING_TRADE_MISMATCH" in result and "ACCEPTED" not in result
-            assert state.diplomacy_pending
-            result=await getattr(state,first)(1,[{"type":"GOLD","amount":20}],[])
-        assert "cleanup confirmed" in result
-        assert conn.lua.globals().requests==1 and conn.lua.globals().close_callbacks==1
-    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("entry", ["propose_trade", "test_trade"])

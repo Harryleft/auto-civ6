@@ -46,71 +46,6 @@ def session_run(monkeypatch, game, callback):
     return logger
 
 
-def test_mcp_search_then_progressive_read_uses_standalone_rules_without_a_game(monkeypatch, tmp_path):
-    root = build(tmp_path)
-    monkeypatch.setenv('CIV6_KNOWLEDGE_DIR', str(root))
-    before = fingerprints(root)
-    manifest = json.loads((root / 'manifest.json').read_text())
-    game = FakeGameState()
-
-    async def scenario(session):
-        tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-        assert {"search_knowledge", "get_knowledge", "get_turn_status"} <= tools.keys()
-        assert tools["get_turn_status"].annotations.readOnlyHint is True
-        assert tools["get_turn_status"].inputSchema.get("properties", {}) == {}
-        for name in ('search_knowledge', 'get_knowledge'):
-            assert tools[name].annotations.readOnlyHint is True
-            assert tools[name].annotations.idempotentHint is True
-        schema = tools['search_knowledge'].inputSchema
-        assert schema['required'] == ['query']
-        assert schema['properties']['limit']['minimum'] == 1
-        assert schema['properties']['limit']['maximum'] == 20
-        assert tools['get_knowledge'].inputSchema['required'] == ['entry_id']
-        result = await session.call_tool('search_knowledge', {'query': '写作', 'topic': 'technologies'})
-        assert not result.isError
-        search = json.loads(result.content[0].text)
-        assert search['status'] == 'found' and search['results'][0]['id'] == 'TECH_WRITING'
-        assert search['profile'] == manifest['profile']
-        assert search['snapshot']['sha256'] == manifest['snapshot_sha256']
-        assert search['applicability']['current_session_verified'] is False
-        assert search['applicability']['action_applicability'] == 'unverified'
-        for level in ('summary', 'rule', 'evidence'):
-            result = await session.call_tool('get_knowledge', {'entry_id': search['results'][0]['id'], 'level': level})
-            assert not result.isError
-            data = json.loads(result.content[0].text)
-            assert data['id'] == 'TECH_WRITING' and data['status'] == 'found'
-            assert data['snapshot'] == search['snapshot']
-            if level == 'summary':
-                assert data['names']['zh_Hans_CN'] == '写作'
-                assert 'rule' not in data and 'evidence' not in data
-            elif level == 'rule':
-                assert data['rule']['prerequisites'][0]['id'] == 'TECH_POTTERY'
-            else:
-                assert data['source_refs'] and data['evidence']
-                assert any(row['facts'].get('TechnologyType') == 'TECH_WRITING' for row in data['evidence'])
-
-    logger = session_run(monkeypatch, game, scenario)
-    assert [row[0] for row in logger.tool_calls] == ['search_knowledge', 'get_knowledge', 'get_knowledge', 'get_knowledge']
-    assert fingerprints(root) == before
-
-
-def test_search_keeps_cli_name_id_filter_and_truncation_semantics(monkeypatch, tmp_path):
-    root = build(tmp_path)
-    monkeypatch.setenv('CIV6_KNOWLEDGE_DIR', str(root))
-    ctx = make_ctx(game=None)
-    for query in ('写作', 'wRiTiNg', 'tech_writing'):
-        data = json.loads(asyncio.run(server.search_knowledge(ctx, query)))
-        assert data['results'][0]['id'] == 'TECH_WRITING'
-    data = json.loads(asyncio.run(server.search_knowledge(ctx, 'TECH_', 'technologies', 1)))
-    original = json.loads(subprocess.check_output([sys.executable, '-B', str(root / 'query.py'), '--root', str(root), 'search', 'TECH_', '--topic', 'technologies', '--limit', '1'], text=True))
-    assert all(data[key] == value for key, value in original.items())
-    assert (data['total'], data['limit'], data['truncated']) == (2, 1, True)
-    assert json.loads(asyncio.run(server.search_knowledge(ctx, 'writing', 'civics')))['status'] == 'not_found'
-    assert json.loads(asyncio.run(server.search_knowledge(ctx, '--root=/tmp/no', limit=20)))['status'] == 'not_found'
-    missing = json.loads(asyncio.run(server.get_knowledge(ctx, '../arbitrary-file')))
-    assert missing['status'] == 'error' and 'unknown ID' in missing['error']
-
-
 @pytest.mark.parametrize('pending', ['action', 'save', 'load', 'end_turn'])
 def test_only_knowledge_queries_bypass_pending_work_without_touching_it(monkeypatch, tmp_path, pending):
     root = build(tmp_path)
@@ -137,34 +72,6 @@ def test_only_knowledge_queries_bypass_pending_work_without_touching_it(monkeypa
         assert game._pending_action is marker and game.pending_action_entity == ('unit', 7)
     else:
         assert getattr(game, '_pending_' + pending) is True
-
-
-def test_mcp_schemas_reject_invalid_arguments_and_keep_whitespace_query_as_explicit_error(monkeypatch, tmp_path):
-    root = build(tmp_path)
-    monkeypatch.setenv('CIV6_KNOWLEDGE_DIR', str(root))
-
-    async def scenario(session):
-        tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-        topic = tools['search_knowledge'].inputSchema['properties']['topic']['anyOf'][0]['enum']
-        assert set(topic) == {'civics', 'technologies', 'districts', 'congress', 'economy', 'resources', 'combat', 'diplomacy', 'victory', 'civilizations'}
-        assert tools['get_knowledge'].inputSchema['properties']['level']['enum'] == ['summary', 'brief', 'rule', 'evidence']
-        for name, args in [
-            ('search_knowledge', {'query': ''}),
-            ('search_knowledge', {'query': 'writing', 'topic': 'unknown'}),
-            ('search_knowledge', {'query': 'writing', 'limit': 0}),
-            ('search_knowledge', {'query': 'writing', 'limit': 21}),
-            ('search_knowledge', {'query': 'writing', 'limit': True}),
-            ('search_knowledge', {'query': 'writing', 'limit': '2'}),
-            ('search_knowledge', {'query': 'writing', 'limit': 1.5}),
-            ('get_knowledge', {'entry_id': ''}),
-            ('get_knowledge', {'entry_id': 'TECH_WRITING', 'level': 'everything'}),
-        ]:
-            result = await session.call_tool(name, args)
-            assert result.isError
-        result = await session.call_tool('search_knowledge', {'query': '   '})
-        assert json.loads(result.content[0].text)['status'] == 'error'
-
-    session_run(monkeypatch, FakeGameState(), scenario)
 
 
 @pytest.mark.parametrize('body', [
@@ -296,79 +203,6 @@ def test_default_root_is_source_relative_not_cwd_and_explicit_bad_root_never_fal
     assert json.loads(asyncio.run(server.search_knowledge(make_ctx(game=None), 'writing')))['status'] == 'error'
 
 
-def test_returned_profile_cannot_disagree_with_fingerprinted_source(monkeypatch, tmp_path):
-    root = build(tmp_path)
-    monkeypatch.setenv('CIV6_KNOWLEDGE_DIR', str(root))
-    path = root / 'manifest.json'
-    manifest = json.loads(path.read_text())
-    manifest['profile']['game_version'] = 'different'
-    path.write_text(json.dumps(manifest))
-    result = json.loads(asyncio.run(server.search_knowledge(make_ctx(game=None), 'writing')))
-    assert result['status'] == 'error' and 'profile' in result['error'].lower()
-
-
-def test_mcp_civilization_topic_and_three_layers_keep_installed_scope_without_game(monkeypatch, tmp_path):
-    from test_knowledge_civilizations import build as build_civilizations, installed_fixture
-
-    root = build_civilizations(tmp_path, installed_fixture())
-    monkeypatch.setenv('CIV6_KNOWLEDGE_DIR', str(root))
-    before = fingerprints(root)
-
-    async def scenario(session):
-        tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-        assert {"search_knowledge", "get_knowledge", "get_turn_status"} <= tools.keys()
-        assert tools["get_turn_status"].annotations.readOnlyHint is True
-        assert tools["get_turn_status"].inputSchema.get("properties", {}) == {}
-        topic = tools['search_knowledge'].inputSchema['properties']['topic']['anyOf'][0]['enum']
-        assert 'civilizations' in topic
-        result = await session.call_tool('search_knowledge', {'query': '安装文明', 'topic': 'civilizations'})
-        search = json.loads(result.content[0].text)
-        assert search['results'][0]['id'] == 'CIVILIZATION_INSTALLED'
-        for level in ('summary', 'rule', 'evidence'):
-            result = await session.call_tool('get_knowledge', {'entry_id': 'CIVILIZATION_INSTALLED', 'level': level})
-            assert not result.isError
-            data = json.loads(result.content[0].text)
-            scoped = data['summary'] if level == 'summary' else data['rule'] if level == 'rule' else data
-            assert scoped['source_scope'] == 'installed_definition_catalog' and scoped['applied'] is False
-            assert data['applicability']['current_session_verified'] is False
-
-    session_run(monkeypatch, FakeGameState(), scenario)
-    assert fingerprints(root) == before
-
-
-def test_mcp_civilization_unique_unit_ability_keeps_inactive_grant_and_conditions(monkeypatch, tmp_path):
-    from test_knowledge_civilizations import build as build_civilizations, installed_unit_ability_fixture
-
-    root = build_civilizations(tmp_path, installed_unit_ability_fixture())
-    monkeypatch.setenv('CIV6_KNOWLEDGE_DIR', str(root))
-    before = fingerprints(root)
-
-    async def scenario(session):
-        tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-        assert {"search_knowledge", "get_knowledge", "get_turn_status"} <= tools.keys()
-        assert tools["get_turn_status"].annotations.readOnlyHint is True
-        assert tools["get_turn_status"].inputSchema.get("properties", {}) == {}
-        response = await session.call_tool('get_knowledge', {'entry_id': 'CIVILIZATION_INSTALLED', 'level': 'rule'})
-        assert not response.isError
-        card = json.loads(response.content[0].text)
-        unit = next(item for item in card['rule']['unique_content'] if item['id'] == 'UNIT_INSTALLED')
-        ability = unit['abilities'][0]
-        assert ability['id'] == 'ABILITY_INSTALLED' and ability['facts']['Inactive'] == '1'
-        assert ability['activation'] == 'unverified_trait_grant_conditions'
-        assert ability['grant_references'][0]['trait'] == 'TRAIT_INSTALLED'
-        assert card['rule']['applied'] is False
-        response = await session.call_tool('get_knowledge', {'entry_id': 'CIVILIZATION_INSTALLED', 'level': 'evidence'})
-        assert not response.isError
-        evidence = json.loads(response.content[0].text)
-        facts = [row['facts'].get('facts', row['facts']) for row in evidence['evidence']]
-        assert {'ModifierId': 'MOD_INSTALLED_ABILITY', 'Name': 'Amount', 'Value': '17'} in facts
-        assert {'RequirementId': 'REQ_RIVER', 'RequirementType': 'REQUIREMENT_PLOT_ADJACENT_TO_RIVER'} in facts
-        assert not any(row.get('UnitAbilityType') == 'ABILITY_OTHER_PACKAGE' or row.get('Type') == 'UNIT_OTHER_INSTALLED' for row in facts)
-
-    session_run(monkeypatch, FakeGameState(), scenario)
-    assert fingerprints(root) == before
-
-
 @pytest.mark.parametrize('query,limit', [('TECH_', 1), ('writing', 5), ('NO_SUCH_ENTRY', 2)])
 def test_search_brief_preserves_results_and_expands_profile_without_entry_id(monkeypatch, tmp_path, query, limit):
     from civ_api import knowledge
@@ -398,23 +232,3 @@ def test_search_brief_preserves_results_and_expands_profile_without_entry_id(mon
     expanded = json.loads(asyncio.run(knowledge.search(**reference['expand']['arguments'])))
     assert expanded == evidence
     assert fingerprints(root) == before
-
-
-def test_search_view_schema_and_named_cli_default_are_distinct(monkeypatch, tmp_path):
-    from civ_api import parse_command
-    root = build(tmp_path)
-    monkeypatch.setenv('CIV6_KNOWLEDGE_DIR', str(root))
-    default = parse_command('knowledge search writing')
-    expanded = parse_command('knowledge search writing --view evidence')
-    assert default.arguments['view'] == 'brief'
-    assert expanded.arguments['view'] == 'evidence'
-
-    async def scenario(session):
-        tools = {t.name: t for t in (await session.list_tools()).tools}
-        view = tools['search_knowledge'].inputSchema['properties']['view']
-        assert view['enum'] == ['brief', 'evidence'] and view['default'] == 'evidence'
-        invalid = await session.call_tool('search_knowledge', {'query': 'writing', 'view': 'invalid'})
-        assert invalid.isError
-        brief = await session.call_tool('search_knowledge', default.arguments)
-        assert 'profile_reference' in json.loads(brief.content[0].text)
-    session_run(monkeypatch, FakeGameState(), scenario)

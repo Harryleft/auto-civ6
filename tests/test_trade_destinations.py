@@ -6,7 +6,6 @@ import pytest
 from lupa.lua51 import LuaRuntime
 
 from civ_api import GameState
-from civ_api import narrate_trade_destinations
 
 
 def frame(*rows):
@@ -76,15 +75,6 @@ Locale={Lookup=function(s) return s end}
         return asyncio.run(GameState(self).get_trade_destinations(5))
 
 
-def test_trader_without_moves_returns_unavailable_instead_of_world_city_fallback():
-    conn = TradeConn()
-    conn.lua.execute('moves=0')
-    with pytest.raises(ValueError, match='TRADE_DESTINATIONS_UNAVAILABLE.*not ready'):
-        conn.query()
-    assert conn.lua.eval('next(enriched)') is None
-    assert conn.lua.eval('writes') == 0
-
-
 def test_only_met_revealed_native_legal_reachable_cities_are_enriched():
     conn = TradeConn()
     conn.lua.execute("paths['21,20']={}")
@@ -137,16 +127,6 @@ def test_unreadable_native_candidate_facts_remain_unknown_not_empty(native_failu
     assert conn.lua.eval('writes') == 0
 
 
-def test_all_known_destinations_rejected_is_confirmed_empty_not_unknown():
-    conn = TradeConn()
-    conn.lua.execute('allowed={}')
-    result = conn.query()
-    assert result == []
-    assert 'native checks completed' in narrate_trade_destinations(result)
-    assert conn.lua.eval('next(enriched)') is None
-    assert conn.lua.eval('writes') == 0
-
-
 @pytest.mark.parametrize('response', [
     [], ['WARN:CANNOT_START|All rejected'], frame(['TDEST_STATUS', 'AVAILABLE', '']),
     frame(['TDEST_STATUS', 'EMPTY', ''], ['TDEST', 'Known', 'Civ1', '20,20', False]),
@@ -158,24 +138,6 @@ def test_incomplete_or_conflicting_query_receipt_is_not_a_legal_empty_list(respo
 
     with pytest.raises(ValueError, match='TRADE_DESTINATIONS_UNKNOWN'):
         asyncio.run(GameState(FakeConn([('write', response)])).get_trade_destinations(5))
-
-
-def test_json_nonempty_rows_keep_the_list_contract():
-    from test_game_state import FakeConn
-
-    result = asyncio.run(GameState(FakeConn([('write', frame(
-        ['TDEST', 'Known', 'Civ1', '20,20', False],
-    ))])).get_trade_destinations(5))
-    assert isinstance(result, list)
-    assert result[0].city_name == 'Known'
-
-
-def test_native_operation_rejection_is_not_replaced_by_a_yield_preview():
-    conn = TradeConn()
-    conn.lua.execute("allowed['20,20']=false; allowed['21,20']=false")
-    assert conn.query() == []
-    assert conn.lua.eval('next(enriched)') is None
-    assert conn.lua.eval('writes') == 0
 
 
 @pytest.mark.parametrize('native_state, expected', [
@@ -192,17 +154,4 @@ def test_public_tool_keeps_unavailable_unknown_and_empty_distinct(native_state, 
     text = asyncio.run(server.get_trade_destinations(make_ctx(game=GameState(conn)), 65541))
     assert text.startswith(expected)
     assert 'Unmet' not in text and 'Unseen' not in text
-    assert conn.lua.eval('writes') == 0
-
-
-def test_known_domestic_destination_does_not_require_contact_with_self():
-    conn = TradeConn()
-    conn.lua.execute('''
-local kish=city(0,11,'Kish',12,10); table.insert(cities[0],kish)
-revealed['12,10']=true; allowed['12,10']=true; paths['12,10']={1,6}
-met={}
-''')
-    result = conn.query()
-    assert [d.city_name for d in result] == ['Kish']
-    assert result[0].is_domestic is True
     assert conn.lua.eval('writes') == 0

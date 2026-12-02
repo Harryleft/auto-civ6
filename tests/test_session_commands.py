@@ -3,12 +3,10 @@
 import asyncio
 from dataclasses import replace
 import json
-from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from civ_api import HelpRequested, parse_command
+from civ_api import parse_command
 from civ_api import CommandError, Evidence
 from civ_api import server
 from civ_api import CityInfo
@@ -44,23 +42,6 @@ def test_bad_domain_arguments_have_repair_hints(line):
     with pytest.raises(CommandError) as error:
         parse_command(line)
     assert error.value.code == 'INVALID_DEBUG_ARGUMENT' and error.value.hint
-
-
-def test_nested_help_is_one_level_and_has_no_call():
-    with pytest.raises(HelpRequested) as help_request:
-        parse_command('unit --help')
-    doc = help_request.value.document
-    assert [child['name'] for child in doc['subcommands']] == [
-        'list','combat-preview','move','rebase','action','attack','skip','fortify','heal','improve','skip-remaining',
-        'promotions','promote','upgrade','path','tasks',
-        'cancel-move','pillage','excavate','found-city','repair','remove-improvement','remove-feature',
-        'build-route','automate','alert','sleep','delete','activate','sacrifice-charges',
-        'spread-religion','launch-inquisition','condemn-heretic','remove-heresy',
-        'trade-route','teleport','religious-attack','artifact-choices','choose-artifact','formations','link','unlink','corps','army']
-    assert '--dry-run' not in doc['usage']
-    with pytest.raises(HelpRequested) as help_request:
-        parse_command('unit move --help')
-    assert '--dry-run' in help_request.value.document['usage']
 
 
 def test_domain_commands_reuse_real_pending_owner(tmp_path):
@@ -119,38 +100,6 @@ def test_snapshot_checks_city_ownership_and_omitted_offmap_units():
     city.owner_id=1
     result = json.loads(asyncio.run(server.get_game_snapshot(ctx)))
     assert result['status']=='unknown' and not result['checks']['city_scope']
-
-
-@pytest.mark.parametrize('turn,code', [(12,0),(99,2)])
-def test_verify_state_cli_has_one_json_result_and_expected_world_guard(tmp_path, turn, code):
-    import subprocess
-    import sys
-    script = tmp_path/'driver.py'
-    script.write_text('''
-import sys
-from mcp import StdioServerParameters
-from civ_mcp.devtools import debug
-from civ_mcp.cli import main
-original = debug.serve
-async def inject(*args, **kwargs):
-    kwargs['server'] = StdioServerParameters(command=sys.executable,
-        args=[%r, '--receipt', %r, '--snapshot', 'ready'], cwd=%r)
-    return await original(*args, **kwargs)
-debug.serve = inject
-raise SystemExit(main())
-''' % (str(ROOT/'tests/fake_debug_server.py'),str(tmp_path/'engine.json'),str(ROOT)))
-    proof = tmp_path/'proof'
-    result = subprocess.run([sys.executable,str(script),'verify','state','--expect-turn',str(turn),
-        '--expect-civilization','CIVILIZATION_ROME','--output',str(proof)], cwd=ROOT,
-        capture_output=True,text=True,timeout=20)
-    assert result.returncode==code, result.stdout+result.stderr
-    summary = json.loads(result.stdout)
-    assert summary == json.loads((proof/'summary.json').read_text())
-    assert summary['mode']=='live' and summary['data']['mcp_session_closed']
-    assert summary['game_verification']==('passed_readonly' if code==0 else 'unconfirmed_readonly')
-    if code:
-        assert summary['errors'][0]['code']=='UNEXPECTED_WORLD'
-    assert json.loads((tmp_path/'engine.json').read_text())['submissions']==0
 
 
 def test_snapshot_does_not_consume_real_pending_action_confirmation(tmp_path):

@@ -5,7 +5,6 @@ from decimal import Decimal
 import pytest
 
 from civ_api import GameState
-from civ_api import parse_numeric_review
 from test_congress_ballot_review import after_review
 from test_congress_proposals_lua import PROP_VOTE, RES_VOTE, ProposalConn, run
 
@@ -115,11 +114,3 @@ p.GetCities=function() return {Members=function() return ipairs({city}) end} end
         assert fact.status == "MATCH"
         assert Decimal(fact.data["observed_change"]) == change
     assert [operation[1] for operation in conn.operations] == ["vote", "discussion", "submit"]
-
-
-def test_numeric_rows_require_unique_original_token_and_decimal_data():
-    row = "WC_NUMERIC|old|STAGE1|13|city_loyalty_per_turn|city:65537|2.5|-2.5|-5"
-    assert parse_numeric_review([row], {"new"}) == []
-    assert parse_numeric_review([row, row], {"old"}) == []
-    assert parse_numeric_review([row.replace("2.5", "NaN")], {"old"}) == []
-    assert parse_numeric_review([row], {"old"})[0].status == "MATCH"

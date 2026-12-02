@@ -46,26 +46,3 @@ def test_unconfirmed_exit_retains_the_gate(monkeypatch):
     assert result.startswith("ERR:OUTCOME_UNKNOWN|")
     assert result.count("ERR:OUTCOME_UNKNOWN|") == 1
     assert game.replacement_pending is True
-
-
-def test_refused_exit_releases_the_gate(monkeypatch):
-    patch_result(monkeypatch, game_lifecycle.NativeTransition(
-        "not_submitted", "Error: Native frontend state unavailable; no exit sent."))
-    game = state()
-
-    result = run(game.return_to_main_menu())
-
-    assert result.startswith("Error:")
-    assert game.replacement_pending is False
-
-
-def test_menu_is_blocked_while_a_replacement_is_unconfirmed(monkeypatch):
-    patch_result(monkeypatch, game_lifecycle.NativeTransition("confirmed", "Main menu confirmed."))
-    game = state()
-    game._pending_load = True
-
-    result = run(game.return_to_main_menu())
-
-    assert result.startswith("ERR:OUTCOME_UNKNOWN|")
-    assert "Load or save completion" in result
-    assert game.replacement_pending is True

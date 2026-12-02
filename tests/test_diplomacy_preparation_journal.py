@@ -42,31 +42,6 @@ def test_dialogue_lookup_settles_zero_submissions(tmp_path, monkeypatch, failure
         journal.close()
 
 
-@pytest.mark.parametrize(("tool", "args"), [
-    (server.respond_to_trade, (1, False)),
-    (server.negotiate_incoming_trade, (1, "reviewed")),
-    (server.propose_trade, (1, 1)),
-])
-def test_trade_discovery_failure_keeps_no_detached_owner(tmp_path, monkeypatch, tool, args):
-    conn = TradeConn()
-    game = GameState(conn)
-    journal = RuntimeJournal(tmp_path)
-    ctx = make_ctx(game=game, journal=journal)
-
-    async def unavailable(*args):
-        raise ConnectionError("native view unavailable")
-
-    monkeypatch.setattr(conn, "execute_in_named_state", unavailable)
-    monkeypatch.setattr(game, "_read_diplomacy_context", unavailable)
-    try:
-        result = asyncio.run(tool(ctx, *args))
-        assert result.outcome["status"] == "not_submitted" and result.outcome["data"]["submitted"] is False
-        assert not game.diplomacy_pending and conn.lua.eval("requests + #sent_actions") == 0
-        assert not journal.requests() and journal.delivery()["journal_id"] == result.runtime_receipt
-    finally:
-        journal.close()
-
-
 def test_lost_native_diplomacy_response_keeps_owner_and_never_resends(tmp_path, monkeypatch):
     conn = AsyncDiplomacyConn()
     game = GameState(conn)

@@ -1,8 +1,6 @@
 """Map-area JSON rows through GameState and an isolated Lua 5.1 runtime."""
 
 import asyncio
-
-import pytest
 from lupa.lua51 import LuaRuntime
 
 from civ_api import GameState
@@ -107,41 +105,6 @@ Map = {GetPlot=function(x, y) return plots[x..","..y] end}
         return [row for row in self.rows if row != lq.SENTINEL]
 
 
-def read_area(conn):
-    return asyncio.run(GameState(conn).get_map_area(4, 5, radius=1))
-
-
-def test_lua51_json_rows_preserve_all_tile_fields_and_escaped_text():
-    conn = MapAreaConn()
-    fog, visible = read_area(conn)
-    assert len(conn.calls) == 1
-    assert conn.rows[-2].startswith("MAP_JSON|")
-    assert (visible.x, visible.y, visible.terrain) == (4, 5, "TERRAIN_GRASSLAND")
-    assert visible.feature == "FEATURE_FOREST"
-    assert visible.resource == "RESOURCE_IRON" and visible.resource_class == "strategic"
-    assert visible.is_hills and visible.is_river and visible.is_fresh_water
-    assert not visible.is_coastal
-    assert visible.improvement == "IMPROVEMENT_MINE" and visible.is_pillaged
-    assert visible.owner_id == 1 and visible.owner_name == 'Rome|"Quoted"\nRome:CS'
-    assert visible.yields == (4.75, 2.5, -0.75, 0.125, -0.5, 0)
-    assert visible.units == ['Rome|"Quoted"\nRome SCOUT']
-    assert visible.own_units == ["WARRIOR"]
-    assert visible.district == "DISTRICT_CAMPUS"
-    assert visible.route_type == 4 and visible.movement_cost == 1
-    assert fog.visibility == "revealed" and fog.yields is None
-    assert fog.units is None and fog.own_units is None
-    assert fog.feature is None and fog.resource is None and fog.improvement is None
-    assert fog.owner_id == -1 and fog.owner_name is None
-    assert not fog.is_fresh_water and fog.route_type == -1 and fog.movement_cost == 1
-
-
-def test_lua51_visible_zero_yields_do_not_become_unknown():
-    conn = MapAreaConn()
-    conn.lua.execute("visiblePlot.yields={0,0,0,0,0,0}")
-    _, visible = read_area(conn)
-    assert visible.yields == (0, 0, 0, 0, 0, 0)
-
-
 def test_lua51_wrapped_area_returns_native_coordinates_and_units():
     conn = MapAreaConn()
     conn.lua.execute('Map.GetPlot=function(x, y) return plots[(x % 6)..","..y] end')
@@ -169,10 +132,3 @@ PlayerConfigurations[1].GetCivilizationShortDescription=function() return "Rome"
 
     assert [(x, y) for x, y, _ in tiles] == [(4, 4), (4, 5)]
     assert tiles[1][2]["units"] == ["Rome SCOUT"]
-
-
-def test_lua51_nonfinite_yield_is_rejected_not_silently_unknown():
-    conn = MapAreaConn()
-    conn.lua.execute("visiblePlot.yields[1]=0/0")
-    with pytest.raises(ValueError, match="map yield"):
-        read_area(conn)

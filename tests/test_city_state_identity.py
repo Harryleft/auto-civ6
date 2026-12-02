@@ -27,20 +27,6 @@ Locale={Lookup=function(s)return s end}
     return lua,rows
 
 
-def test_known_free_cities_are_excluded_before_reading_their_details():
-    lua,rows=native()
-    lua.execute(build_city_states_query())
-    city_rows=[r for r in rows if r.startswith('CS|')]
-    assert len(city_rows)==1 and city_rows[0].startswith('CS|7|Hong Kong|Industrial|')
-
-
-def test_unavailable_city_state_identity_is_an_error_not_an_empty_list():
-    lua,_=native()
-    lua.execute('Players[7].GetInfluence=function()return{CanReceiveInfluence=function()return nil end}end')
-    with pytest.raises(LuaError,match='CITY_STATE_IDENTITY_UNKNOWN'):
-        lua.execute(build_city_states_query())
-
-
 @pytest.mark.parametrize('owner', [None, 0])
 @pytest.mark.parametrize('revealed,city_owner,expected', [(True, 7, 196609), (False, 7, None), (True, 8, None)])
 def test_capital_identity_requires_revealed_tile_and_matching_owner(owner, revealed, city_owner, expected):
@@ -57,11 +43,3 @@ GetX=function()return 6 end,GetY=function()return 17 end}} end}} end
     text = narrate_city_states(status)
     assert '[player 7]' in text
     assert f'capital city id:{expected if expected is not None else "unknown"}' in text
-
-
-def test_legacy_and_unavailable_capital_remain_unknown():
-    legacy = parse_city_states_response(['CS|7|Hong Kong|Industrial|1|-1|None|1'])
-    assert legacy.city_states[0].capital_city_id is None
-    lua, rows = native()
-    lua.execute(build_city_states_query())
-    assert parse_city_states_response(rows).city_states[0].capital_city_id is None

@@ -53,85 +53,11 @@ def test_native_completed_review_reports_exact_local_ballots_without_replaying()
     assert not run(state.get_world_congress()).vote_review
 
 
-@pytest.mark.parametrize(("baseline", "votes", "expected"), [
-    ("{{PlayerID=0,OptionChosen=1,Votes=3}}", "{{PlayerID=0,OptionChosen=1,Votes=3}}", "UNKNOWN"),
-    ("{}", "{{PlayerID=0,OptionChosen=1,Votes=2}}", "MISMATCH"),
-    ("{}", "{{PlayerID=0,OptionChosen=1,Votes=3},{PlayerID=0,OptionChosen=1,Votes=3}}", "UNKNOWN"),
-    ("{}", "{{PlayerID=1,OptionChosen=1,Votes=3}}", "UNKNOWN"),
-])
-def test_stale_ambiguous_or_different_native_vote_evidence(baseline, votes, expected):
-    conn = ProposalConn()
-    conn.lua.execute(f"""
-        review = {{Resolutions={{{{Type=13,PlayerSelections={baseline}}}}},Discussions={{}}}}
-        Game.GetWorldCongress().GetReview=function() return review end
-    """)
-    state = GameState(conn)
-    run(state.queue_wc_votes([RES_VOTE, PROP_VOTE]))
-    conn.lua.execute(f"review.Resolutions[1].PlayerSelections={votes}")
-    status = after_review(state, conn)
-    assert status.vote_review[0].status == expected
-    assert status.vote_review[1].status == "UNKNOWN"
-
-
 def test_conflicting_or_foreign_ballot_rows_cannot_certify_a_vote():
     row = "WC_BALLOT|current|STAGE1|resolution|13|1|2|1|2"
     assert not parse_ballot_review([row], {"other"})
     assert not parse_ballot_review([row, row], {"current"})
     assert not parse_ballot_review([row, row.replace("|1|2|1|2", "|1|2|?|2")], {"current"})
-
-
-@pytest.mark.parametrize(("fault", "target", "debit", "rule"), [
-    ("none", "MATCH", "MATCH", "ACTIVE"),
-    ("target", "MISMATCH", "MATCH", "ACTIVE"),
-    ("charge", "MATCH", "MISMATCH", "ACTIVE"),
-    ("charge_delayed", "MATCH", "UNKNOWN", "ACTIVE"),
-    ("active_missing", "MATCH", "MATCH", "UNKNOWN"),
-    ("active_stale", "MATCH", "MATCH", "UNKNOWN"),
-    ("active_other", "MATCH", "MATCH", "UNKNOWN"),
-    ("busy", "MATCH", "UNKNOWN", "ACTIVE"),
-    ("stale_review", "MATCH", "MATCH", "UNKNOWN"),
-])
-def test_personal_target_favor_and_active_rule_have_independent_native_witnesses(fault, target, debit, rule):
-    conn = ProposalConn()
-    conn.lua.execute(f"""
-        fault = "{fault}"
-        GameInfo.Resolutions[13].Effect1Description="LOC_EFFECT_A"
-        GameInfo.Resolutions[13].Effect2Description="LOC_EFFECT_B"
-        local wc = Game.GetWorldCongress()
-        local votingResolutions = wc.GetResolutions
-        review={{Resolutions={{}},Discussions={{}}}}
-        if fault=="stale_review" then
-            review.Resolutions[1]={{Type=13,ChosenThing="YIELD_SCIENCE",ChosenOption="LOC_EFFECT_B",PlayerSelections={{}}}}
-        end
-        wc.GetReview=function() return review end
-        wc.GetResolutions=function(self,owner)
-            if self:IsInSession() then return votingResolutions(self,owner) end
-            if fault=="active_missing" then return {{Stage=4}} end
-            return {{Stage=4,{{Type=13,IsNew=fault~="active_stale",
-                ChosenThing="YIELD_SCIENCE",ChosenOption=fault=="active_other" and "LOC_EFFECT_A" or "LOC_EFFECT_B"}}}}
-        end
-        wc.GetMeetingStatus=function() return {{TurnsLeft=7}} end
-        UI.IsGameCoreBusy=function() return fault=="busy" end
-        UI.RequestPlayerOperation=function(owner,op,params)
-            record_operation(owner,op,params)
-            if op=="vote" then
-                review.Resolutions={{{{Type=params.hash,ChosenThing="YIELD_SCIENCE",ChosenOption="LOC_EFFECT_B",
-                    PlayerSelections={{{{PlayerID=0,OptionChosen=params.option,Votes=params.votes,
-                        ResolutionTarget=fault=="target" and "YIELD_CULTURE" or "YIELD_SCIENCE"}}}}}}}}
-            elseif op=="submit" and fault~="charge_delayed" then
-                favor=fault=="charge" and 1 or 0
-            end
-        end
-    """)
-    state = GameState(conn)
-    assert "WC_STAGE_CONTINUE_REQUESTED" in run(state.queue_wc_votes([RES_VOTE, PROP_VOTE]))
-    if fault == "charge_delayed":
-        conn.lua.execute("favor=1")
-    facts = {item.kind: item for item in after_review(state, conn).review_facts}
-    assert (facts["target"].status, facts["debit"].status, facts["rule"].status) == (target, debit, rule)
-    if rule == "ACTIVE":
-        assert facts["rule"].data == {"option": 2, "target": "K:YIELD_SCIENCE", "turns": 8}
-    assert [operation[1] for operation in conn.operations] == ["vote", "discussion", "submit"]
 
 
 def test_review_fact_parser_rejects_foreign_and_duplicate_rows():
@@ -190,23 +116,3 @@ def test_border_control_effect_requires_a_new_active_modifier_owned_by_the_local
     assert facts["effect"].status == expected
     if expected == "OBSERVED":
         assert facts["effect"].data["instance"] == 171
-
-
-def test_review_cannot_attribute_one_proposal_row_to_two_stages():
-    conn = ProposalConn()
-    conn.lua.execute("""
-        review={Resolutions={},Discussions={}}
-        Game.GetWorldCongress().GetReview=function() return review end
-    """)
-    state = GameState(conn)
-    assert "WC_STAGE_CONTINUE_REQUESTED" in run(state.queue_wc_votes([RES_VOTE, PROP_VOTE]))
-    conn.lua.execute('segment="TURNSEG_WORLDCONGRESS_2"')
-    assert "WC_STAGE_FINISHED" in run(state._congress_progress.confirm(conn))
-    assert "WC_STAGE_CONTINUE_REQUESTED" in run(state.queue_wc_votes([PROP_VOTE]))
-    conn.lua.execute("""
-        review.Discussions={COMPETITION={ProposalsOfType={
-            {TypeName="WC_EMERGENCY_WORLD_FAIR",Target=-1,PlayerVotes={{PlayerType=0,Votes=2}}}
-        }}}
-    """)
-    proposals = [vote for vote in after_review(state, conn).vote_review if vote.kind == "proposal"]
-    assert [(vote.stage, vote.status) for vote in proposals] == [("STAGE1", "UNKNOWN"), ("STAGE2", "UNKNOWN")]

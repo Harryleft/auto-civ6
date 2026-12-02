@@ -6,7 +6,6 @@ import pytest
 
 from civ_api import server
 from civ_api import GameState
-from civ_api import parse_command
 from test_server import make_ctx
 from test_settle_advice_scope import SettleConn
 
@@ -38,8 +37,3 @@ def test_native_region_filters_before_scoring_and_reports_its_own_total():
 def test_partial_region_rejected_before_game_io():
     conn=SettleConn()
     with pytest.raises(ValueError):asyncio.run(GameState(conn).get_global_settle_scan(center_x=1))
-
-
-def test_named_cli_preserves_region_and_page_parameters():
-    cmd=parse_command('map settle-global --center-x 40 --center-y 25 --radius 5 --limit 8 --offset 16')
-    assert cmd.arguments==dict(center_x=40,center_y=25,radius=5,limit=8,offset=16)

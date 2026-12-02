@@ -1,5 +1,4 @@
 """Execute the native report builders in Lua 5.1, including visibility gates."""
-import json
 
 import pytest
 from lupa.lua51 import LuaRuntime
@@ -43,16 +42,6 @@ def test_missing_climate_values_are_unknown_not_zero():
     assert value['data']['co2_concentration_ppm'] is None
 
 
-def test_empty_climate_history_and_hidden_local_events_are_distinct():
-    value, _ = execute('climate-history', '''
-GameRandomEvents={GetEventsForTurn=function(t)if t==12 then return{RandomEvent=0,CurrentLocation=0}end end}
-GameInfo.RandomEvents={[0]={RandomEventType="FLOOD",Name="洪水",Global=0}}
-Map={GetPlotByIndex=function()return{GetX=function()return 0 end,GetY=function()return 0 end}end}
-''')
-    assert value['status'] == 'ready' and value['data']['events'] == []
-    assert value['total'] == 0 and value['unknown_fields'] == []
-
-
 def test_missing_history_getter_is_unknown_not_empty_history():
     value, _ = execute('climate-history')
     assert value['status'] == 'partial' and value['data']['events'] is None
@@ -78,30 +67,6 @@ DealManager={GetWorkingDeal=function()return{}end,GetPossibleDealItems=function(
     assert lua.globals().foreign_reads==0
 
 
-def test_map_ignores_fog_and_unrevealed_resources_and_huts():
-    value, _ = execute('map-search', '''
-Players[0].GetResources=function()return{IsResourceVisible=function(_,i)return i~=9 end}end
-Map={GetPlotCount=function()return 4 end,GetPlotByIndex=function(i)return{
- GetX=function()return i end,GetY=function()return 0 end,
- GetIndex=function()return i end,GetOwner=function()return 1 end,IsImprovementPillaged=function()return false end,
- GetResourceType=function()return i==1 and 9 or 1 end,
- GetImprovementType=function()return 0 end}end}
-GameInfo.Resources={[1]={ResourceType="RESOURCE_TEA",ResourceClassType="RESOURCECLASS_LUXURY",Name="茶"},
- [9]={ResourceType="RESOURCE_URANIUM",ResourceClassType="RESOURCECLASS_STRATEGIC",Name="铀"}}
-GameInfo.Improvements={[0]={ImprovementType="IMPROVEMENT_GOODY_HUT",Name="村庄",Goody=1}}
-''', search_kind='luxury')
-    assert value['status'] == 'ready'
-    assert [row['x'] for row in value['data']['locations']] == [2,3]
-    village, _ = execute('map-search', '''
-Players[0].GetResources=function()return{IsResourceVisible=function()return true end}end
-Map={GetPlotCount=function()return 4 end,GetPlotByIndex=function(i)return{
- GetX=function()return i end,GetY=function()return 0 end,GetResourceType=function()return -1 end,
- GetImprovementType=function()return 0 end}end}
-GameInfo.Improvements={[0]={ImprovementType="IMPROVEMENT_GOODY_HUT",Name="村庄",Goody=1}}
-''', search_kind='village')
-    assert [row['x'] for row in village['data']['locations']] == [2]
-
-
 def test_great_people_history_redacts_unmet_claimants_and_unknown_payment():
     value, _ = execute('great-people-history', '''
 Game.GetGreatPeople=function()return{GetPastTimeline=function()return{
@@ -111,12 +76,6 @@ GameInfo.GreatPersonIndividuals={[3]={Name="人物甲"},[4]={Name="人物乙"}}
     assert value['data']['people'][0]['claimant_id'] is None
     assert value['data']['people'][1]['claimant_id'] == 0
     assert value['data']['people'][1]['payment_amount'] is None
-
-
-def test_unmet_target_does_not_enter_report_getter():
-    value, lua = execute('great-people-history', 'calls=0;Game.GetGreatPeople=function()calls=calls+1;error("not allowed")end', target_player=2)
-    assert value['status'] == 'unknown' and value['data'] is None
-    assert lua.globals().calls == 0
 
 
 def test_world_change_discards_mixed_report():

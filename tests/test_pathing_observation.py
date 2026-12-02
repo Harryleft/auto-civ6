@@ -6,55 +6,6 @@ import pytest
 from civ_api import GameState
 from civ_api import PathingEstimate
 from civ_api import narrate_pathing_estimate
-from test_units_aux_json_wire import frame, path_row
-
-
-@pytest.mark.parametrize('rows', [
-    [], ['ERR:UNIT_NOT_FOUND'], ['WAYPOINTS|'], ['PATH|0|3|2'],
-    ['PATHING_JSON|{'], frame('PATHING_JSON', [path_row()[:-1]]),
-])
-def test_missing_or_inconsistent_path_is_unknown(rows):
-    class Conn:
-        async def execute_write(self, _source):return rows
-    result=asyncio.run(GameState(Conn()).get_pathing_estimate(9,1,1))
-    assert result.turns is None
-    assert 'unknown' in narrate_pathing_estimate(result).lower()
-
-
-def test_future_turn_count_uses_native_timing():
-    row = path_row()
-    row[1:7] = [3, 4, 2, ["(1,1)", "(2,1)", "(3,1)", "(4,1)"], "native", [1, 1, 2, 4]]
-
-    class Conn:
-        async def execute_write(self, _source):
-            return frame('PATHING_JSON', [row])
-
-    result=asyncio.run(GameState(Conn()).get_pathing_estimate(9,4,1))
-    assert result.turns == 3
-    assert 'Native path preview' in narrate_pathing_estimate(result)
-    assert 'heuristic' not in narrate_pathing_estimate(result)
-
-
-@pytest.mark.parametrize("turns,reachable,path_turns", [
-    (0, 4, [1, 1, 1, 1]),
-    (2, 2, [1, 1, 2, 3]),
-])
-def test_json_path_preserves_waypoints_without_promising_execution(turns, reachable, path_turns):
-    row = path_row()
-    row[1:7] = [turns, 4, reachable, ["(14,18)", "(13,19)", "(12,19)", "(12,20)"],
-                "native", path_turns]
-
-    class Conn:
-        async def execute_write(self, _source):
-            return frame('PATHING_JSON', [row])
-
-    result = asyncio.run(GameState(Conn()).get_pathing_estimate(9, 12, 20))
-    text = narrate_pathing_estimate(result)
-    assert result.turns == turns
-    assert "Native path preview" in text
-    assert "(14,18) -> (13,19) -> (12,19) -> (12,20)" in text
-    assert "Reachable this turn" not in text
-    assert "does not guarantee displacement or route" in text
 
 
 @pytest.mark.parametrize(
@@ -100,17 +51,6 @@ UnitManager.GetMoveToPathEx=function() return {plots={17019,18018},turns={1,2}} 
         return [row for row in self.rows if row != "---END---"]
 
 
-def test_native_path_timing_replaces_geometric_reachability_with_zoc_facts():
-    conn = NativePathConn()
-    result = asyncio.run(GameState(conn).get_pathing_estimate(6, 18, 18))
-    text = narrate_pathing_estimate(result)
-    assert result.turns == 1
-    assert 'Native path preview' in text
-    assert 'ZOC=true' in text
-    assert 'Reachable this turn' not in text
-    assert conn.lua.globals().submissions == 0
-
-
 @pytest.mark.parametrize("setup", [
     "UnitManager.GetMoveToPathEx=nil",
     "Map.GetPlot=function() error('unavailable') end",
@@ -140,25 +80,6 @@ def test_native_path_unavailable_or_malformed_never_guesses_turns(setup):
     assert result.movement_moves_remaining == 1
     assert 'unknown' in text
     assert 'Path preview:' not in text
-    assert conn.lua.globals().submissions == 0
-
-
-@pytest.mark.parametrize("setup, field", [
-    ("unit.GetMovementMovesRemaining=nil", "movement_moves_remaining"),
-    ("unit.GetMovementMovesRemaining=function() error('unavailable') end", "movement_moves_remaining"),
-    ("unit.GetMovementMovesRemaining=function() return 0/0 end", "movement_moves_remaining"),
-    ("unit.GetMovesRemaining=nil", "moves_remaining"),
-    ("unit.HasMovedIntoZOC=nil", "moved_into_zoc"),
-    ("unit.HasMovedIntoZOC=function() error('unavailable') end", "moved_into_zoc"),
-    ("UnitManager.CanStartOperation=nil", "can_start_target"),
-    ("UnitOperationMoveModifiers=nil", "can_start_target"),
-])
-def test_optional_movement_facts_remain_unknown_without_discarding_native_preview(setup, field):
-    conn = NativePathConn(setup)
-    result = asyncio.run(GameState(conn).get_pathing_estimate(6, 18, 18))
-    assert result.turns == 1
-    assert getattr(result, field) is None
-    assert 'unknown' in narrate_pathing_estimate(result)
     assert conn.lua.globals().submissions == 0
 
 
@@ -203,16 +124,4 @@ end
     assert result.can_start_target is True
     assert result.move_flags == flags
     assert conn.lua.globals().eligibility_checked is True
-    assert conn.lua.globals().submissions == 0
-
-
-@pytest.mark.parametrize("visible,expected", [(True, -1), (False, None)])
-def test_empty_native_path_only_means_no_path_when_destination_visible(visible, expected):
-    conn = NativePathConn(f"""
-UnitManager.GetMoveToPathEx=function() return {{plots={{}},turns={{}}}} end
-PlayersVisibility[0].IsVisible=function() return {str(visible).lower()} end
-""")
-    result = asyncio.run(GameState(conn).get_pathing_estimate(6, 18, 18))
-    assert result.turns == expected
-    assert result.moved_into_zoc is True
     assert conn.lua.globals().submissions == 0

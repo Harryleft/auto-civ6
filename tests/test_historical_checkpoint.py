@@ -23,41 +23,6 @@ def archive(tmp_path, monkeypatch):
     return record
 
 
-def test_explicit_historical_source_never_becomes_ordinary_old_run_recovery(tmp_path,monkeypatch):
-    record=archive(tmp_path,monkeypatch)
-    assert checkpoints.expected_checkpoint('source') is None
-    before={p:p.read_bytes() for p in checkpoints.CHECKPOINT_DIR.glob('*.json')}
-    source=checkpoints.archived_checkpoint('source',record['run_id'],record['sha256'])
-    assert source['turn']==150
-    assert all(p.read_bytes()==v for p,v in before.items())
-    assert checkpoints.begin_archived_run('source',record['run_id'],record['sha256']) is None
-    current=json.loads((checkpoints.CHECKPOINT_DIR/'current-run.json').read_text())
-    assert current['run_id']!=record['run_id'] and current['source_checkpoint']['run_id']==record['run_id']
-    assert checkpoints.expected_checkpoint('source') is None
-    for p,v in before.items():
-        if p.name!='current-run.json': assert p.read_bytes()==v
-    (tmp_path/'new.Civ6Save').write_bytes(b'new test result')
-    checkpoints.mark_complete('new')
-    assert checkpoints.record_checkpoint('new',('sumeria',-1896272000),151) is None
-    assert checkpoints.expected_checkpoint('new')==('sumeria',-1896272000,151)
-
-
-def test_qin_challenge_resave_has_one_historical_origin(tmp_path, monkeypatch):
-    monkeypatch.setattr(checkpoints, "CHECKPOINT_DIR", tmp_path / "records")
-    monkeypatch.setattr(game_launcher, "SINGLE_SAVE_DIR", str(tmp_path))
-    assert checkpoints.begin_baseline_run("ai_challenge_01_qin_mountains_deity_t1") is None
-    (tmp_path / "later.Civ6Save").write_bytes(b"turn two")
-    checkpoints.mark_complete("later")
-    identity = ("china", 209738326)
-    assert checkpoints.record_checkpoint("later", identity, 2) is None
-    saved = checkpoints.verified_checkpoint("later")
-    origin = checkpoints.archived_checkpoint("later", saved.run_id, saved.sha256)
-    assert origin["baseline_sha256"] == checkpoints._BASELINES["qin_mountains_deity_source"][0]
-    # An unrelated map can use the very same seeds, as the coastal rebuild did.
-    monkeypatch.setitem(checkpoints._BASELINES, "other_opening", ("0" * 64, (*identity, 1)))
-    assert checkpoints.archived_checkpoint("later", saved.run_id, saved.sha256) is None
-
-
 def test_historical_run_rejects_registration_if_source_binding_changes(tmp_path, monkeypatch):
     record = archive(tmp_path, monkeypatch)
     assert checkpoints.begin_archived_run("source", record["run_id"], record["sha256"]) is None

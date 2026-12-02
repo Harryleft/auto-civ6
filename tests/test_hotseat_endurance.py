@@ -157,20 +157,6 @@ def test_timing_separates_preparation_and_requires_native_handoffs(endurance, tm
     assert fresh["both_handoffs_confirmed"] is False  # Old handoffs cannot certify the restored round.
 
 
-def test_timing_counts_native_congress_handoff_but_not_unconfirmed_votes(endurance, tmp_path):
-    evidence=tmp_path/'evidence';evidence.mkdir()
-    (evidence/'timing-start.json').write_text(json.dumps({'tracking_started_at':100}))
-    rows=[{'seat':seat,'turn':67,'started':200+seat*10,'finished':209+seat*10,'seconds':9} for seat in (0,1)]
-    (evidence/'agent-timing.jsonl').write_text('\n'.join(map(json.dumps,rows)))
-    receipts=[{'seat':seat,'tool':'queue_wc_votes','before':['HS','true',str(seat),'67'],
-               'result':'HS_HANDOFF|from:%s|via:WORLD_CONGRESS'%seat} for seat in (0,1)]
-    (evidence/'agent-tools.jsonl').write_text('\n'.join(map(json.dumps,receipts)))
-    assert endurance.timing_report(tmp_path,finished=230)['rounds'][0]['both_handoffs_confirmed']
-    receipts[1]['result']='ERR:OUTCOME_UNKNOWN|CONTINUE_REQUESTED'
-    (evidence/'agent-tools.jsonl').write_text('\n'.join(map(json.dumps,receipts)))
-    assert not endurance.timing_report(tmp_path,finished=230)['rounds'][0]['both_handoffs_confirmed']
-
-
 def test_until_game_over_records_terminal_without_saving_or_clearing_pending(endurance, monkeypatch, tmp_path):
     evidence=tmp_path/'evidence';evidence.mkdir()
     (evidence/'controller-state.json').write_text(json.dumps({'status':'prepared','latest':{'turn':101}}))

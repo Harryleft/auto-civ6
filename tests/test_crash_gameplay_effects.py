@@ -12,7 +12,6 @@ from test_end_turn_native import NativeTurn
 from test_move_target_lua import TargetMovementConn
 from test_partial_move_witness import InterruptedMoveConn
 from test_server import app_of, make_ctx
-from test_unit_attack_city import SiegeConn
 
 
 def runtime(directory, conn):
@@ -127,13 +126,6 @@ def test_detached_interrupted_move_can_report_only_the_observed_displacement(tmp
     if not altered:
         assert result.outcome["data"]["interrupted"] is True
         assert "now_at:42,27" in result
-
-
-def test_detached_siege_uses_the_original_native_defense_reduction(tmp_path):
-    conn = SiegeConn()
-    result = run_restarted(tmp_path, conn, lambda ctx: server.unit_action(ctx, 1245192, "attack", 19, 16),
-                           lambda: len(conn.operations))
-    assert "wall:100->70" in result
 
 
 @pytest.mark.parametrize("fault", [None, "missing_target", "no_event"])

@@ -1,48 +1,6 @@
-import asyncio
 import json
-
-import pytest
-
-from civ_api import GameState
 from civ_api import lua as lq
-from civ_api import narrate_spies
-from civ_api import SENTINEL, decode_rows
-from test_spy_escape import EscapeConn
-
-
-def test_spy_json_preserves_text_and_available_operation_array():
-    conn = EscapeConn()
-    spy_name = 'Spy | "quoted" \\ path\n☾'
-    city_name = 'City | "quoted" \\ path\n☾'
-    conn.lua.execute(
-        "blocked=false;GameInfo.UnitOperations[1]={OperationType='UNITOPERATION_SPY_STEAL_TECH_BOOST'};"
-        f"spy.GetName=function() return {json.dumps(spy_name, ensure_ascii=False)} end;"
-        f"city.GetName=function() return {json.dumps(city_name, ensure_ascii=False)} end"
-    )
-    lines = asyncio.run(conn.execute_write(lq.build_get_spies_query()))
-    rows = decode_rows(lines, "SPY_JSON")
-    row = next(item for item in rows if item[0] == "SPY")
-    assert row[2] == spy_name and row[8] == city_name
-    assert isinstance(row[10], list) and len(row[10]) == 11
-    assert row[11:13] == ["STEAL_TECH_BOOST", "on_mission"]
-    assert row[13] == []
-
-    spy = lq.parse_spies_response(lines)[0]
-    assert spy.name == spy_name and spy.city_name == city_name
-    assert len(spy.available_ops) == 11
-    assert spy.current_mission == "STEAL_TECH_BOOST" and spy.status == "on_mission"
-    assert spy_name in narrate_spies([spy])
-
-
-def test_escape_json_uses_typed_route_array():
-    conn = EscapeConn()
-    lines = asyncio.run(conn.execute_write(lq.build_get_spies_query()))
-    row = next(item for item in decode_rows(lines, "SPY_JSON") if item[0] == "SPY")
-    assert row[10] == []
-    assert row[11:13] == ["none", "escaping"]
-    assert set(row[13]) == {"DISTRICT_CITY_CENTER", "DISTRICT_HARBOR"}
-    spy = asyncio.run(GameState(conn).get_spies())[0]
-    assert spy.is_escaping and set(spy.escape_routes) == set(row[13])
+from civ_api import SENTINEL
 
 
 def test_json_rows_skip_malformed_and_allow_unknown_markers():

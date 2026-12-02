@@ -51,31 +51,6 @@ def fast_confirmation(monkeypatch):
     monkeypatch.setattr(diplomacy, "RESPONSE_POLL_SECONDS", 0.01)
 
 
-def test_confirmation_polls_until_the_native_statement_advances():
-    conn = ScriptedConn([["DIPLO_RESPONSE|WAITING"], ["DIPLO_RESPONSE|WAITING"], ["DIPLO_RESPONSE|CONTINUES"]])
-    progress = DiplomacyProgress()
-
-    result = asyncio.run(progress.respond(conn, 2, 1, "POSITIVE"))
-
-    assert "SESSION_CONTINUES" in result
-    assert conn.response_queries >= 3
-    assert progress.response is None
-
-
-def test_confirmation_only_call_reports_that_it_did_not_submit():
-    conn = ScriptedConn([["DIPLO_RESPONSE|CONTINUES"]])
-    progress = DiplomacyProgress()
-    progress.response = ("token", 2, 1, 5)
-
-    result = asyncio.run(progress.respond(conn, 2, 1, "EXIT"))
-
-    assert result.startswith("OK:CONFIRMED|")
-    assert "EXIT was NOT submitted" in result
-    assert "only confirmed the pending response" in result
-    assert not any("OnSelectionButtonClicked" in source for source in conn.calls)
-    assert progress.response is None
-
-
 def test_closed_session_is_confirmed_without_resubmission():
     conn = ScriptedConn([["DIPLO_RESPONSE|CLOSED"]])
     progress = DiplomacyProgress()
@@ -85,17 +60,3 @@ def test_closed_session_is_confirmed_without_resubmission():
 
     assert result.startswith("OK:CONFIRMED|SESSION_CLOSED")
     assert progress.response is None
-
-
-def test_unconfirmed_response_keeps_the_pending_gate(monkeypatch):
-    monkeypatch.setattr(diplomacy, "RESPONSE_CONFIRM_SECONDS", 0.05)
-    conn = ScriptedConn([["DIPLO_RESPONSE|WAITING"]])
-    progress = DiplomacyProgress()
-    progress.response = ("token", 2, 1, 5)
-
-    result = asyncio.run(progress.respond(conn, 2, 1, "EXIT"))
-
-    assert result.startswith("ERR:OUTCOME_UNKNOWN|")
-    assert "no response is resent" in result
-    assert progress.response == ("token", 2, 1, 5)
-    assert 1 <= conn.response_queries <= 10

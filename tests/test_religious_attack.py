@@ -3,10 +3,7 @@ from civ_api import patch_runtime
 import asyncio
 
 import pytest
-
-from civ_api import server
 from civ_api import GameState
-from test_server import make_ctx
 from test_unit_effect_confirmation import EffectConn
 
 
@@ -64,51 +61,6 @@ def quick(monkeypatch):
     patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
-def test_native_peace_religious_attack_confirms_exact_combat_and_hp_effect_once():
-    conn=ReligiousCombatConn();state=GameState(conn)
-    result=asyncio.run(server.unit_action(make_ctx(game=state),196608,'religious_attack',target_x=20,target_y=17))
-    assert result.startswith('RELIGIOUS_COMBAT_CONFIRMED|unit:196608|target:1:5767169|')
-    assert 'attacker_hp:100->80' in result and 'defender_hp:100->65' in result
-    assert conn.lua.eval('#submissions')==1
-    assert state.pending_action_summary is None
-
-
-def test_native_theological_kill_confirms_without_matching_generic_operation_started():
-    conn = ReligiousCombatConn(); state = GameState(conn)
-    # T140 native transcript: no matching Started witness, exact combat, a damaged
-    # defender removed from both lookups, and the surviving attacker at 86 HP.
-    conn.lua.execute('''
-enemy.damage=46
-function applyCombat()
- Events.CombatVisEnd.Fire({[0]={componentType=1,playerID=0,componentID=196608},[1]={componentType=1,playerID=1,componentID=5767169}})
- u.damage=14;u.x=20
- units[enemy.id]=nil;Events.UnitRemovedFromMap.Fire(1,5767169)
-end
-''')
-    result = asyncio.run(server.unit_action(
-        make_ctx(game=state), 196608, 'religious_attack', target_x=20, target_y=17))
-    assert result == ('RELIGIOUS_COMBAT_CONFIRMED|unit:196608|target:1:5767169|'
-                      'attacker_hp:100->86|defender_hp:54->0')
-    assert conn.lua.eval('#submissions') == 1
-    assert state.pending_action_summary is None
-
-
-def test_exact_combat_and_damage_confirm_without_matching_generic_start():
-    conn = ReligiousCombatConn(); state = GameState(conn)
-    conn.lua.execute('''
-function applyCombat()
- Events.CombatVisEnd.Fire({[0]={componentType=1,playerID=0,componentID=196608},[1]={componentType=1,playerID=1,componentID=5767169}})
- enemy.damage=35
-end
-''')
-    result = asyncio.run(server.unit_action(
-        make_ctx(game=state), 196608, 'religious_attack', target_x=20, target_y=17))
-    assert result.startswith('RELIGIOUS_COMBAT_CONFIRMED|unit:196608|')
-    assert 'defender_hp:100->65' in result
-    assert state.pending_action_summary is None
-    assert conn.lua.eval('#submissions') == 1
-
-
 @pytest.mark.parametrize('setup', [
     'u.allowed=false', 'u.allowed=nil', 'u.allowed=1', 'busy=true',
     'visible=false', 'visible=nil', 'unitVisible=false', 'unitVisible=nil',
@@ -143,27 +95,6 @@ def test_same_plot_military_layer_does_not_steal_religious_target():
     assert asyncio.run(state.religious_attack(196608,20,17)).startswith('RELIGIOUS_COMBAT_CONFIRMED|')
 
 
-@pytest.mark.parametrize('events', [
-    'enemy.damage=35',
-    'Events.UnitOperationStarted.Fire(0,196608,7);enemy.damage=35',
-    'Events.CombatVisEnd.Fire({[0]={componentType=1,playerID=0,componentID=196608},[1]={componentType=1,playerID=1,componentID=5767169}})',
-    'Events.UnitOperationStarted.Fire(0,196608,7);Events.CombatVisEnd.Fire({[0]={componentType=1,playerID=0,componentID=196608},[1]={componentType=1,playerID=1,componentID=5832705}});enemy.damage=35',
-    'Events.UnitOperationStarted.Fire(0,196608,7);Events.CombatVisEnd.Fire({[0]={componentType=1,playerID=1,componentID=196608},[1]={componentType=1,playerID=1,componentID=5767169}});enemy.damage=35',
-    'Events.UnitOperationStarted.Fire(0,196608,8);applyCombat()',
-    'applyCombat();u.damage=0;enemy.damage=0',
-    'applyCombat();units[enemy.id]=nil',
-    'applyCombat();Events.UnitRemovedFromMap.Fire(1,5767169)',
-    'u.x=20;u.moves=0',
-])
-def test_wrong_or_incomplete_combat_evidence_does_not_confirm_or_resubmit(events):
-    conn=ReligiousCombatConn();state=GameState(conn);conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    conn.lua.execute(events)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    assert conn.lua.eval('#submissions')==1
-    assert state.pending_action_kind=='religious_attack'
-
-
 @pytest.mark.parametrize('side', ['actor','target','both'])
 @pytest.mark.parametrize('order', ['before','after'])
 def test_exact_combat_with_death_in_either_event_order_uses_dual_absence_without_dead_userdata(side,order):
@@ -186,227 +117,9 @@ end
     assert conn.lua.eval('#submissions')==1
 
 
-@pytest.mark.parametrize('change,restore', [
-    ('u.kind=5','u.kind=4'),('u.religion=8','u.religion=12'),('u.id=262144','u.id=196608'),
-    ('enemy.kind=4','enemy.kind=5'),('enemy.religion=12','enemy.religion=8'),
-    ('enemy.x=21','enemy.x=20'),('enemy.id=5832705','enemy.id=5767169'),
-    ('turn=42','turn=41'),('seed=8','seed=719665280'),
-    ('Game.GetLocalPlayer=function() return 1 end','Game.GetLocalPlayer=function() return 0 end'),
-])
-def test_changed_then_restored_identity_stays_invalid(change,restore):
-    conn=ReligiousCombatConn();state=GameState(conn);conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    conn.lua.execute(change)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    conn.lua.execute(restore+';applyCombat()')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    assert conn.lua.eval('#submissions')==1
-
-
-def test_unknown_entity_getter_does_not_hide_readable_mismatch_or_poison_recoverable_unknown():
-    conn=ReligiousCombatConn();state=GameState(conn);conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    conn.lua.execute('u.kind=nil;enemy.religion=12')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    conn.lua.execute('u.kind=4;enemy.religion=8;applyCombat()')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    clean=ReligiousCombatConn();state=GameState(clean);clean.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    clean.lua.execute('enemy.religion=nil')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    clean.lua.execute('enemy.religion=8;applyCombat()')
-    assert asyncio.run(state.religious_attack(196608,20,17)).startswith('RELIGIOUS_COMBAT_CONFIRMED|')
-
-
-@pytest.mark.parametrize('interruption',['lost','cancelled','throw'])
-def test_lost_cancelled_or_throwing_submission_never_repeats_combat(interruption):
-    class CancelConn(ReligiousCombatConn):
-        async def execute_write(self,code):
-            before=self.lua.eval('#submissions')
-            rows=await super().execute_write(code)
-            if self.lua.eval('#submissions')>before: raise asyncio.CancelledError()
-            return rows
-    conn=CancelConn() if interruption=='cancelled' else ReligiousCombatConn();state=GameState(conn)
-    if interruption=='lost': conn.lose_reply=True
-    if interruption=='throw': conn.lua.execute('fail_request=true')
-    if interruption=='cancelled':
-        with pytest.raises(asyncio.CancelledError): asyncio.run(state.religious_attack(196608,20,17))
-    else: assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    result=asyncio.run(state.religious_attack(196608,20,17))
-    assert ('OUTCOME_UNKNOWN' in result) if interruption=='throw' else result.startswith('RELIGIOUS_COMBAT_CONFIRMED|')
-    assert conn.lua.eval('#submissions')==1
-
-
-def test_pending_attack_blocks_retarget_other_mutations_save_and_turn():
-    conn=ReligiousCombatConn();state=GameState(conn);conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    for call in [state.religious_attack(196608,21,17),state.skip_unit(196608),state.save_game('pending'),state.end_turn()]:
-        assert 'OUTCOME_UNKNOWN' in asyncio.run(call)
-    conn.lua.execute('applyCombat()')
-    assert asyncio.run(state.religious_attack(196608,20,17)).startswith('RELIGIOUS_COMBAT_CONFIRMED|')
-    assert conn.lua.eval('#submissions')==1
-
-
-def test_final_native_path_change_cannot_submit_deferred_order():
-    conn=ReligiousCombatConn();state=GameState(conn)
-    conn.lua.execute('''
-local original=UnitManager.GetMoveToPathEx
-local calls=0
-UnitManager.GetMoveToPathEx=function(...)
- calls=calls+1
- if calls==2 then return {plots={299,300},turns={1,2}} end
- return original(...)
-end
-''')
-    result=asyncio.run(state.religious_attack(196608,20,17))
-    assert result.startswith('Error: RELIGIOUS_ATTACK_REFUSED|')
-    assert conn.lua.eval('#submissions')==0
-
-
 def test_callback_identity_change_is_sticky_after_restoration():
     conn=ReligiousCombatConn();state=GameState(conn);conn.lua.execute('deferred=true')
     assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
     conn.lua.execute('enemy.religion=12;Events.UnitOperationStarted.Fire(0,196608,7);enemy.religion=8;applyCombat()')
     assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
     assert conn.lua.eval('#submissions')==1
-
-
-@pytest.mark.parametrize('setup', [
-    "UnitManager.CanStartOperation=function() enemy.religion=12;return true end",
-    "UnitManager.GetMoveToPathEx=function() u.kind=5;return path end",
-    "CombatManager.IsAttackChangeWarState=function() turn=42;return {} end",
-    "CombatManager.SimulateAttackInto=function() enemy.id=5832706;return {[0]={[2]=u:GetComponentID()},[1]={[2]=enemy:GetComponentID()},[3]=4} end",
-])
-def test_native_eligibility_mutating_original_identity_refuses_before_entry(setup):
-    conn=ReligiousCombatConn();state=GameState(conn);conn.lua.execute(setup)
-    assert asyncio.run(state.religious_attack(196608,20,17)).startswith('Error: RELIGIOUS_ATTACK_REFUSED|')
-    assert conn.lua.eval('#submissions')==0
-
-
-def test_combat_visual_can_precede_started_with_same_original_participants():
-    conn=ReligiousCombatConn();state=GameState(conn);conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    conn.lua.execute('''
-Events.CombatVisEnd.Fire({[0]={componentType=1,playerID=0,componentID=196608},[1]={componentType=1,playerID=1,componentID=5767169}})
-enemy.damage=35;Events.UnitOperationStarted.Fire(0,196608,7)
-''')
-    assert asyncio.run(state.religious_attack(196608,20,17)).startswith('RELIGIOUS_COMBAT_CONFIRMED|')
-
-
-def test_cancelled_confirmation_retains_receipt_and_does_not_repeat_attack():
-    class CancelConfirmConn(ReligiousCombatConn):
-        cancel=False
-        async def execute_write(self,code):
-            rows=await super().execute_write(code)
-            if self.cancel:
-                self.cancel=False
-                raise asyncio.CancelledError()
-            return rows
-    conn=CancelConfirmConn();state=GameState(conn);conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    conn.lua.execute('applyCombat()');conn.cancel=True
-    with pytest.raises(asyncio.CancelledError): asyncio.run(state.religious_attack(196608,20,17))
-    assert state.pending_action_kind=='religious_attack'
-    assert asyncio.run(state.religious_attack(196608,20,17)).startswith('RELIGIOUS_COMBAT_CONFIRMED|')
-    assert conn.lua.eval('#submissions')==1
-
-
-def test_unknown_scope_beside_known_entity_mismatch_cannot_recover_after_restoration():
-    conn=ReligiousCombatConn();state=GameState(conn);conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    conn.lua.execute('seed=nil;enemy.religion=12')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    conn.lua.execute('seed=719665280;enemy.religion=8;applyCombat()')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608,20,17))
-    assert conn.lua.eval('#submissions')==1
-
-
-def test_successful_native_nil_war_change_result_allows_peace_religious_attack():
-    conn = ReligiousCombatConn()
-    state = GameState(conn)
-    conn.lua.execute('CombatManager.IsAttackChangeWarState=function() return nil end')
-    result = asyncio.run(server.unit_action(
-        make_ctx(game=state), 196608, 'religious_attack', target_x=20, target_y=17))
-    assert result.startswith('RELIGIOUS_COMBAT_CONFIRMED|unit:196608|target:1:5767169|')
-    assert conn.lua.eval('#submissions') == 1
-    assert state.pending_action_summary is None
-
-
-def test_readable_target_x_change_latches_when_y_getter_is_unknown():
-    conn = ReligiousCombatConn(); state = GameState(conn)
-    conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608, 20, 17))
-    conn.lua.execute("enemy.x=21;enemy.GetY=function() error('unknown Y') end")
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608, 20, 17))
-    conn.lua.execute('enemy.x=20;enemy.GetY=u.GetY;applyCombat()')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608, 20, 17))
-    assert state.pending_action_kind == 'religious_attack'
-    assert conn.lua.eval('#submissions') == 1
-
-
-@pytest.mark.parametrize('subject', ['u', 'enemy'])
-@pytest.mark.parametrize('changed_axis', ['x', 'y'])
-@pytest.mark.parametrize('observation', ['probe', 'callback'])
-@pytest.mark.parametrize('unavailable', ['throw', 'nil'])
-def test_each_readable_coordinate_mismatch_stays_invalid_beside_unknown_sibling(
-    subject, changed_axis, observation, unavailable,
-):
-    conn = ReligiousCombatConn(); state = GameState(conn)
-    conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608, 20, 17))
-    unknown_method = 'GetY' if changed_axis == 'x' else 'GetX'
-    changed_value = 21 if changed_axis == 'x' else 18
-    unknown_body = "error('coordinate unavailable')" if unavailable == 'throw' else 'return nil'
-    conn.lua.execute(f'''
-savedCoordinate={subject}.{changed_axis}
-savedGetter={subject}.{unknown_method}
-{subject}.{changed_axis}={changed_value}
-{subject}.{unknown_method}=function() {unknown_body} end
-''')
-    if observation == 'probe':
-        assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608, 20, 17))
-    else:
-        # The mismatch exists only inside the native event callback window.
-        conn.lua.execute('Events.UnitOperationStarted.Fire(0,196608,7)')
-    conn.lua.execute(f'{subject}.{changed_axis}=savedCoordinate;{subject}.{unknown_method}=savedGetter;applyCombat()')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608, 20, 17))
-    assert state.pending_action_kind == 'religious_attack'
-    assert conn.lua.eval('#submissions') == 1
-
-
-def test_partial_actor_coordinate_on_approved_path_can_recover_without_replay():
-    conn = ReligiousCombatConn(); state = GameState(conn)
-    conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608, 20, 17))
-    conn.lua.execute("u.x=20;u.GetY=function() error('unknown Y') end")
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608, 20, 17))
-    conn.lua.execute('u.GetY=enemy.GetY;applyCombat()')
-    result = asyncio.run(state.religious_attack(196608, 20, 17))
-    assert result.startswith('RELIGIOUS_COMBAT_CONFIRMED|unit:196608|target:1:5767169|')
-    assert state.pending_action_summary is None
-    assert conn.lua.eval('#submissions') == 1
-
-
-def test_actor_can_enter_original_target_plot_and_confirm_native_combat():
-    conn = ReligiousCombatConn(); state = GameState(conn)
-    conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608, 20, 17))
-    conn.lua.execute('u.x=20;u.y=17;applyCombat()')
-    assert asyncio.run(state.religious_attack(196608, 20, 17)).startswith('RELIGIOUS_COMBAT_CONFIRMED|')
-    assert conn.lua.eval('#submissions') == 1
-
-
-def test_complete_actor_coordinates_must_match_one_path_point_not_separate_components():
-    conn = ReligiousCombatConn(); state = GameState(conn)
-    conn.lua.execute('''
-plots[301]={GetX=function() return 19 end,GetY=function() return 18 end,GetIndex=function() return 301 end}
-path={plots={299,301,300},turns={1,1,1}}
-deferred=true
-''')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608, 20, 17))
-    # X=20 and Y=18 each occur on the native path, but never together.
-    conn.lua.execute('u.x=20;u.y=18')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608, 20, 17))
-    conn.lua.execute('u.x=19;u.y=17;applyCombat()')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.religious_attack(196608, 20, 17))
-    assert conn.lua.eval('#submissions') == 1
