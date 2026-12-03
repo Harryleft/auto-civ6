@@ -1741,7 +1741,7 @@
           "type": "enables_research"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 11,
             "table": "Improvements"
@@ -1750,7 +1750,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 16,
             "table": "Improvements"
@@ -1759,7 +1759,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 23,
             "table": "Improvements"
@@ -8266,7 +8266,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 31,
             "table": "Improvements"
@@ -9977,7 +9977,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 10,
             "table": "Improvements"
@@ -11069,7 +11069,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 17,
             "table": "Improvements"
@@ -12920,7 +12920,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 19,
             "table": "Improvements"
@@ -13491,7 +13491,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 19,
             "table": "Projects"
@@ -14853,7 +14853,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 41,
             "table": "Improvements"
@@ -17649,7 +17649,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 10,
             "table": "Projects"
@@ -18902,7 +18902,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 24,
             "table": "Improvements"
@@ -18911,7 +18911,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 26,
             "table": "Improvements"
@@ -20745,7 +20745,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 35,
             "table": "Improvements"
@@ -24973,7 +24973,7 @@
           "type": "enables_research"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 2,
             "table": "Improvements"
@@ -24982,7 +24982,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 3,
             "table": "Improvements"
@@ -25380,7 +25380,7 @@
           "type": "prerequisite"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 27,
             "table": "Projects"
@@ -25745,7 +25745,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 1,
             "table": "Projects"
@@ -25754,7 +25754,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 4,
             "table": "Projects"
@@ -25763,7 +25763,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 21,
             "table": "Projects"
@@ -25772,7 +25772,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 33,
             "table": "Projects"
@@ -26306,7 +26306,7 @@
           "type": "prerequisite"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 0,
             "table": "Projects"
@@ -26315,7 +26315,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 2,
             "table": "Projects"
@@ -26683,7 +26683,7 @@
       },
       "relations": [
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 30,
             "table": "Projects"
@@ -26692,7 +26692,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 31,
             "table": "Projects"
@@ -27075,7 +27075,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 0,
             "table": "Improvements"
@@ -27931,7 +27931,7 @@
       },
       "relations": [
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 7,
             "table": "Improvements"
@@ -28723,7 +28723,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 29,
             "table": "Improvements"
@@ -29300,7 +29300,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 1,
             "table": "Improvements"
@@ -31198,7 +31198,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 18,
             "table": "Improvements"
@@ -31207,7 +31207,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 32,
             "table": "Projects"
@@ -31729,7 +31729,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 14,
             "table": "Improvements"
@@ -31738,7 +31738,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 15,
             "table": "Improvements"
@@ -33000,7 +33000,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 9,
             "table": "Improvements"
@@ -33009,7 +33009,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 26,
             "table": "Projects"
@@ -33931,7 +33931,7 @@
       },
       "relations": [
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 8,
             "table": "Improvements"
@@ -34781,7 +34781,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 32,
             "table": "Improvements"
@@ -35206,7 +35206,7 @@
       },
       "relations": [
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 28,
             "table": "Projects"
@@ -38024,7 +38024,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 5,
             "table": "Improvements"

@@ -22,9 +22,61 @@ TOPIC_PRIMARY = {
     'diplomacy': {'DiplomaticActions': 'DiplomaticActionType', 'Alliances': 'AllianceType'},
     'victory': {'Victories': 'VictoryType', 'Religions': 'ReligionType', 'Beliefs': 'BeliefType'},
 }
+# Older snapshots can omit these tables. Index every row when the source is present.
+ADDITIONAL_PRIMARY = {
+    'Discussions': ('congress', 'DiscussionType'),
+    'EmergencyAlliances': ('congress', 'EmergencyType'),
+    'ProposalBlockers': ('congress', 'ProposalBlockerType'),
+    'UnitAbilities': ('combat', 'UnitAbilityType'),
+    'UnitOperations': ('combat', 'OperationType'),
+    'UnitCommands': ('combat', 'CommandType'),
+    'DiplomaticStates': ('diplomacy', 'StateType'),
+    'DiplomaticVisibilitySources': ('diplomacy', 'VisibilitySourceType'),
+    'BeliefClasses': ('victory', 'BeliefClassType'),
+    'GreatPersonClasses': ('victory', 'GreatPersonClassType'),
+    'GreatPersonIndividuals': ('victory', 'GreatPersonIndividualType'),
+    'GreatWorks': ('victory', 'GreatWorkType'),
+    'GreatWorkObjectTypes': ('victory', 'GreatWorkObjectType'),
+    'GreatWorkSlotTypes': ('victory', 'GreatWorkSlotType'),
+    'GameSpeeds': ('economy', 'GameSpeedType'),
+    'Happinesses': ('economy', 'HappinessType'),
+    'GovernmentSlots': ('economy', 'GovernmentSlotType'),
+    'Eras': ('economy', 'EraType'),
+    'CommemorationTypes': ('economy', 'CommemorationType'),
+    'Governors': ('economy', 'GovernorType'),
+    'GovernorPromotions': ('economy', 'GovernorPromotionType'),
+    'Improvements': ('economy', 'ImprovementType'),
+    'Governments': ('economy', 'GovernmentType'),
+    'Routes': ('combat', 'RouteType'),
+    'Projects': ('victory', 'ProjectType'),
+}
+# Native tables use different columns for their displayed names.
+ENTITY_NAME_FIELDS = {
+    'ProposalBlockers': 'Description',
+    'CommemorationTypes': 'CategoryDescription',
+    'UnitOperations': 'Description',
+    'UnitCommands': 'Description',
+    'DiplomaticVisibilitySources': 'Description',
+}
 ENTITY_RECORDS = {
+    'EmergencyAlliances': ('Discussions', 'Emergencies_XP2', 'EmergencyBuffs', 'EmergencyRewards', 'EmergencyScoreSources'),
+    'GameSpeeds': ('GameSpeed_Turns',),
+    'Governors': ('GovernorPromotionSets',),
+    'GovernorPromotions': ('GovernorPromotionSets', 'GovernorPromotionConditions', 'GovernorPromotionPrereqs', 'GovernorPromotionModifiers'),
+    'GreatPersonIndividuals': ('GreatPersonIndividualActionModifiers', 'GreatPersonIndividualBirthModifiers', 'GreatWorks'),
+    'GreatWorks': ('GreatWork_YieldChanges',),
+    'GreatWorkSlotTypes': ('GreatWork_ValidSubTypes',),
+    'GreatWorkObjectTypes': ('GreatWork_ValidSubTypes',),
+    'UnitAbilities': ('UnitAbilityModifiers', 'TypeTags'),
+    'DiplomaticStates': ('DiplomaticStateActions',),
+    'DiplomaticVisibilitySources': ('DiplomaticVisibilitySources_XP1',),
+    'CommemorationTypes': ('CommemorationModifiers',),
     'Traits': ('TraitModifiers',),
-    'Improvements': ('ImprovementModifiers', 'Improvement_YieldChanges', 'Improvement_ValidResources'),
+    'Improvements': ('ImprovementModifiers', 'Improvement_YieldChanges', 'Improvement_ValidResources',
+                     'Improvement_ValidBuildUnits', 'Improvement_ValidTerrains', 'Improvement_ValidFeatures',
+                     'Improvement_ValidAdjacentResources', 'Improvement_ValidAdjacentTerrains'),
+    'Projects': ('Projects_XP1', 'Projects_XP2', 'Project_YieldConversions', 'Project_ResourceCosts'),
+    'Governments': ('Government_SlotCounts',),
     'Buildings': ('BuildingModifiers', 'Buildings_XP2', 'Building_YieldChanges', 'Building_YieldChangesBonusWithPower', 'BuildingPrereqs', 'Building_ResourceCosts', 'Building_ValidTerrains', 'Building_RequiredFeatures', 'Building_CitizenYieldChanges'),
     'Policies': ('PolicyModifiers',),
     'Resources': ('Resource_Consumption', 'Resource_YieldChanges', 'Resource_Harvests', 'Resource_ValidTerrains', 'Resource_ValidFeatures'),
@@ -578,6 +630,9 @@ def generate(snapshot, root=None):
     primary = dict(PRIMARY)
     for topic in curated:
         primary.update({table: (topic, key) for table, key in TOPIC_PRIMARY[topic].items()})
+    for table, (topic, key) in ADDITIONAL_PRIMARY.items():
+        if (topic in curated or topic == 'congress') and table in snapshot['tables']:
+            primary[table] = (topic, key)
     declared = snapshot.get('knowledge_topics')
     if declared is not None and set(declared) != set(('civics', 'technologies', 'districts', 'congress', *curated)):
         raise ValueError('declared knowledge topics differ from available definitions')
@@ -592,9 +647,10 @@ def generate(snapshot, root=None):
             ident = row.get(key)
             if not isinstance(ident, str) or not ident or ident in cards:
                 raise ValueError('missing or duplicate primary ID: ' + table)
-            label = names(snapshot, row.get('Name'), ident)
+            name_tag = row.get(ENTITY_NAME_FIELDS.get(table, 'Name'))
+            label = names(snapshot, name_tag, ident)
             card = {'id': ident, 'topic': topic, 'names': label,
-                    'summary': {'entity_type': table, 'description': names(snapshot, row.get('Description'), '').get('zh_Hans_CN', ''), 'name_fallbacks': name_fallbacks(snapshot, row.get('Name')), 'applicability': 'version_snapshot_only; current_session_and_action_unverified'},
+                    'summary': {'entity_type': table, 'description': names(snapshot, row.get('Description'), '').get('zh_Hans_CN', ''), 'name_fallbacks': name_fallbacks(snapshot, name_tag), 'applicability': 'version_snapshot_only; current_session_and_action_unverified'},
                     'rule': {'facts': row, 'conditions': [], 'prerequisites': [], 'unlocks': [], 'boosts': [], 'adjacencies': [],
                              'limitations': ['原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。', '模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。'],
                              'current_facts_needed': []},
@@ -640,6 +696,16 @@ def generate(snapshot, root=None):
                     target_ref = attach(target, table, index)
                     target['rule']['prerequisites'].append({'id': parent, 'source_ref': target_ref})
                     relation(target, 'prerequisite', parent, target_ref)
+
+    for index, row in enumerate(tables.get('Projects', [])):
+        card = cards.get(row['ProjectType'])
+        if card is None:
+            continue
+        for field in ('PrereqDistrict', 'PrereqResource', 'RequiredBuilding'):
+            if row.get(field):
+                ref = attach(card, 'Projects', index)
+                card['rule']['prerequisites'].append({'id': row[field], 'source_ref': ref})
+                relation(card, 'prerequisite', row[field], ref)
 
     for index, row in enumerate(tables.get('Boosts', [])):
         for key in ('TechnologyType', 'CivicType'):
@@ -697,10 +763,26 @@ def generate(snapshot, root=None):
             card['rule']['limitations'].append('人口要求、相邻收益及落位结果由当前游戏查询确认；不在离线卡片中计算合法坐标。')
         elif topic == 'congress':
             card['rule']['current_facts_needed'] = ['议会阶段和请求身份', '实际议题与候选目标', '提案资格和双向禁投结果', '外交支持点及实际费用', '提交后的原生确认']
+            if card['summary']['entity_type'] == 'Discussions':
+                for field in ('EmergencyType', 'ProposalType'):
+                    target = card['rule']['facts'].get(field)
+                    if target:
+                        relation(card, field, target, card['source_refs'][0])
+            if card['summary']['entity_type'] == 'EmergencyAlliances':
+                related_records(card, tables, attach, references)
             card['rule']['limitations'].append('禁投定义不代表玩家当前已被禁投；NoUpvote 和 NoDownvote 分别读取，未知资格保留 UNKNOWN；不生成默认选票。')
         elif topic in curated:
             card['rule']['current_facts_needed'] = ['本局对象与可见状态', '实际费用、修正与合法候选', '活动规则及条件是否满足']
             related_records(card, tables, attach, references)
+        if card['summary']['entity_type'] == 'Improvements':
+            card['rule']['current_facts_needed'] = ['建造单位及剩余次数', '地块、资源、归属与已有改良', '原生可建候选']
+            card['rule']['limitations'].append('关联记录保留已采集的建造单位、地形、地貌和资源条件。当前地块资格与收益以本局回读为准。')
+        if card['summary']['entity_type'] in ('Governors', 'GovernorPromotions'):
+            card['rule']['current_facts_needed'] = ['governor list 核对当前任命、可晋升项和头衔余量']
+        elif card['summary']['entity_type'] == 'CommemorationTypes':
+            card['rule']['current_facts_needed'] = ['era dedications 核对本局年龄、实际可选项、效果文字和选择数量']
+        elif card['summary']['entity_type'] == 'GreatPersonIndividuals':
+            card['rule']['current_facts_needed'] = ['great-person list 核对当前伟人、原生 individual_id、招募和赞助资格', 'great-person advisor 核对该单位当前可激活的位置']
         # Localized literal fields supplement raw identifiers without replacing evidence.
         card['rule']['localized_fields'] = {key: names(snapshot, value, value) for key, value in card['rule']['facts'].items() if isinstance(value, str) and value.startswith('LOC_')}
         for index, row in enumerate(tables.get('GlobalParameters', [])):
@@ -719,6 +801,12 @@ def coverage(snapshot, root=None):
     active = definitions(root)
     tables = list(PRIMARY) + [table for topic in active for table in TOPIC_PRIMARY[topic]]
     optional = set(OPTIONAL_TABLES)
+    for table, (topic, _) in ADDITIONAL_PRIMARY.items():
+        if topic in active or topic == 'congress':
+            optional.add(table)
+            optional.update(ENTITY_RECORDS.get(table, ()))
+            if table in snapshot['tables']:
+                tables.append(table)
     for topic in active:
         for table in TOPIC_PRIMARY[topic]:
             optional.update(ENTITY_RECORDS.get(table, ()))

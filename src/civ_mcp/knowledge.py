@@ -13,7 +13,7 @@ QUERY_TIMEOUT = 10.0
 # A rebuilt manifest can legitimately describe a customized executable, even
 # inside the default checkout. Only this reviewed CLI may execute in-process.
 # Recheck the differential benchmark when admitting another CLI revision.
-_STOCK_QUERY_SHA256 = "78561b96d979a8b601fa5b1be0be0ed224302be9498e109fa3a4f63c5cdcbb47"
+_STOCK_QUERY_SHA256 = "e87e30f070f8015b7a0a8b1e85b2d35881c112436735318bf88486b0529c4f92"
 DEFAULT_ROOT = Path(__file__).resolve().parents[2] / "civ6_knowledge"
 APPLICABILITY = {"status": "static_snapshot", "current_session_verified": False, "action_applicability": "unverified", "active_mods_verified": False, "active_modes_verified": False}
 SEARCH_PROFILE_DETAILS = frozenset({"configuration_enabled_mods", "installed_catalog_gaps", "derived_tables", "language_preference", "missing_optional_tables"})
@@ -132,7 +132,7 @@ async def _legacy_query(root, script, arguments):
 
 
 def _read_section(card, field, source):
-    rule = card["rule"]
+    rule = {**card["rule"], "relations": card["relations"]}
     fields = sorted(rule)
     if field != "*" and field not in rule:
         raise ValueError(f"Unknown rule field {field!r}. Available: {', '.join(fields)}")
