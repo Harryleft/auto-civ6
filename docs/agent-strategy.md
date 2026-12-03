@@ -17,7 +17,7 @@
 ## 开局与相遇
 
 1. 用 `state overview` 核对回合、速度、难度及本方 `civilization_type`、`leader_type`；规则与地图设置核对[基准说明](../fixtures/saves/README.md)。身份字段缺失时保留未知，不从显示名猜内部 ID。
-2. 按[规则知识查询](../civ6_knowledge/README.md#mcp-查询)，在 `civilizations` 主题用确认的文明和领袖 ID 定位条目，先读摘要确认身份，再读能力规则、条件、限制和专属内容关联；来源冲突时展开证据。查询契约与读取层次以该入口为准。
+2. 按[规则知识查询](../civ6_knowledge/README.md#mcp-查询)，已有文明或领袖 ID 时，直接用 `knowledge read ID traits` 读能力定义，用 `knowledge read ID unique_content` 查文明的专属内容。字段不清楚时用 `knowledge read ID` 列目录；只有名称时先按 `civilizations` 搜索。条件跨字段时展开完整规则，来源冲突时展开证据。查询契约与读取层次以该入口为准。
 3. 用 `city list`、`unit list`、`map strategic` 和 `ranking show` 建立当前局面与启用胜利的基线；结合地图、资源、文明能力和竞争情况形成初步路线。
 4. 用 `diplomacy list` 识别已相遇对手的 `civilization_type`、`leader_type`，按同一知识入口理解其能力。未相遇对手保持未知；公开身份缺失时不推断。
 

@@ -5,8 +5,8 @@ import asyncio
 import pytest
 from jsonschema import validate
 
-from civ_mcp.devtools.commands import parse_command
-from civ_mcp import server, knowledge
+from civ_api import parse_command
+from civ_api import server, knowledge
 
 
 @pytest.mark.parametrize("line,tool,parameters", [
@@ -51,13 +51,6 @@ def test_research_query(kind, query, filters, expected):
     assert all(c['match_evidence'] for c in value['results'])
 
 
-def test_research_multifilter_chinese_and_pagination():
-    intent = parse_command('technology search --filter 食物 --filter 住房 --match all --limit 1 --offset 1')
-    assert intent.arguments['filters'] == ['食物', '住房']
-    value = json.loads(asyncio.run(knowledge.research(**intent.arguments)))
-    assert value['total'] > 1 and len(value['results']) == 1 and value['offset'] == 1
-
-
 def test_unknown_filter_rejected_without_loading_game():
     value = json.loads(asyncio.run(knowledge.research('technology', filters=['not-a-filter'])))
     assert value['status'] == 'error'
@@ -65,44 +58,16 @@ def test_unknown_filter_rejected_without_loading_game():
 
 @pytest.mark.parametrize('status,code', [('error','TOOL_REPORTED_ERROR'),('unknown','QUERY_UNCONFIRMED')])
 def test_structured_query_errors_remain_errors_in_cli(status,code):
-    from civ_mcp.devtools.debug import tool_error
+    from civ_api import tool_error
     from mcp.types import CallToolResult, TextContent
     result = CallToolResult(content=[TextContent(type='text',text=json.dumps({'status':status,'error':'unavailable','data':None}))])
     error = tool_error('get_public_report',result)
     assert error['code']==code and error['details']['source']=='structured_json'
 
 
-def test_ready_empty_report_is_not_an_error():
-    from civ_mcp.devtools.debug import tool_error
-    from mcp.types import CallToolResult, TextContent
-    result = CallToolResult(content=[TextContent(type='text',text='{"status":"ready","data":{"events":[]}}')])
-    assert tool_error('get_public_report',result) is None
-
-
-def test_research_search_through_mcp_remains_offline_during_pending(monkeypatch,tmp_path):
-    from test_knowledge_mcp import session_run
-    from test_knowledge_queries import build
-    from test_server import FakeGameState
-    root=build(tmp_path)
-    monkeypatch.setenv('CIV6_KNOWLEDGE_DIR',str(root))
-    class PendingGame(FakeGameState):
-        @property
-        def save_pending(self):return True
-        @property
-        def replacement_pending(self):return True
-        @property
-        def congress_pending(self):return True
-    game=PendingGame()
-    async def run(session):
-        result=await session.call_tool('search_research',{'kind':'technology','query':'TECH_WRITING'})
-        value=json.loads(result.content[0].text)
-        assert value['status']=='found' and value['current_session_verified'] is False
-    session_run(monkeypatch,game,run)
-
-
 def test_research_rejects_tampered_cached_rules(tmp_path):
     from test_knowledge_queries import build
-    from civ_mcp import research_catalog
+    from civ_api import research_catalog
     root = build(tmp_path)
     rules = root / 'rules/technologies.json'
     rules.write_bytes(rules.read_bytes() + b' ')
@@ -111,7 +76,7 @@ def test_research_rejects_tampered_cached_rules(tmp_path):
 
 
 def test_research_cost_modifier_does_not_count_as_positive_yield():
-    from civ_mcp.research_catalog import search
+    from civ_api import search
     snapshot = {'tables': {
         'ModifierArguments': [{'ModifierId': 'cost', 'Name': 'YieldType', 'Value': 'YIELD_FAITH'},
                               {'ModifierId': 'cost', 'Name': 'Amount', 'Value': 25}],

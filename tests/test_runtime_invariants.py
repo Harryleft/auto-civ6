@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from civ_mcp.devtools.turn_timing import TurnTiming
-from civ_mcp.game_state import GameState
+from civ_api import TurnTiming
+from civ_api import GameState
 from test_action_confirmation import Engine, no_dismiss
 from test_p1_recovery import command, debug
 

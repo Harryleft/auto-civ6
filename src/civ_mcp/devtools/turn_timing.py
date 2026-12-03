@@ -1,4 +1,3 @@
-"""Timing from existing CLI receipts only; no game queries or action replay."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -26,11 +25,6 @@ def valid_identity(identity):
 
 
 def decision_identity(result):
-    """Accept only the known decision envelope, including MCP's duplicate wrapper.
-
-    All representations must certify the same identity. Content prose and JSON
-    from other tools are deliberately outside this parser.
-    """
     values = [c.get("text") for c in result.get("content", []) if c.get("type") == "text"]
     if "structuredContent" in result:
         structured = result["structuredContent"]
@@ -62,13 +56,6 @@ def decision_identity(result):
 
 
 class TurnTiming:
-    """One row per observed world turn; only confirmed end-turn closes a row.
-
-    Inter-command gaps include model/provider, shell and handoff waits. They
-    cannot establish pure model thinking time. The last observed turn stays
-    partial when the test stops without confirming its next turn.
-    """
-
     def __init__(self, actors=None):
         self.actors = set(actors) if actors else None
         self.seen = set()
@@ -234,8 +221,6 @@ class TurnTiming:
         current["gap_seconds"] = max(0.0, current["wall_seconds"] - current["cli_seconds"])
         if current["wall_seconds"] < current["cli_seconds"] - .001:
             self.issues.append({"request_id": request_id, "reason": "overlapping_commands_or_clock_jump"})
-        # Only the existing end_turn's confirmed receipt establishes a boundary.
-        # A newer overview alone never marks the previous turn completed.
         for before, after in advances:
             if before == self.turn:
                 current["status"] = "completed"
@@ -279,12 +264,9 @@ class TurnTiming:
         return report
 
     def checkpoint(self, directory, *, force=False):
-        """Keep occasional live snapshots without rewriting the growing history every call."""
         count = len(self.commands)
         if not force and count < self._checkpoint_at:
             return None
-        # Each automatic export at least doubles the preceding history.
-        # Advance the threshold before I/O so a persistent failure can't hit every command.
         self._checkpoint_at = 1 << count.bit_length()
         return self.export(directory)
 

@@ -1,13 +1,11 @@
 """Historical high-frequency commands checked against real MCP input schemas."""
 
-import json
-
 import pytest
 from jsonschema import Draft202012Validator
 
-from civ_mcp import server
-from civ_mcp.devtools.commands import parse_command
-from civ_mcp.devtools.evidence import CommandError
+from civ_api import server
+from civ_api import parse_command
+from civ_api import CommandError
 from test_debug_cli import run_fake
 
 
@@ -20,6 +18,10 @@ CASES = [
     ('unit spread-religion 42 --dry-run','unit_action',{'unit_id':42,'action':'spread_religion'},True),
     ('unit spread-religion 42 3 4 --dry-run','unit_action',{'unit_id':42,'action':'spread_religion','target_x':3,'target_y':4},True),
     ('unit improve 42 IMPROVEMENT_FARM --dry-run','unit_action',{'unit_id':42,'action':'improve','improvement':'IMPROVEMENT_FARM'},True),
+    ('unit improve 42 IMPROVEMENT_MOUNTAIN_TUNNEL --x 3 --y 4 --dry-run','unit_action',
+     {'unit_id':42,'action':'improve','improvement':'IMPROVEMENT_MOUNTAIN_TUNNEL','target_x':3,'target_y':4},True),
+    ('unit action 42 improve --improvement IMPROVEMENT_MOUNTAIN_TUNNEL --x 3 --y 4 --dry-run','unit_action',
+     {'unit_id':42,'action':'improve','improvement':'IMPROVEMENT_MOUNTAIN_TUNNEL','target_x':3,'target_y':4},True),
     ('unit skip-remaining --dry-run','skip_remaining_units',{},True),
     ('unit promotions 42','get_unit_promotions',{'unit_id':42},False),
     ('unit promote 42 PROMOTION_BATTLECRY --dry-run','promote_unit',{'unit_id':42,'promotion_type':'PROMOTION_BATTLECRY'},True),
@@ -61,6 +63,8 @@ def test_commands_map_to_real_mcp_contract(line, tool, arguments, dry_run):
 
 @pytest.mark.parametrize('line', ['map area 2 3 --radius 0','map area 2 3 --radius 5',
     'unit attack 42 3','unit spread-religion 42 3','unit improve 42','city buy 1 PROJECT PROJECT_TEST',
+    'unit improve 42 IMPROVEMENT_MOUNTAIN_TUNNEL --x 3',
+    'unit action 42 improve --improvement IMPROVEMENT_MOUNTAIN_TUNNEL --y 4',
     'city focus 1 wrong','policy set 0=POLICY_A,0=POLICY_B --dry-run',
     'policy set 0=POLICY_A 00=NONE --dry-run','policy set 0=POLICY_A,bad --dry-run',
     'policy set 0=POLICY_A,,1=NONE --dry-run','policy set wrong --dry-run',

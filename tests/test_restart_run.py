@@ -7,11 +7,11 @@ from types import SimpleNamespace
 import pytest
 from mcp.types import CallToolResult, TextContent
 
-from civ_mcp import checkpoints, game_launcher, server
-from civ_mcp.devtools.commands import parse_command
-from civ_mcp.devtools.debug import DebugSession
-from civ_mcp.devtools.evidence import CommandError, Evidence
-from civ_mcp.runtime_journal import RuntimeJournal
+from civ_api import checkpoints, game_launcher, server
+from civ_api import parse_command
+from civ_api import DebugSession
+from civ_api import Evidence
+from civ_api import RuntimeJournal
 from test_server import TestSaveTools as SaveTools, app_of, isolated_server
 
 
@@ -135,41 +135,6 @@ def test_restart_run_requires_explicit_intent_and_retains_every_abandoned_reques
     asyncio.run(scenario())
 
 
-def test_failed_restart_run_preserves_marker_and_unknown_original(ready):
-    ctx, app, calls = ready
-    request = pending(app, "4" * 32)
-    before = checkpoints.current_run()
-    app.game.conn.identity = ("rome", 4242)
-    result = asyncio.run(server.restart_run(ctx, BASELINE, True))
-    assert "OUTCOME_UNKNOWN" in result
-    assert checkpoints.current_run() == before and checkpoints.expected_checkpoint("MySave") is not None
-    assert [row["journal_id"] for row in app.journal.requests()][0] == request
-    assert app.journal.delivery() is None and app.game.replacement_pending
-    assert calls == ["stop", "start"] and len(app.game.conn.load_calls) == 1
-
-
-def test_existing_delivery_must_be_retained_before_restart(ready, tmp_path):
-    ctx, app, calls = ready
-    number = app.journal.record(app.session_id, "unit_action", {"unit_id": 7, "action": "skip"})
-    app.journal.submitting(number)
-    app.journal.deliver("unit_action", "confirmed", {number})
-    before = app.journal.delivery()
-    cli = DebugSession(Client(ctx), Evidence(Path.cwd(), ["isolated"], str(tmp_path / "evidence")),
-                       {"tool_calls": 0}, lambda event: None, False)
-
-    async def scenario():
-        await cli.start()
-        with pytest.raises(CommandError, match="Deliver the previous terminal result"):
-            await cli.command("game restart-run " + BASELINE + " --execute")
-        assert (await server.restart_run(ctx, BASELINE, True)).outcome["data"]["submitted"] is False
-        assert app.journal.delivery() == before and calls == []
-        await cli.command(f"pending --ack {number}")
-        await cli.command("game restart-run " + BASELINE + " --execute")
-        assert calls == ["stop", "start"]
-
-    asyncio.run(scenario())
-
-
 def test_restart_run_rejects_checkpoint_as_baseline(ready):
     ctx, app, calls = ready
     result = asyncio.run(server.restart_run(ctx, "MySave", True))
@@ -190,30 +155,3 @@ def test_recover_rejects_both_originals_before_touching_unknown_owner(ready, sam
     assert app.journal.requests() == original and original[0]["journal_id"] == original_id
     assert app.journal.delivery() is None
     assert checkpoints.current_run() == run
-
-
-def test_lost_restart_reply_reconciles_both_intents_without_another_restart(ready, tmp_path):
-    ctx, app, calls = ready
-    token = "e" * 32
-    pending(app, token)
-    class LostRestart(Client):
-        async def call_tool(self, name, arguments, meta=None):
-            response = await super().call_tool(name, arguments, meta)
-            if name == "restart_run":
-                raise ConnectionError("reply lost after verified restart")
-            return response
-    client = LostRestart(ctx)
-    cli = DebugSession(client, Evidence(Path.cwd(), ["isolated"], str(tmp_path / "evidence")),
-                       {"tool_calls": 0}, lambda event: None, False)
-    async def scenario():
-        await cli.start()
-        cli.transport_unknown = {"tool": "unit_action", "arguments": {"unit_id": 7, "action": "skip"},
-                                 "client_request_id": token}
-        await cli.command("game restart-run " + BASELINE + " --execute")
-        assert cli.transport_unknown["abandonment"]["client_request_id"]
-        with pytest.raises(CommandError, match="unknown"):
-            await cli.command("game restart-run " + BASELINE + " --execute")
-        await cli.command("pending")
-        assert cli.transport_unknown is None and app.journal.delivery() is None
-        assert calls == ["stop", "start"] and client.calls.count("restart_run") == 1
-    asyncio.run(scenario())

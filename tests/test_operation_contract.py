@@ -3,10 +3,10 @@ import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.devtools.commands import parse_command
-from civ_mcp.devtools.evidence import CommandError
-from civ_mcp.operations import OPERATIONS, OFFLINE_TOOLS, operation, tool_annotations, validate_arguments
+from civ_api import server
+from civ_api import parse_command
+from civ_api import CommandError
+from civ_api import OPERATIONS, OFFLINE_TOOLS, operation, tool_annotations, validate_arguments
 from test_server import make_ctx, app_of
 
 

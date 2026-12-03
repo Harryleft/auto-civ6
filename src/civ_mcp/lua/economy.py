@@ -1,5 +1,3 @@
-"""Trade routes domain — Lua builders and parsers."""
-
 from __future__ import annotations
 
 from civ_mcp.lua._helpers import (
@@ -9,71 +7,68 @@ from civ_mcp.lua._helpers import (
     _LUA_YIELD_LABELS,
     _lua_get_unit,
 )
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua.models import TradeDestination, TraderInfo, TradeRouteStatus
 
 
-def build_trade_capacity_check() -> str:
-    """Lightweight trade route capacity check (InGame context).
-
-    Returns a single TRCAP|capacity|active line.
-    Uses city route records (GetOutgoingRoutes) — the same authoritative source
-    as build_trade_routes_query. The per-unit HasTradeRoute() boolean is unreliable
-    and causes persistent false "idle route" warnings.
-    """
-    return """
-local me = Game.GetLocalPlayer()
-local tr = Players[me]:GetTrade()
-local cap = tr:GetOutgoingRouteCapacity()
-local active = 0
-for _, city in Players[me]:GetCities():Members() do
-    pcall(function()
-        local routes = city:GetTrade():GetOutgoingRoutes()
-        if routes then active = active + #routes end
-    end)
+_TRADE_CONTEXT = r"""
+local tm = Game.GetTradeManager()
+local qm = Game.GetQuestsManager()
+local tradeQuest = GameInfo.Quests["QUEST_SEND_TRADE_ROUTE"]
+local tradeQuestIndex = tradeQuest and tradeQuest.Index or -1
+local function routeFacts(player, city)
+    local domestic = player == me
+    local owner, cityState, quest, tradingPost = "Domestic", false, false, false
+    if not domestic then
+        pcall(function() owner = Locale.Lookup(PlayerConfigurations[player]:GetCivilizationShortDescription()) end)
+    end
+    pcall(function() cityState = Players[player]:GetInfluence():CanReceiveInfluence() end)
+    if cityState and tradeQuestIndex >= 0 then
+        pcall(function() quest = qm:HasActiveQuestFromPlayer(me, player, tradeQuestIndex) end)
+    end
+    if city then pcall(function() tradingPost = city:GetTrade():HasActiveTradingPost(me) end) end
+    return domestic, owner, cityState, quest, tradingPost
 end
-print("TRCAP|" .. cap .. "|" .. active)
-print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+local function routeReligion(city)
+    local id, name = -1, ""
+    if city then
+        id = city:GetReligion():GetMajorityReligion()
+        if id >= 0 then pcall(function() name = Locale.Lookup(GameInfo.Religions[id].Name) end) end
+    end
+    return id, name
+end
+local function routePressure(side, originPlayer, originID, player, destinationID, religion)
+    if not (religion >= 0) then return 0 end
+    local ok, value = pcall(function()
+        local method = tm["Calculate" .. side .. "ReligiousPressureFromPotentialRoute"]
+        if type(destinationID) == "function" then destinationID = destinationID() end
+        return method(tm, originPlayer, originID, player, destinationID, religion)
+    end)
+    if ok then return value end
+    return 0
+end
+"""
 
 
 def build_trade_routes_query() -> str:
-    """Get trade route capacity, active routes with enriched data (InGame).
-
-    Reads route records from each city's GetOutgoingRoutes(), cross-references
-    with actual trader units to detect ghost routes.  Enriches each route with
-    yields, religious pressure, city-state quest status, and trading posts.
-
-    NOTE: Must run in InGame context for GetOutgoingRoutes() and TradeManager.
-    """
-    return (
-        """
+    return (LUA_JSON + _LUA_YIELD_LABELS + "\n" + _LUA_FMT_Y + r"""
+local rows,emit=rowSink()
 local me = Game.GetLocalPlayer()
 local pTrade = Players[me]:GetTrade()
 local cap = pTrade:GetOutgoingRouteCapacity()
-local tm = Game.GetTradeManager()
-local qm = Game.GetQuestsManager()
-local tradeQI = GameInfo.Quests["QUEST_SEND_TRADE_ROUTE"]
-local tradeQIdx = tradeQI and tradeQI.Index or -1
-"""
-        + _LUA_YIELD_LABELS
-        + "\n"
-        + _LUA_FMT_Y
-        + """
--- Build set of valid trader unit IDs
-local traderUIDs = {}
-for _, unit in Players[me]:GetUnits():Members() do
+""" + _TRADE_CONTEXT + r"""
+local function traderPosition(unit)
     local x = unit:GetX()
     if x ~= -9999 then
-        local uType = unit:GetType()
-        if uType then
-            local uInfo = GameInfo.Units[uType]
-            if uInfo and uInfo.MakeTradeRoute then
-                traderUIDs[unit:GetID()] = true
-            end
-        end
+        local unitType = unit:GetType()
+        local info = unitType and GameInfo.Units[unitType]
+        if info and info.MakeTradeRoute then return true, x end
     end
 end
--- Collect ALL route records; one route per unique (trader,dest) pair
+local traderUIDs = {}
+for _, unit in Players[me]:GetUnits():Members() do
+    if traderPosition(unit) then traderUIDs[unit:GetID()] = true end
+end
 local seenRoutes = {}
 local activeCount = 0
 local ghostCount = 0
@@ -86,98 +81,48 @@ for _, city in Players[me]:GetCities():Members() do
             local key = tid .. "_" .. r.DestinationCityPlayer .. "_" .. r.DestinationCityID
             if seenRoutes[key] then return end
             seenRoutes[key] = true
-            -- Ghost check: trader unit no longer exists (dead/captured)
             if not traderUIDs[tid] then
                 ghostCount = ghostCount + 1
             else
                 activeCount = activeCount + 1
-                -- Resolve names
                 local origCity = Players[r.OriginCityPlayer]:GetCities():FindID(r.OriginCityID)
                 local origName = origCity and Locale.Lookup(origCity:GetName()) or "?"
                 local destCity = Players[r.DestinationCityPlayer]:GetCities():FindID(r.DestinationCityID)
                 local destName = destCity and Locale.Lookup(destCity:GetName()) or "?"
-                local isDom = r.DestinationCityPlayer == me
-                local ownerName = "Domestic"
-                if not isDom then
-                    pcall(function()
-                        ownerName = Locale.Lookup(PlayerConfigurations[r.DestinationCityPlayer]:GetCivilizationShortDescription())
-                    end)
-                end
-                -- City-state + quest
-                local isCS = false
-                pcall(function() isCS = Players[r.DestinationCityPlayer]:GetInfluence():CanReceiveInfluence() end)
-                local hasQ = false
-                if isCS and tradeQIdx >= 0 then
-                    pcall(function() hasQ = qm:HasActiveQuestFromPlayer(me, r.DestinationCityPlayer, tradeQIdx) end)
-                end
-                -- Trading post
-                local hasTP = false
-                if destCity then pcall(function() hasTP = destCity:GetTrade():HasActiveTradingPost(me) end) end
-                -- Religious pressure (bidirectional)
-                local pOut, relOut, pIn, relIn = 0, "", 0, ""
-                if origCity then
-                    local majRel = origCity:GetReligion():GetMajorityReligion()
-                    if majRel >= 0 then
-                        pcall(function() relOut = Locale.Lookup(GameInfo.Religions[majRel].Name) end)
-                        pcall(function()
-                            pOut = tm:CalculateDestinationReligiousPressureFromPotentialRoute(r.OriginCityPlayer, r.OriginCityID, r.DestinationCityPlayer, r.DestinationCityID, majRel)
-                        end)
-                    end
-                end
-                if destCity then
-                    local destRel = destCity:GetReligion():GetMajorityReligion()
-                    if destRel >= 0 then
-                        pcall(function() relIn = Locale.Lookup(GameInfo.Religions[destRel].Name) end)
-                        pcall(function()
-                            pIn = tm:CalculateOriginReligiousPressureFromPotentialRoute(r.OriginCityPlayer, r.OriginCityID, r.DestinationCityPlayer, r.DestinationCityID, destRel)
-                        end)
-                    end
-                end
-                -- Yields
+                local isDom, ownerName, isCS, hasQ, hasTP = routeFacts(r.DestinationCityPlayer, destCity)
+                local majRel, relOut = routeReligion(origCity)
+                local pOut = routePressure("Destination", r.OriginCityPlayer, r.OriginCityID, r.DestinationCityPlayer, r.DestinationCityID, majRel)
+                local destRel, relIn = routeReligion(destCity)
+                local pIn = routePressure("Origin", r.OriginCityPlayer, r.OriginCityID, r.DestinationCityPlayer, r.DestinationCityID, destRel)
                 local oy = fmtY(r.OriginYields)
                 local dy = fmtY(r.DestinationYields)
-                print("ROUTE|" .. tid .. "|" .. origName .. "|" .. destName .. "|" .. ownerName .. "|" .. (isDom and "1" or "0") .. "|" .. (isCS and "1" or "0") .. "|" .. (hasQ and "1" or "0") .. "|" .. (hasTP and "1" or "0") .. "|" .. pOut .. "|" .. relOut .. "|" .. pIn .. "|" .. relIn .. "|" .. oy .. "|" .. dy)
+                emit("ROUTE", tid, origName, destName, ownerName, isDom, isCS, hasQ, hasTP, pOut, relOut, pIn, relIn, oy, dy)
             end
         end
     end)
 end
--- List idle traders (not on any route)
 local routedTraders = {}
 for k, _ in pairs(seenRoutes) do
     local tid = tonumber(k:match("^(%d+)_"))
     if tid then routedTraders[tid] = true end
 end
 for _, unit in Players[me]:GetUnits():Members() do
-    local x = unit:GetX()
-    if x ~= -9999 then
-        local uType = unit:GetType()
-        if uType then
-            local uInfo = GameInfo.Units[uType]
-            if uInfo and uInfo.MakeTradeRoute then
-                local uid = unit:GetID()
-                if not routedTraders[uid] then
-                    print("IDLE_TRADER|" .. uid .. "|" .. x .. "," .. unit:GetY())
-                end
-            end
-        end
+    local trader, x = traderPosition(unit)
+    if trader then
+        local uid = unit:GetID()
+        if not routedTraders[uid] then emit("IDLE_TRADER", uid, x .. "," .. unit:GetY()) end
     end
 end
-print("TRADE_STATUS|" .. cap .. "|" .. activeCount .. "|" .. ghostCount)
+emit("TRADE_STATUS", cap, activeCount, ghostCount)
+print("TRADE_ROUTES_JSON|"..encode({schema_version=1,rows=rows}))
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
-    )
+""").replace("{SENTINEL}", SENTINEL)
 
 
 def build_trade_destinations_query(unit_index: int) -> str:
-    """List valid trade route destinations with yields, quests, and pressure.
-
-    Uses the native chooser's operation and path checks, restricted to
-    locally met owners and revealed city tiles. Never expands rejected routes.
-    Enriches each destination with yield preview, religious pressure,
-    city-state quest status, and trading post info.
-    """
-    return f"""
-local destRows = {{}}
+    return (LUA_JSON + f"""
+local rows,emit=rowSink()
+local destRows,emitDest=rowSink()
 local function nativeBoolean(value)
     if type(value) ~= "boolean" then error("Native boolean is unknown") end
     return value
@@ -204,52 +149,19 @@ local opInfo = GameInfo.UnitOperations["UNITOPERATION_MAKE_TRADE_ROUTE"]
 if opInfo == nil then error("Trade operation unavailable") end
 local opHash = opInfo.Hash
 local ux, uy = unit:GetX(), unit:GetY()
-local tm = Game.GetTradeManager()
-local qm = Game.GetQuestsManager()
-local tradeQI = GameInfo.Quests["QUEST_SEND_TRADE_ROUTE"]
-local tradeQIdx = tradeQI and tradeQI.Index or -1
+{_TRADE_CONTEXT}
 {_LUA_YIELD_LABELS}
 {_LUA_FMT_FLAT}
--- Find origin city (city the trader is standing in)
 local origCity = CityManager.GetCityAt(ux, uy)
 if not origCity or origCity:GetOwner() ~= me then return "UNAVAILABLE", "Trader must stand in its own city" end
 local origCID = origCity:GetID()
-local majRel = -1
-local relName = ""
-if origCity then
-    majRel = origCity:GetReligion():GetMajorityReligion()
-    if majRel >= 0 then
-        pcall(function() relName = Locale.Lookup(GameInfo.Religions[majRel].Name) end)
-    end
-end
-local function enrichDest(i, city, cx, cy, isDom)
-    local civ = "Domestic"
-    if not isDom then
-        pcall(function() civ = Locale.Lookup(PlayerConfigurations[i]:GetCivilizationShortDescription()) end)
-    end
-    local isCS = false
-    pcall(function() isCS = Players[i]:GetInfluence():CanReceiveInfluence() end)
-    local hasQ = false
-    if isCS and tradeQIdx >= 0 then
-        pcall(function() hasQ = qm:HasActiveQuestFromPlayer(me, i, tradeQIdx) end)
-    end
-    local hasTP = false
-    pcall(function() hasTP = city:GetTrade():HasActiveTradingPost(me) end)
-    -- Religious pressure (bidirectional)
-    local pOut, pIn, relIn = 0, 0, ""
-    if majRel >= 0 then
-        pcall(function()
-            pOut = tm:CalculateDestinationReligiousPressureFromPotentialRoute(me, origCID, i, city:GetID(), majRel)
-        end)
-    end
-    local destRel = city:GetReligion():GetMajorityReligion()
-    if destRel >= 0 then
-        pcall(function() relIn = Locale.Lookup(GameInfo.Religions[destRel].Name) end)
-        pcall(function()
-            pIn = tm:CalculateOriginReligiousPressureFromPotentialRoute(me, origCID, i, city:GetID(), destRel)
-        end)
-    end
-    -- Yield preview: Calculate* returns flat arrays of 6 numbers
+local majRel, relName = routeReligion(origCity)
+local function enrichDest(i, city, cx, cy)
+    local isDom, civ, isCS, hasQ, hasTP = routeFacts(i, city)
+    local function destinationID() return city:GetID() end
+    local pOut = routePressure("Destination", me, origCID, i, destinationID, majRel)
+    local destRel, relIn = routeReligion(city)
+    local pIn = routePressure("Origin", me, origCID, i, destinationID, destRel)
     local oy, dy = "", ""
     pcall(function()
         local y1 = tm:CalculateOriginYieldsFromPotentialRoute(me, origCID, i, city:GetID())
@@ -263,10 +175,8 @@ local function enrichDest(i, city, cx, cy, isDom)
         local d3 = tm:CalculateDestinationYieldsFromModifiers(me, origCID, i, city:GetID())
         dy = fmtFlat(sumFlat(d1, d2, d3))
     end)
-    table.insert(destRows, "TDEST|" .. Locale.Lookup(city:GetName()) .. "|" .. civ .. "|" .. cx .. "," .. cy .. "|" .. (isDom and "1" or "0") .. "|" .. (isCS and "1" or "0") .. "|" .. (hasQ and "1" or "0") .. "|" .. (hasTP and "1" or "0") .. "|" .. pOut .. "|" .. relName .. "|" .. pIn .. "|" .. relIn .. "|" .. oy .. "|" .. dy)
+    emitDest("TDEST", Locale.Lookup(city:GetName()), civ, cx .. "," .. cy, isDom, isCS, hasQ, hasTP, pOut, relName, pIn, relIn, oy, dy)
 end
--- Native chooser requires both operation eligibility and a nonempty route path.
--- Apply local knowledge before reading any destination's yields or identity.
 local diplo = Players[me]:GetDiplomacy()
 local visibility = PlayersVisibility[me]
 for i = 0, 62 do
@@ -284,7 +194,7 @@ for i = 0, 62 do
                     local path = tm:GetTradeRoutePath(me, origCID, i, city:GetID())
                     if path ~= nil and type(path) ~= "table" then error("Trade path is unknown") end
                     if path and next(path) ~= nil then
-                        enrichDest(i, city, cx, cy, i == me)
+                        enrichDest(i, city, cx, cy)
                     end
                 end
             end
@@ -295,21 +205,17 @@ return #destRows > 0 and "AVAILABLE" or "EMPTY", ""
 end
 local ok, status, reason = pcall(collectDestinations)
 if not ok then
-    print("TDEST_STATUS|UNKNOWN|Native candidate facts could not be read; no destinations returned")
+    emit("TDEST_STATUS", "UNKNOWN", "Native candidate facts could not be read; no destinations returned")
 else
-    print("TDEST_STATUS|" .. status .. "|" .. reason)
-    for _, row in ipairs(destRows) do print(row) end
+    emit("TDEST_STATUS", status, reason)
+    for _, row in ipairs(destRows) do rows[#rows+1]=row end
 end
-print("{SENTINEL}")
-"""
+print("TRADE_DESTINATIONS_JSON|"..encode({{schema_version=1,rows=rows}}))
+print("{{SENTINEL}}")
+""").replace("{SENTINEL}", SENTINEL)
 
 
 def _parse_compact_yields(s: str) -> str:
-    """Convert compact yield string like 'F3P2G4' to 'Food:3 Prod:2 Gold:4'.
-
-    Aggregates duplicates (e.g. 'G2G3' -> 'Gold:5') since yield previews
-    combine multiple sources (districts, path bonuses, modifiers).
-    """
     if not s:
         return ""
     _names = {
@@ -342,129 +248,95 @@ def _parse_compact_yields(s: str) -> str:
     return " ".join(parts)
 
 
-def parse_trade_routes_response(lines: list[str]) -> TradeRouteStatus:
-    """Parse ROUTE|, IDLE_TRADER|, and TRADE_STATUS| lines.
+def _flag(value) -> bool:
+    if type(value) is not bool:
+        raise ValueError("Malformed native boolean")
+    return value
 
-    ROUTE format: ROUTE|uid|orig|dest|owner|isDom|isCS|hasQ|hasTP|pOut|relOut|pIn|relIn|origY|destY
-    IDLE format:  IDLE_TRADER|uid|x,y
-    STATUS:       TRADE_STATUS|cap|active|ghosts
-    """
-    capacity = 0
-    active = 0
-    ghost = 0
+
+def _pressure(value) -> float:
+    return float(value) if value not in ("", None) else 0.0
+
+
+def _xy(value: str) -> tuple[int, int]:
+    parts = value.split(",")
+    return int(parts[0]), int(parts[1])
+
+
+def _trade_facts(parts: list, start: int) -> dict:
+    return {
+        "is_domestic": _flag(parts[start]),
+        "is_city_state": _flag(parts[start + 1]),
+        "has_quest": _flag(parts[start + 2]),
+        "pressure_out": _pressure(parts[start + 4]),
+        "religion_out": parts[start + 5],
+        "pressure_in": _pressure(parts[start + 6]),
+        "religion_in": parts[start + 7],
+        "origin_yields": _parse_compact_yields(parts[start + 8]),
+        "dest_yields": _parse_compact_yields(parts[start + 9]),
+    }
+
+
+def _destination(parts: list) -> TradeDestination:
+    if len(parts) < 5 or len(parts[3].split(",")) != 2:
+        raise ValueError("Malformed destination row")
+    x, y = _xy(parts[3])
+    base = {"city_name": parts[1], "owner_name": parts[2], "x": x, "y": y}
+    if len(parts) < 14:
+        return TradeDestination(**base, is_domestic=_flag(parts[4]))
+    return TradeDestination(
+        **base, has_trading_post=_flag(parts[7]), **_trade_facts(parts, 4)
+    )
+
+
+def parse_trade_routes_response(lines: list[str]) -> TradeRouteStatus:
+    capacity = active = ghost = 0
     traders: list[TraderInfo] = []
-    for line in lines:
-        if line.startswith("TRADE_STATUS|"):
-            parts = line.split("|")
-            if len(parts) >= 4:
-                capacity = int(parts[1])
-                active = int(parts[2])
-                ghost = int(parts[3])
-        elif line.startswith("ROUTE|"):
-            parts = line.split("|")
-            if len(parts) >= 15:
-                uid = int(parts[1])
-                traders.append(
-                    TraderInfo(
-                        unit_id=uid,
-                        x=0,
-                        y=0,  # active traders don't need position
-                        has_moves=False,
-                        on_route=True,
-                        route_origin=parts[2],
-                        route_dest=parts[3],
-                        route_owner=parts[4],
-                        is_domestic=parts[5] == "1",
-                        is_city_state=parts[6] == "1",
-                        has_quest=parts[7] == "1",
-                        origin_yields=_parse_compact_yields(parts[13]),
-                        dest_yields=_parse_compact_yields(parts[14]),
-                        pressure_out=float(parts[9]) if parts[9] else 0.0,
-                        religion_out=parts[10],
-                        pressure_in=float(parts[11]) if parts[11] else 0.0,
-                        religion_in=parts[12],
-                    )
-                )
-        elif line.startswith("IDLE_TRADER|"):
-            parts = line.split("|")
-            if len(parts) >= 3:
-                uid = int(parts[1])
-                xy = parts[2].split(",")
-                traders.append(
-                    TraderInfo(
-                        unit_id=uid,
-                        x=int(xy[0]),
-                        y=int(xy[1]),
-                        has_moves=True,
-                        on_route=False,
-                    )
-                )
+    for parts in decode_rows(lines, "TRADE_ROUTES_JSON"):
+        tag = parts[0]
+        if tag == "TRADE_STATUS" and len(parts) >= 4:
+            capacity, active, ghost = int(parts[1]), int(parts[2]), int(parts[3])
+        elif tag == "ROUTE" and len(parts) >= 15:
+            traders.append(TraderInfo(
+                unit_id=int(parts[1]), x=0, y=0, has_moves=False, on_route=True,
+                route_origin=parts[2], route_dest=parts[3], route_owner=parts[4],
+                **_trade_facts(parts, 5),
+            ))
+        elif tag == "IDLE_TRADER" and len(parts) >= 3:
+            x, y = _xy(parts[2])
+            traders.append(TraderInfo(
+                unit_id=int(parts[1]), x=x, y=y, has_moves=True, on_route=False
+            ))
     return TradeRouteStatus(
         capacity=capacity, active_count=active, traders=traders, ghost_count=ghost
     )
 
 
 def parse_trade_destinations_response(lines: list[str]) -> list[TradeDestination]:
-    """Parse TDEST| lines with enriched data.
-
-    Format: TDEST|name|owner|x,y|isDom|isCS|hasQ|hasTP|pOut|relOut|pIn|relIn|origY|destY
-    """
-    receipts = [line for line in lines if line.startswith("TDEST_STATUS|")]
+    try:
+        records = decode_rows(lines, "TRADE_DESTINATIONS_JSON")
+    except ValueError as exc:
+        raise ValueError(f"TRADE_DESTINATIONS_UNKNOWN|{exc}") from exc
+    receipts = [parts for parts in records if parts[0] == "TDEST_STATUS"]
     if len(receipts) > 1:
         raise ValueError("TRADE_DESTINATIONS_UNKNOWN|Conflicting native query receipts")
     status = None
     if receipts:
-        parts = receipts[0].split("|", 2)
-        status = parts[1]
-        reason = parts[2] if len(parts) > 2 else "Native candidate facts are unknown"
+        parts = receipts[0]
+        status = parts[1] if len(parts) > 1 else ""
+        reason = ("|".join(str(value) for value in parts[2:]) if len(parts) > 2
+                  else "Native candidate facts are unknown")
         if status == "UNAVAILABLE":
             raise ValueError("TRADE_DESTINATIONS_UNAVAILABLE|" + reason)
         if status not in {"AVAILABLE", "EMPTY"}:
             raise ValueError("TRADE_DESTINATIONS_UNKNOWN|" + reason)
     results: list[TradeDestination] = []
     try:
-        for line in lines:
-            if line.startswith("TDEST|"):
-                parts = line.split("|")
-                if len(parts) < 5 or len(parts[3].split(",")) != 2:
-                    raise ValueError("Malformed destination row")
-                if len(parts) >= 14:
-                    coords = parts[3].split(",")
-                    results.append(
-                        TradeDestination(
-                            city_name=parts[1],
-                            owner_name=parts[2],
-                            x=int(coords[0]),
-                            y=int(coords[1]),
-                            is_domestic=parts[4] == "1",
-                            is_city_state=parts[5] == "1",
-                            has_quest=parts[6] == "1",
-                            has_trading_post=parts[7] == "1",
-                            origin_yields=_parse_compact_yields(parts[12]),
-                            dest_yields=_parse_compact_yields(parts[13]),
-                            pressure_out=float(parts[8]) if parts[8] else 0.0,
-                            religion_out=parts[9],
-                            pressure_in=float(parts[10]) if parts[10] else 0.0,
-                            religion_in=parts[11],
-                        )
-                    )
-                elif len(parts) >= 5:
-                    # Fallback for old format
-                    coords = parts[3].split(",")
-                    results.append(
-                        TradeDestination(
-                            city_name=parts[1],
-                            owner_name=parts[2],
-                            x=int(coords[0]),
-                            y=int(coords[1]),
-                            is_domestic=parts[4] == "1",
-                        )
-                    )
-    except (ValueError, IndexError) as exc:
+        results = [_destination(parts) for parts in records if parts[0] == "TDEST"]
+    except (ValueError, IndexError, TypeError) as exc:
         raise ValueError("TRADE_DESTINATIONS_UNKNOWN|Malformed native destination row") from exc
     if status == "EMPTY" and results:
         raise ValueError("TRADE_DESTINATIONS_UNKNOWN|Empty receipt contains destinations")
-    # Legacy nonempty rows remain readable, but silence is not an empty receipt.
     if not results and status != "EMPTY":
         raise ValueError("TRADE_DESTINATIONS_UNKNOWN|Native candidate response is incomplete")
     return results

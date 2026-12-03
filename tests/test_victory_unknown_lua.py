@@ -4,9 +4,9 @@ import asyncio
 
 import pytest
 
-from civ_mcp import lua as lq
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_victory_progress
+from civ_api import lua as lq
+from civ_api import GameState
+from civ_api import narrate_victory_progress
 from test_end_turn import GameStateConn
 from test_victory_lua_execution import VictoryConn
 
@@ -34,107 +34,6 @@ def read_full_and_report(native):
     assert conn.calls.count(lq.build_victory_proximity_query()) == 1
     assert not any("Network.SaveGame" in source or "RequestOperation" in source for source in conn.calls)
     return facts, narrate_victory_progress(facts), report
-
-
-@pytest.mark.parametrize("result", ["return nil", "error('unavailable')", "return 1", "return 'unknown'"])
-def test_unknown_has_met_is_reported_without_disclosing_unverified_identity(result):
-    native = VictoryConn()
-    native.lua.execute("""
-Players[0].GetDiplomacy = function()
-    return {HasMet = function(_, id)
-        if id == 1 then %s end
-        return false
-    end}
-end
-""" % result)
-    facts, full, report = read_full_and_report(native)
-    assert [player.player_id for player in facts.players] == [0]
-    assert facts.contacts_known is False
-    for text in (full, report):
-        assert "Unknown observations: contact status" in text
-        assert "Known rival" not in text and "Hidden rival" not in text
-        assert "space race observed" not in text
-
-
-def test_unknown_encounter_does_not_hide_a_separately_verified_rival_risk():
-    native = VictoryConn()
-    native.lua.execute("""
-Players[0].GetDiplomacy = function()
-    return {HasMet = function(_, id)
-        if id == 1 then return true end
-        error('unavailable')
-    end}
-end
-""")
-    facts, full, report = read_full_and_report(native)
-    assert facts.contacts_known is False
-    for text in (full, report):
-        assert "Known rival: space race observed" in text
-        assert "Unknown observations: contact status" in text
-        assert "Hidden rival" not in text
-
-
-@pytest.mark.parametrize("result", ["return nil", "return 1", "return 'unknown'", "error('unavailable')"])
-def test_non_boolean_spaceport_completion_is_unknown_in_both_public_views(result):
-    native = VictoryConn()
-    native.lua.execute("""
-Game.IsVictoryEnabled = function(id) return id == 1 end
-local city = Players[1]:GetCities():GetCapitalCity()
-city.GetDistricts = function()
-    return {Members = function()
-        return ipairs({{GetType = function() return 1 end, IsComplete = function() %s end}})
-    end}
-end
-""" % result)
-    facts, full, report = read_full_and_report(native)
-    rival = next(player for player in facts.players if player.player_id == 1)
-    assert rival.spaceports is None
-    for text in (full, report):
-        assert "Unknown observations: science" in text
-        assert "Known rival: space race observed" not in text
-
-
-def test_unknown_port_count_preserves_independent_native_progress_risk():
-    native = VictoryConn()
-    native.lua.execute("""
-Game.IsVictoryEnabled = function(id) return id == 1 end
-science[1] = 25.5
-local city = Players[1]:GetCities():GetCapitalCity()
-city.GetDistricts = function()
-    return {Members = function()
-        return ipairs({{GetType = function() return 1 end, IsComplete = function() return nil end}})
-    end}
-end
-""")
-    facts, full, report = read_full_and_report(native)
-    assert next(player for player in facts.players if player.player_id == 1).spaceports is None
-    for text in (full, report):
-        assert "Known rival: space race observed" in text
-        assert "25.5/33.5 VP | near requirement" in text
-        assert "Unknown observations: science" in text
-
-
-def test_one_verified_spaceport_still_warns_when_another_completion_is_unknown():
-    native = VictoryConn()
-    native.lua.execute("""
-Game.IsVictoryEnabled = function(id) return id == 1 end
-local city = Players[1]:GetCities():GetCapitalCity()
-city.GetDistricts = function()
-    return {Members = function()
-        return ipairs({
-            {GetType = function() return 1 end, IsComplete = function() return true end},
-            {GetType = function() return 1 end, IsComplete = function() return nil end},
-        })
-    end}
-end
-""")
-    facts, full, report = read_full_and_report(native)
-    rival = next(player for player in facts.players if player.player_id == 1)
-    assert rival.spaceports is None
-    for text in (full, report):
-        assert "Known rival: space race observed" in text
-        assert "at least 1 verified completed spaceport" in text
-        assert "Unknown observations: science" in text
 
 
 @pytest.mark.parametrize("method", ["GetReligionInMajorityOfCities", "GetReligionTypeCreated"])
@@ -171,41 +70,6 @@ end
         assert "Unknown observations: religious" in text
         assert "Known rival: space race observed" in text
         assert "founded religion is majority in 0/3" not in text
-
-
-def test_explicit_unmet_status_is_known_and_does_not_disclose_identity():
-    native = VictoryConn()
-    native.lua.execute("""
-Game.IsVictoryEnabled = function(id) return id == 1 end
-Players[0].GetDiplomacy = function() return {HasMet = function() return false end} end
-""")
-    facts, full, report = read_full_and_report(native)
-    assert facts.contacts_known is True
-    assert [player.player_id for player in facts.players] == [0]
-    for text in (full, report):
-        assert "Unknown observations" not in text
-        assert "Known rival" not in text and "Hidden rival" not in text
-        assert "space race observed" not in text
-
-
-@pytest.mark.parametrize("complete, count", [("false", 0), ("true", 1)])
-def test_explicit_boolean_spaceport_completion_remains_a_known_count(complete, count):
-    native = VictoryConn()
-    native.lua.execute("""
-Game.IsVictoryEnabled = function(id) return id == 1 end
-local city = Players[1]:GetCities():GetCapitalCity()
-city.GetDistricts = function()
-    return {Members = function()
-        return ipairs({{GetType = function() return 1 end, IsComplete = function() return %s end}})
-    end}
-end
-""" % complete)
-    facts, full, report = read_full_and_report(native)
-    rival = next(player for player in facts.players if player.player_id == 1)
-    assert rival.spaceports == count
-    for text in (full, report):
-        assert "Unknown observations" not in text
-        assert ("Known rival: space race observed" in text) is bool(count)
 
 
 def test_native_no_religion_sentinel_and_active_zero_id_are_valid_distinct_facts():

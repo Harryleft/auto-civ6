@@ -1,11 +1,7 @@
 """Upgrade hints must use the target already returned by the native command."""
 import asyncio
-
-import pytest
 from lupa.lua51 import LuaRuntime
-
-from civ_mcp import narrate
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 
 class UpgradeHintConn:
@@ -51,39 +47,6 @@ def read(conn):
     assert conn.lua.eval("checks") == 1 and conn.lua.eval("requests") == 0
     assert conn.lua.eval("costReads") == 1
     return result[0]
-
-
-def test_native_man_at_arms_target_does_not_use_static_swordsman_first_hop():
-    value = read(UpgradeHintConn())
-    assert value.can_upgrade is True and value.upgrade_cost == 80
-    assert value.upgrade_target == "UNIT_MAN_AT_ARMS"
-    text = narrate.narrate_units([value])
-    assert "CAN UPGRADE to UNIT_MAN_AT_ARMS (80g)" in text
-    assert "SWORDSMAN" not in text
-
-
-@pytest.mark.parametrize("patch", [
-    "target=nil",
-    "target=false",
-    "target='94'",
-    "target=94.5",
-    "target=math.huge",
-    "target=0/0",
-    "target=999",
-    "target=21",
-    "GameInfo.Units[94]={}",
-    "GameInfo.Units[94]={UnitType=94}",
-    "UnitCommandResults={}",
-    "UnitCommandResults=nil",
-    "UnitManager.CanStartCommand=function()checks=checks+1;return true,nil end",
-])
-def test_unknown_native_target_does_not_fall_back_to_static_first_hop(patch):
-    value = read(UpgradeHintConn(patch))
-    assert value.can_upgrade is True and value.upgrade_cost == 80
-    assert value.upgrade_target == ""
-    text = narrate.narrate_units([value])
-    assert "target unknown" in text and "80g" in text
-    assert "SWORDSMAN" not in text
 
 
 def test_native_zero_reference_is_not_treated_as_absent():

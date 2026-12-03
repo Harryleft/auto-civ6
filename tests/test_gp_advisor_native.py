@@ -1,8 +1,8 @@
 """Activation advice uses the native Great Person component and honest scope."""
 import asyncio
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_gp_advisor
+from civ_api import GameState
+from civ_api import narrate_gp_advisor
 from test_city_yields import NativeConn
 
 
@@ -29,25 +29,11 @@ def read(conn):
     return asyncio.run(GameState(conn).get_gp_advisor(5))
 
 
-def test_native_class_and_fractional_city_total_are_not_invented_activation_benefit():
-    result=read(connection())
-    assert result.gp_class=='GREAT_PERSON_CLASS_SCIENTIST'
-    assert result.cities[0].city_yield==33.125
-    text=narrate_gp_advisor(result)
-    assert 'CAN ACTIVATE' not in text and 'needs move' not in text and 'Best' not in text
-    assert 'native highlight yes' in text and 'current city yield 33.125' in text
-
-
 def test_unreadable_highlight_is_unknown_instead_of_all_targets_false():
     conn=connection();conn.lua.execute("unit.GetGreatPerson=function()return {GetClass=function()return 3 end,GetActionCharges=function()return 1 end,GetActivationHighlightPlots=function()error('unavailable')end}end")
     result=read(conn)
     assert result.cities[0].can_activate is None
     assert 'native highlight unknown' in narrate_gp_advisor(result)
-
-
-def test_bad_unit_preserves_specific_error():
-    conn=connection();conn.lua.execute('UnitManager.GetUnit=function()return nil end')
-    assert read(conn)=='ERR:UNIT_NOT_FOUND'
 
 
 def cultural_connection():

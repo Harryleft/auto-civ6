@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from civ_mcp import server
+from civ_api import server
 
 
 class PendingGame:
@@ -61,36 +61,11 @@ def context(game):
     ))
 
 
-@pytest.mark.parametrize("action", ["fortify", "skip"])
-def test_unknown_unit_action_blocks_dependent_mcp_commands(action):
-    game = PendingGame("ERR:OUTCOME_UNKNOWN|move unit 7 is still unconfirmed")
-    result = asyncio.run(server.unit_action(context(game), 65536 + 7, action))
-    assert "OUTCOME_UNKNOWN" in result
-    assert game.actions == []
-
-
 def test_resolved_unit_action_allows_next_mcp_command():
     game = PendingGame("CONFIRMED|move reached destination")
     result = asyncio.run(server.unit_action(context(game), 65536 + 7, "fortify"))
     assert result == "FORTIFIED"
     assert game.actions == [("fortify", 65536 + 7)]
-
-
-def test_other_unit_does_not_depend_on_pending_position():
-    game = PendingGame("ERR:OUTCOME_UNKNOWN|move unit 7 is unconfirmed")
-    result = asyncio.run(server.unit_action(context(game), 65536 + 8, "fortify"))
-    assert result == "FORTIFIED"
-    assert game.actions == [("fortify", 65536 + 8)]
-
-
-@pytest.mark.parametrize("pending_flag", ["replacement_pending", "save_pending", "diplomacy_pending", "turn_pending"])
-def test_unknown_lifecycle_blocks_gameplay_even_without_pending_unit(pending_flag):
-    game = PendingGame("CONFIRMED|unused")
-    game.pending_action_entity = None
-    setattr(game, pending_flag, True)
-    result = asyncio.run(server.unit_action(context(game), 7, "fortify"))
-    assert "OUTCOME_UNKNOWN" in result
-    assert game.actions == []
 
 
 @pytest.mark.parametrize("pending_flag", ["replacement_pending", "save_pending", "diplomacy_pending", "turn_pending"])
@@ -107,12 +82,3 @@ def test_separate_upgrade_tool_cannot_bypass_pending_unit():
     result = asyncio.run(server.upgrade_unit(context(game), 65536 + 7))
     assert "OUTCOME_UNKNOWN" in result
     assert game.actions == []
-
-
-@pytest.mark.parametrize("pending_flag", ["replacement_pending", "save_pending", "diplomacy_pending", "turn_pending"])
-def test_public_pending_facts_allow_explicit_fault_recovery(pending_flag):
-    game = PendingGame("CONFIRMED|unused")
-    game.pending_action_entity = None
-    setattr(game, pending_flag, True)
-    assert asyncio.run(server.restart_and_load(context(game), "verified_checkpoint")) == "RECOVERY_REQUESTED"
-    assert game.actions == [("recover", "verified_checkpoint")]

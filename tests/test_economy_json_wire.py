@@ -1,0 +1,71 @@
+import asyncio
+from lupa.lua51 import LuaRuntime
+
+from civ_api import GameState, narrate
+
+
+class RouteConn:
+    def __init__(self):
+        self.lua = LuaRuntime()
+        self.rows = []
+        self.lua.globals().print = lambda row: self.rows.append(str(row))
+        self.lua.execute(r'''
+local function city(id,name,routes)
+ return {GetID=function() return id end,GetName=function() return name end,
+  GetTrade=function() return {GetOutgoingRoutes=function() return routes end,
+   HasActiveTradingPost=function() return false end} end,
+  GetReligion=function() return {GetMajorityReligion=function() return -1 end} end}
+end
+local function citySet(items)
+ return {Members=function() return ipairs(items) end,
+  FindID=function(_,id) for _,c in ipairs(items) do if c:GetID()==id then return c end end end}
+end
+local originYields={{YieldIndex=0,Amount=1},{YieldIndex=2,Amount=2.5}}
+local destinationYields={{YieldIndex=1,Amount=3}}
+local active={TraderUnitID=101,OriginCityPlayer=0,OriginCityID=10,
+ DestinationCityPlayer=1,DestinationCityID=20,OriginYields=originYields,DestinationYields=destinationYields}
+local ghost={TraderUnitID=999,DestinationCityPlayer=1,DestinationCityID=20}
+local origin=city(10,'Origin|"City"',{active,ghost})
+local destination=city(20,'Dest|"City"',{})
+local originCities=citySet({origin})
+local destinationCities=citySet({destination})
+local units={{GetID=function() return 101 end,GetType=function() return 7 end,
+  GetX=function() return 0 end,GetY=function() return 0 end},
+ {GetID=function() return 102 end,GetType=function() return 7 end,
+  GetX=function() return 4 end,GetY=function() return 5 end}}
+Players={[0]={GetTrade=function() return {GetOutgoingRouteCapacity=function() return 3 end} end,
+  GetCities=function() return originCities end,
+  GetUnits=function() return {Members=function() return ipairs(units) end} end},
+ [1]={GetCities=function() return destinationCities end,
+  GetInfluence=function() return {CanReceiveInfluence=function() return false end} end}}
+PlayerConfigurations={[1]={GetCivilizationShortDescription=function() return 'Remote|"Civ"' end}}
+Game={GetLocalPlayer=function() return 0 end,GetTradeManager=function() return {} end,
+ GetQuestsManager=function() return {} end}
+GameInfo={Units={[7]={MakeTradeRoute=true}},Quests={},Religions={}}
+Locale={Lookup=function(value) return value end}
+''')
+
+    async def execute_read(self, source):
+        self.rows.clear()
+        self.lua.execute(source)
+        return list(self.rows)
+
+    async def execute_write(self, source):
+        return await self.execute_read(source)
+
+
+def test_route_lua_json_preserves_ghosts_idle_traders_labels_and_yields():
+    status = asyncio.run(GameState(RouteConn()).get_trade_routes())
+
+    assert (status.capacity, status.active_count, status.ghost_count) == (3, 1, 1)
+    active, idle = status.traders
+    assert active.unit_id == 101 and active.on_route is True
+    assert active.route_origin == 'Origin|"City"'
+    assert active.route_dest == 'Dest|"City"'
+    assert active.route_owner == 'Remote|"Civ"'
+    assert active.origin_yields == "Food:1 Gold:2.5"
+    assert active.dest_yields == "Prod:3"
+    assert (idle.unit_id, idle.x, idle.y, idle.on_route) == (102, 4, 5, False)
+    text = narrate.narrate_trade_routes(status)
+    assert "1 ghost route record" in text
+    assert 'Origin|"City" -> Dest|"City"' in text

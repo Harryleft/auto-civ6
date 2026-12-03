@@ -1,5 +1,3 @@
-"""One result envelope and retained subprocess receipts for offline commands."""
-
 from __future__ import annotations
 
 from datetime import datetime, timezone

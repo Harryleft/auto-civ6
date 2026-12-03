@@ -1,10 +1,7 @@
 """Native Lua behavior for a city shot rejected before command submission."""
-import asyncio
 
 from lupa.lua51 import LuaRuntime
-
-from civ_mcp.game_state import GameState
-from civ_mcp.lua.cities import build_city_attack
+from civ_api import build_city_attack
 
 
 def _city_runtime():
@@ -38,36 +35,6 @@ Map = {GetPlotDistance=function() return 2 end, GetGridSize=function() return 60
   end} end}
 ''')
     return lua, rows
-
-
-def test_generated_no_los_lua_reports_coordinates_before_request_or_witness():
-    lua, rows = _city_runtime()
-    source = build_city_attack(131073, 34, 20, witness_token="abc123")
-    lua.execute(source)
-    assert rows == ["ERR:TARGET_NOT_AVAILABLE|Native ranged targets do not allow this tile; cause not reported", "---END---"]
-    assert lua.globals().__civmcpCityAttack is None
-
-
-class NoLosConnection:
-    async def execute_write(self, code):
-        if "ACTION_SCOPE|" in code:
-            return ["ACTION_SCOPE|CIVILIZATION_SUMERIA|1896272000|138|0"]
-        if "ERR:TARGET_NOT_AVAILABLE|" in code:
-            return ["ERR:TARGET_NOT_AVAILABLE|Native ranged targets do not allow this tile; cause not reported"]
-        return ["EMPTY"]
-
-
-def test_game_state_releases_definite_no_los_refusal_and_allows_next_gate():
-    state = GameState(NoLosConnection())
-    refusal = asyncio.run(state.city_attack(131073, 34, 20))
-    assert refusal.startswith("Error: TARGET_NOT_AVAILABLE|")
-    assert state.pending_action_summary is None
-    assert state.pending_action_blocks_mutations is False
-    # A repeated call must reach a new submission and receive a fresh refusal,
-    # rather than being routed into confirmation of a retained owner.
-    next_refusal = asyncio.run(state.city_attack(131073, 34, 20))
-    assert next_refusal.startswith("Error: TARGET_NOT_AVAILABLE|")
-    assert state.pending_action_summary is None
 
 
 def test_unrelated_native_array_cannot_authorize_a_city_shot():

@@ -1,15 +1,13 @@
-"""Espionage domain — Lua builders and parsers for spy operations."""
-
 from __future__ import annotations
 
 import json
 
 from civ_mcp.lua._helpers import SENTINEL, _int
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua.models import SpyInfo
 from civ_mcp.lua.spy_roster import SPY_ROSTER
+from civ_mcp.operations import SPY_ESCAPE_DISTRICTS
 
-# Spy operation hashes — GameInfo.UnitOperations() returns 0 rows so we hardcode these.
-# Verified live via UnitOperationTypes enum in InGame Lua context.
 _SPY_OP_HASHES: dict[str, int] = {
     "TRAVEL": -1295211657,
     "COUNTERSPY": -2005926703,
@@ -28,7 +26,7 @@ _RANK_NAMES = {1: "Recruit", 2: "Agent", 3: "Special Agent", 4: "Senior Agent"}
 
 
 def _spy_escape_context() -> str:
-    routes = ",".join(json.dumps(name) for name in _ESCAPE_DISTRICTS)
+    routes = ",".join(json.dumps(name) for name in SPY_ESCAPE_DISTRICTS)
     return r'''
 local me=Game.GetLocalPlayer()
 local escapeGate={status="UNKNOWN"}
@@ -50,8 +48,6 @@ local gateOK,gate=pcall(function()
   end
  end
  if not active then return {status="NONE"} end
- -- This native getter can crash outside an active escape notification.
- -- pcall cannot contain that crash: the live notification guard is mandatory.
  local id=Players[me]:GetDiplomacy():GetNextEscapingSpyID()
  if type(id)~="number" or id<0 or id%1~=0 then error("escaping identity unknown") end
  return {status="ACTIVE",id=id}
@@ -95,13 +91,12 @@ end
 
 
 def build_get_spies_query() -> str:
-    """InGame context: list all spy units with rank, position, city, and available ops."""
-    # Build the op table literal for Lua (key=name, value=hash)
     op_entries = ", ".join(
         f"{name}={hash_val}" for name, hash_val in _SPY_OP_HASHES.items()
     )
     sentinel = SENTINEL
-    return _spy_escape_context() + SPY_ROSTER + f"""
+    return LUA_JSON + _spy_escape_context() + SPY_ROSTER + f"""
+local rows,emit=rowSink()
 if escapeGate.status=="UNKNOWN" then print("SPY_ESCAPE_QUERY_UNKNOWN") end
 local escapeMatched=false
 local SPY_OPS = {{{op_entries}}}
@@ -124,7 +119,7 @@ for i, u in Players[me]:GetUnits():Members() do
             local moves = u:GetMovesRemaining()
             local cityName = "none"
             local cityOwner = -1
-            local opStr = ""
+            local availOps = {{}}
             local currentOp = "none"
             local status = "idle"
             if x == -9999 then
@@ -137,17 +132,14 @@ for i, u in Players[me]:GetUnits():Members() do
                 end
                 if not (escapeGate.status=="ACTIVE" and uid==escapeGate.id) then
                     local params = {{[UnitOperationTypes.PARAM_X0]=x, [UnitOperationTypes.PARAM_Y0]=y}}
-                    local availOps = {{}}
                     for opName, opHash in pairs(SPY_OPS) do
                         local ok, can = pcall(function() return UnitManager.CanStartOperation(u, opHash, nil, params) end)
                         if ok and can then
                             table.insert(availOps, opName)
                         end
                     end
-                    opStr = table.concat(availOps, ",")
                     local ok_op, opIdx = pcall(function() return u:GetSpyOperation() end)
                     if ok_op and opIdx and opIdx >= 0 then
-                        -- Native EspionageOverview indexes directly: iteration may return no rows.
                         local row = GameInfo.UnitOperations[opIdx]
                         if row and type(row.OperationType)=="string" then
                             currentOp = row.OperationType:gsub("UNITOPERATION_SPY_", ""):gsub("UNITOPERATION_", "")
@@ -156,18 +148,18 @@ for i, u in Players[me]:GetUnits():Members() do
                     end
                 end
             end
-            local routeStr=""
+            local routeList={{}}
             if escapeGate.status=="ACTIVE" and uid==escapeGate.id then
                 verifiedSpy(uid)
                 escapeMatched=true
-                routeStr=table.concat(escapeRoutes(u),",")
-                status="escaping";currentOp="none";opStr=""
+                routeList=escapeRoutes(u)
+                status="escaping";currentOp="none";availOps={{}}
             end
-            print(uid.."|"..name.."|"..x.."|"..y.."|"..rank.."|"..xp.."|"..moves.."|"..cityName.."|"..cityOwner.."|"..opStr.."|"..currentOp.."|"..status.."|"..routeStr)
+            emit("SPY", uid, name, x, y, rank, xp, moves, cityName, cityOwner, A(availOps), currentOp, status, A(routeList))
         end)
         if not ok_spy then
             if escapeGate.status=="ACTIVE" then print("SPY_ESCAPE_QUERY_UNKNOWN") end
-            print("0|ERROR_SPY|0|0|1|0|0|none|-1||none|idle")
+            emit("SPY", 0, "ERROR_SPY", 0, 0, 1, 0, 0, "none", -1, A(), "none", "idle")
         end
     end
 end
@@ -176,28 +168,33 @@ local offmapOK,offmap=pcall(function() return offMapSpyRoster(me) end)
 if not offmapOK then print("SPY_TRAVEL_QUERY_UNKNOWN")
 else
  for _,row in pairs(offmap) do
-  -- Native RefreshOperatives excludes captured/non-travelling ReturnTurn=-1.
   if row.finish~=-1 then
    local cityName,cityOwner="none",-1
    local plot=Map.GetPlot(row.x,row.y)
    local city=plot and Cities.GetPlotPurchaseCity(plot)
    if city then cityName=Locale.Lookup(city:GetName());cityOwner=city:GetOwner() end
-   print("OFFMAP_SPY|"..Locale.Lookup(row.name).."|"..row.x.."|"..row.y.."|"..row.level
-    .."|"..row.finish.."|"..cityName.."|"..cityOwner)
+   emit("OFFMAP_SPY", Locale.Lookup(row.name), row.x, row.y, row.level, row.finish, cityName, cityOwner)
   end
  end
 end
+print("SPY_JSON|"..encode({{schema_version=1,rows=rows}}))
 print("{sentinel}")
 """
 
 
+_SPY_UNKNOWN_MARKERS = {"SPY_ESCAPE_QUERY_UNKNOWN", "SPY_TRAVEL_QUERY_UNKNOWN"}
+
+
+def _string_list(value):
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ValueError("Malformed spy string array")
+    return value
+
+
 def parse_spies_response(lines: list[str]) -> list[SpyInfo]:
-    """Parse pipe-delimited spy rows into SpyInfo list."""
     spies = []
-    for line in lines:
-        if not line or line == SENTINEL:
-            continue
-        parts = line.split("|")
+    records = decode_rows([line for line in lines if line not in _SPY_UNKNOWN_MARKERS], "SPY_JSON")
+    for parts in records:
         if parts[0] == "OFFMAP_SPY":
             try:
                 if len(parts) != 8:
@@ -207,68 +204,35 @@ def parse_spies_response(lines: list[str]) -> list[SpyInfo]:
                     rank=int(parts[4]), xp=None, moves=None, city_name=parts[6], city_owner=int(parts[7]),
                     available_ops=[], current_mission="TRAVEL", status="in_transit", return_turn=int(parts[5]),
                 ))
-            except (ValueError, IndexError):
+            except (ValueError, TypeError, IndexError):
                 continue
             continue
-        if len(parts) < 10:
+        if parts[0] != "SPY":
+            continue
+        parts = parts[1:]
+        if len(parts) not in (12, 13):
             continue
         try:
             uid = int(parts[0])
-            name = parts[1]
-            x = int(parts[2])
-            y = int(parts[3])
-            rank = int(parts[4])
-            xp = int(parts[5])
-            moves = _int(parts[6])
-            city_name = parts[7]
-            city_owner = int(parts[8])
-            ops_str = parts[9].strip()
-            available_ops = [op for op in ops_str.split(",") if op]
-            current_mission = parts[10].strip() if len(parts) > 10 else "none"
-            status_str = parts[11].strip() if len(parts) > 11 else "idle"
-            is_escaping = status_str == "escaping"
-            spies.append(
-                SpyInfo(
-                    unit_id=uid,
-                    unit_index=uid % 65536,
-                    name=name,
-                    x=x,
-                    y=y,
-                    rank=rank,
-                    xp=xp,
-                    moves=moves,
-                    city_name=city_name,
-                    city_owner=city_owner,
-                    available_ops=available_ops,
-                    current_mission=current_mission,
-                    is_escaping=is_escaping,
-                    status=status_str,
-                    escape_routes=(parts[12].split(",") if len(parts) > 12 and parts[12] else []),
-                )
-            )
-        except (ValueError, IndexError):
+            available_ops = _string_list(parts[9])
+            current_mission = parts[10].strip()
+            status_str = parts[11].strip()
+            escape_routes = _string_list(parts[12]) if len(parts) == 13 else []
+            spies.append(SpyInfo(
+                unit_id=uid, unit_index=uid % 65536, name=parts[1], x=int(parts[2]), y=int(parts[3]),
+                rank=int(parts[4]), xp=int(parts[5]), moves=_int(parts[6]), city_name=parts[7],
+                city_owner=int(parts[8]), available_ops=available_ops, current_mission=current_mission,
+                is_escaping=status_str == "escaping", status=status_str, escape_routes=escape_routes,
+            ))
+        except (ValueError, TypeError, IndexError, AttributeError):
             continue
     return spies
 
 
-# ---------------------------------------------------------------------------
-# Escape route resolution
-# ---------------------------------------------------------------------------
-
-# These are the four choices exposed by the native EspionageEscape popup.
-_ESCAPE_DISTRICTS = (
-    "DISTRICT_AERODROME",
-    "DISTRICT_HARBOR",
-    "DISTRICT_COMMERCIAL_HUB",
-    "DISTRICT_CITY_CENTER",
-)
-
-
 def build_spy_escape_route(unit_id: int, district_type: str, *, witness_token: str) -> str:
-    """Select this full native identity's one explicit legal escape district."""
     district_type = district_type.strip().upper()
-    if district_type not in _ESCAPE_DISTRICTS:
-        raise ValueError(f"Unknown spy escape route {district_type!r}; choose {', '.join(_ESCAPE_DISTRICTS)}")
+    if district_type not in SPY_ESCAPE_DISTRICTS:
+        raise ValueError(f"Unknown spy escape route {district_type!r}; choose {', '.join(SPY_ESCAPE_DISTRICTS)}")
     return _spy_escape_context() + f"""
 if escapeGate.status~="ACTIVE" then print("ERR:ESCAPE_GATE_UNAVAILABLE|No verified active escape notification");print("{SENTINEL}");return end
 if escapeGate.id~={unit_id} then print("ERR:SPY_NOT_ESCAPING|Requested full identity is not the pending spy");print("{SENTINEL}");return end
@@ -291,9 +255,6 @@ __civmcpSpyEscape[{unit_id}]=receipt
 local function retire()
  pcall(function() Events.UnitRemovedFromMap.Remove(receipt.handler) end)
 end
--- Official UnitRemovedFromMap(playerID,unitID) carries the complete entity identity.
--- Removal alone proves neither death nor successful escape; pair it with this
--- entered request, its returned receipt, and the fresh resolved choice gate.
 receipt.handler=function(owner,id)
  if type(__civmcpSpyEscape)~="table" or __civmcpSpyEscape[{unit_id}]~=receipt or not receipt.entered or owner~=me or id~={unit_id} then return end
  if sameEscapeScope(receipt.scope) then receipt.removed=true else receipt.scope_invalid=true end
@@ -313,14 +274,12 @@ print("{SENTINEL}")
 
 
 def build_verify_spy_escape(unit_id: int, district_type: str, witness_token: str) -> str:
-    """Read the actual escape gate; never probe the unsafe getter without it."""
     return _spy_escape_context() + f"""
 local receipt=type(__civmcpSpyEscape)=="table" and __civmcpSpyEscape[{unit_id}]
 local present=pcall(function() verifiedSpy({unit_id}) end)
 local lookupOK,current=pcall(function() return Players[me]:GetUnits():FindID({unit_id}) end)
 local removed=lookupOK and current==nil and receipt and receipt.removed==true
 if not (present or removed) or not receipt or receipt.token~={json.dumps(witness_token)} or receipt.id~={unit_id} or receipt.owner~=me or receipt.route~={json.dumps(district_type)} or receipt.entered~=true or receipt.complete~=true or receipt.scope_invalid or not sameEscapeScope(receipt.scope) then print("SPY_ESCAPE_UNCONFIRMED|IDENTITY_OR_RECEIPT");print("{SENTINEL}");return end
--- Another verified full identity means the queue advanced past this choice.
 local advanced=false
 if escapeGate.status=="ACTIVE" and escapeGate.id~={unit_id} then
  advanced=pcall(function() verifiedSpy(escapeGate.id) end)

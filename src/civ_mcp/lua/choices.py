@@ -1,4 +1,3 @@
-"""Native player selections: request receipts and domain-specific completion."""
 import json
 
 from civ_mcp.lua._helpers import SENTINEL
@@ -64,7 +63,6 @@ def _government() -> tuple[str, str]:
  assert(type(culture.SetGovernmentChangeConsidered)=="function"
   and type(culture.GovernmentChangeConsidered)=="function","GOVERNMENT_CONSIDERATION_UNAVAILABLE")
  readBool(function() return culture:GovernmentChangeConsidered() end)
- -- Keeping the current government still writes its native acknowledgment.
  assert(governmentTurnAllowed(readBool(function() return Players[r.owner]:IsTurnActive() end),
   function() return readBool(function() return Game.IsAllowStrategicCommands(r.owner) end) end),"CANNOT_CHANGE_GOVERNMENT")
  if not r.noop then
@@ -92,8 +90,6 @@ def _government() -> tuple[str, str]:
   confirmConsideration(label)
   return label,r.target
  end
- -- The native UI treats true as accepted, not as final adoption. Bind that
- -- receipt to the newly started interval before releasing this command.
  if not r.noop and r.accepted==true and r.anarchyTurns>0 and culture:IsInAnarchy()==true
   and culture:GovernmentChangeMade()==true then
   local ending=integer(culture:GetAnarchyEndTurn())

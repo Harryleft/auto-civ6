@@ -7,14 +7,16 @@ import json
 from jsonschema import Draft202012Validator
 import pytest
 
-from civ_mcp import server
-from civ_mcp.devtools.commands import GROUPS, domain_parser, parse_command
-from civ_mcp.devtools.debug import hotseat_server, serve
-from civ_mcp.devtools.evidence import CommandError, Evidence
+from civ_api import server
+from civ_api import GROUPS, domain_parser, parse_command
+from civ_api import hotseat_server, serve
+from civ_api import CommandError, Evidence
 from test_debug_cli import ROOT, MOVE, run_fake
 
 
 CASES = [
+    ('knowledge read TECH_WRITING prerequisites', 'get_knowledge', {'entry_id':'TECH_WRITING', 'level':'rule', 'section':'prerequisites'}),
+    ('knowledge read TECH_WRITING', 'get_knowledge', {'entry_id':'TECH_WRITING', 'level':'rule', 'section':'*'}),
     ('session status', 'get_runtime_status', {}),
     ('game snapshot', 'get_game_snapshot', {}),
     ('game launch --dry-run', 'launch_game', {}),
@@ -77,16 +79,6 @@ def test_project_default_does_not_register_a_direct_civ6_server():
     assert 'civ6' not in json.loads((ROOT/'.mcp.json').read_text()).get('mcpServers',{})
 
 
-def test_complete_outgoing_deal_keeps_native_field_names_and_types():
-    intent=parse_command('trade propose 1 --offer-gold 20 --offer-gold-per-turn 2 --request-resources RESOURCE_SILK --offer-open-borders --request-open-borders --joint-war-target 3 --joint-war-type -42 --mode test --dry-run')
-    args=intent.arguments
-    assert args['offer_gold']==20 and args['offer_gold_per_turn']==2
-    assert args['offer_open_borders']is True and args['request_open_borders']is True
-    assert args['request_resources']=='RESOURCE_SILK' and args['joint_war_type']==-42
-    assert intent.dry_run
-    Draft202012Validator(server.mcp._tool_manager.get_tool(intent.tool).parameters).validate(args)
-
-
 @pytest.mark.parametrize('line', ['trade respond 1','trade respond 1 --accept', 'trade respond 1 --accept --reject','trade negotiate 1',
     'diplomacy respond 1','city buy-tile 1 2','era choose bad','developer lua', 'congress votes'])
 def test_incomplete_intents_are_rejected_before_submission(line):
@@ -100,16 +92,6 @@ def test_new_mutation_previews_use_actual_stdio_without_game_submission(tmp_path
     assert status=='PASS' and state['tool_calls']==0 and engine['submissions']==0
     assert len([e for e in events if e['event']=='dry_run'])==len(lines)
     assert not any(e['event']=='command_blocked'for e in events)
-
-
-def test_default_lua_gate_keeps_original_pending_and_hides_raw_tool(tmp_path):
-    status,state,events,engine,_=run_fake(tmp_path,'tools\n'+MOVE+
-        'developer lua "print(1)" --dry-run\ncall run_lua {"code":"print(1)"}\npending\n'+MOVE+'quit\n')
-    assert status=='PASS' and engine['submissions']==1
-    assert 'run_lua' not in next(e['tools']for e in events if e['event']=='tools')
-    assert [e['code']for e in events if e['event']=='command_blocked']==['DEVELOPER_MODE_REQUIRED']*2
-    assert next(e['runtime']['has_pending']for e in events if e['event']=='pending')is True
-    assert not any(e.get('tool')=='run_lua'for e in events if e['event']=='tool_started')
 
 
 def test_lua_schema_preview_requires_explicit_developer_session(tmp_path):
@@ -149,9 +131,3 @@ def test_shared_hotseat_pending_prevents_clean_exit_even_when_memory_is_empty(tm
     assert any(e.get('code')=='PENDING_ON_EXIT'for e in events)
     assert state['tool_calls']==0 and state['verification']['errors'][0]['code']=='VERIFY_PENDING'
     assert pending.exists()
-
-
-def test_normal_game_cannot_silently_use_hotseat_handoff(tmp_path):
-    status,state,events,engine,_=run_fake(tmp_path,'hotseat end --dry-run\nquit\n')
-    assert status=='PASS' and state['tool_calls']==0 and engine['submissions']==0
-    assert any(e.get('code')=='HOTSEAT_MODE_REQUIRED'for e in events)

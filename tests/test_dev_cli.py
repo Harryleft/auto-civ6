@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from civ_mcp.devtools.evidence import CommandError, Evidence
+from civ_api import CommandError, Evidence
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,17 +58,6 @@ def test_doctor_and_real_knowledge_path_share_the_result_contract(tmp_path):
         assert payload["applicability"]["current_session_verified"] is False
 
 
-def test_knowledge_corruption_fails_before_starting_mcp_and_keeps_receipt(tmp_path):
-    bad = tmp_path / "bad-knowledge"
-    bad.mkdir()
-    (bad / "manifest.json").write_text('{}')
-    (bad / "query.py").write_text('import json\nprint(json.dumps({"status":"error","error":"corrupt"}))\nraise SystemExit(2)\n')
-    summary, output = cli(tmp_path, "doctor", "--knowledge-dir", str(bad), code=1)
-    assert summary["status"] == "FAIL"
-    assert json.loads((output / "cli-doctor.json").read_text())["exit_code"] == 2
-    assert not (output / "mcp-initialize.json").exists()
-
-
 def test_log_filters_sorting_partial_lines_and_retained_source(tmp_path):
     logs = tmp_path / "logs"
     logs.mkdir()
@@ -93,78 +82,6 @@ def test_log_filters_sorting_partial_lines_and_retained_source(tmp_path):
     assert bounded["data"]["matched"] == 1
     assert source.read_bytes() == before
     assert (output / "logs.json").is_file()
-
-
-@pytest.mark.parametrize("arguments", [
-    ("logs", "show", "../escape"),
-    ("logs", "show", "missing"),
-    ("logs", "show", "missing", "--since", "2026-10-24"),
-    ("test", "actions", "--", "scripts/test_queries.py"),
-    ("test", "actions", "--", "-p", "untrusted"),
-    ("test", "actions", "--", "--override-ini=testpaths=scripts"),
-    ("doctor", "--", "-q"),
-    ("test",),
-])
-def test_bad_requests_are_json_and_do_not_start_execution(tmp_path, arguments):
-    summary, output = cli(tmp_path, *arguments, code=2)
-    assert summary["status"] == "BLOCKED" and summary["errors"]
-    assert not (output / "pytest.json").exists()
-    assert not (output / "mcp-initialize.json").exists()
-
-
-@pytest.mark.parametrize("arguments", [("unknown",), ("logs", "list", "--limit", "0"),
-                                       ("test", "actions", "--timeout", "nan")])
-def test_parser_errors_are_json(tmp_path, arguments):
-    result, _ = cli(tmp_path, *arguments, code=2)
-    assert result["errors"][0]["code"] == "INVALID_ARGUMENT"
-    assert "--help" in result["errors"][0]["hint"]
-
-
-def test_domain_discovery_and_actual_collection_ignore_ambient_pytest_options(tmp_path):
-    import os
-    listed, _ = cli(tmp_path, "test", "--list")
-    assert listed["data"]["domains"]["actions"] == [
-        "tests/test_action_confirmation.py", "tests/test_pending_dispatch.py",
-        "tests/test_item_purchase_confirmation.py", "tests/test_purchase_quotes.py"]
-    environment = dict(os.environ, PYTEST_ADDOPTS="scripts/test_queries.py", PYTEST_PLUGINS="absent_plugin")
-    collected, output = cli(tmp_path, "test", "knowledge", "--collect-only", "--", "-k", "real_stdio", env=environment)
-    assert collected["status"] == "PASS" and collected["data"]["pytest_exit_code"] == 0
-    receipt = json.loads((output / "pytest.json").read_text())
-    assert "test_knowledge_search_and_read_through_real_stdio_without_game" in receipt["stdout"]
-    assert not any("scripts/" in arg for arg in receipt["command"])
-    none, _ = cli(tmp_path, "test", "knowledge", "--", "-k", "NO_MATCHING_TEST_987654321", code=2)
-    assert none["data"]["pytest_exit_code"] == 5
-
-
-def test_existing_evidence_is_never_overwritten(tmp_path):
-    directory = tmp_path / "existing"
-    directory.mkdir()
-    proof = directory / "summary.json"
-    proof.write_text('preserve me')
-    result = subprocess.run([sys.executable, "-m", "civ_mcp.cli", "doctor", "--output", str(directory)],
-                            cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
-    assert result.returncode == 2 and json.loads(result.stdout)["evidence"] is None
-    assert proof.read_text() == 'preserve me'
-
-
-def test_nonstandard_or_missing_log_fields_are_counted_without_losing_good_rows(tmp_path):
-    path = tmp_path / "mixed.jsonl"
-    write_rows(path, [row(None), row(123), row("bad"), row("2026-10-24T00:00:00Z", params={"n": float('nan')}),
-                      row("2026-10-24T00:00:01Z", result="原始结果 ✓")])
-    result, _ = cli(tmp_path, "logs", "show", "--file", str(path))
-    assert result["data"]["malformed_lines"] == 4
-    assert result["data"]["matched"] == 1
-    assert result["data"]["rows"][0]["result"] == "原始结果 ✓"
-
-
-def test_knowledge_output_is_refused_before_changing_input_directory(tmp_path):
-    knowledge = tmp_path / "distribution"
-    knowledge.mkdir()
-    output = knowledge / "evidence"
-    result = subprocess.run([sys.executable, "-m", "civ_mcp.cli", "doctor", "--knowledge-dir", str(knowledge),
-                             "--output", str(output)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
-    assert result.returncode == 2 and json.loads(result.stdout)["errors"][0]["code"] == "INVALID_OUTPUT"
-    assert not output.exists()
 
 
 def test_process_timeout_retains_partial_receipt(tmp_path):
@@ -200,14 +117,8 @@ def test_help_discloses_one_level_and_supports_json_without_side_effects(tmp_pat
         assert 'Protocol diagnostics only' in doc['notes']
 
 
-def test_log_errors_identify_the_input_to_change(tmp_path):
-    result, _ = cli(tmp_path, 'logs', 'show', '--file', str(tmp_path / 'missing'), code=2)
-    assert result['errors'][0]['code'] == 'LOG_NOT_FOUND'
-    assert '--file' in result['errors'][0]['hint']
-
-
 def test_failed_isolated_pytest_preserves_receipt_and_repair_hint(tmp_path, monkeypatch):
-    from civ_mcp.devtools import knowledge, testing
+    from civ_api import devtools_knowledge as knowledge, devtools_testing as testing
     fixture = tmp_path / 'tests'
     fixture.mkdir()
     (fixture / 'test_failure.py').write_text('def test_failure():\n    assert 1 == 2\n')

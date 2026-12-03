@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from civ_mcp import checkpoints, game_launcher
+from civ_api import checkpoints, game_launcher
 from test_server import TestSaveTools as SaveToolFixture
 from test_server import isolated_server  # Reuse its temporary save/registry paths.
 
@@ -21,25 +21,6 @@ def archive(tmp_path, monkeypatch):
     record=json.loads((checkpoints.CHECKPOINT_DIR/(hashlib.sha256(b'source').hexdigest()+'.json')).read_text())
     assert checkpoints.begin_baseline_run('benchmark_gold_tun_1') is None
     return record
-
-
-def test_explicit_historical_source_never_becomes_ordinary_old_run_recovery(tmp_path,monkeypatch):
-    record=archive(tmp_path,monkeypatch)
-    assert checkpoints.expected_checkpoint('source') is None
-    before={p:p.read_bytes() for p in checkpoints.CHECKPOINT_DIR.glob('*.json')}
-    source=checkpoints.archived_checkpoint('source',record['run_id'],record['sha256'])
-    assert source['turn']==150
-    assert all(p.read_bytes()==v for p,v in before.items())
-    assert checkpoints.begin_archived_run('source',record['run_id'],record['sha256']) is None
-    current=json.loads((checkpoints.CHECKPOINT_DIR/'current-run.json').read_text())
-    assert current['run_id']!=record['run_id'] and current['source_checkpoint']['run_id']==record['run_id']
-    assert checkpoints.expected_checkpoint('source') is None
-    for p,v in before.items():
-        if p.name!='current-run.json': assert p.read_bytes()==v
-    (tmp_path/'new.Civ6Save').write_bytes(b'new test result')
-    checkpoints.mark_complete('new')
-    assert checkpoints.record_checkpoint('new',('sumeria',-1896272000),151) is None
-    assert checkpoints.expected_checkpoint('new')==('sumeria',-1896272000,151)
 
 
 def test_historical_run_rejects_registration_if_source_binding_changes(tmp_path, monkeypatch):

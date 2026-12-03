@@ -1,11 +1,10 @@
-"""Overview domain — Lua builders and parsers."""
-
 from __future__ import annotations
 
 import re
 
 from civ_mcp.observation import Observation
 from civ_mcp.lua._helpers import SENTINEL, _int
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua.models import (
     GameOverStatus,
     GameOverview,
@@ -16,11 +15,11 @@ from civ_mcp.lua.models import (
 
 
 def build_overview_query() -> str:
-    return """
+    return LUA_JSON + r"""
+local rows,emit=rowSink()
 local id = Game.GetLocalPlayer()
 local p = Players[id]
 local cfg = PlayerConfigurations[id]
--- Optional native identity must not make the existing overview unavailable.
 local civilizationType, leaderType = "", ""
 pcall(function()
     local value = cfg:GetCivilizationTypeName()
@@ -55,13 +54,10 @@ for i, u in p:GetUnits():Members() do
 end
 local myScore = p:GetScore()
 local favor = p:GetFavor()
--- 使用原生净收益，包含城墙、奇观加成和外交惩罚。
 local favorPerTurn = p:GetFavorPerTurn()
 local pDiplo = p:GetDiplomacy()
-print(Game.GetCurrentGameTurn() .. "|" .. id .. "|" .. Locale.Lookup(cfg:GetCivilizationShortDescription()):gsub("|", "/") .. "|" .. Locale.Lookup(cfg:GetLeaderName()):gsub("|", "/") .. "|" .. string.format("%.1f", tr:GetGoldBalance()) .. "|" .. string.format("%.1f", tr:GetGoldYield() - tr:GetTotalMaintenance()) .. "|" .. string.format("%.1f", te:GetScienceYield()) .. "|" .. string.format("%.1f", cu:GetCultureYield()) .. "|" .. string.format("%.1f", re:GetFaithBalance()) .. "|" .. techName .. "|" .. civicName .. "|" .. nCities .. "|" .. nUnits .. "|" .. myScore .. "|" .. favor .. "|" .. favorPerTurn .. "|" .. totalPop .. "|" .. string.format("%.1f", tr:GetGoldYield()) .. "|" .. string.format("%.1f", tr:GetTotalMaintenance()))
-print("IDENTITY|" .. id .. "|" .. civilizationType .. "|" .. leaderType)
--- These scores are already weighted by the engine. Keep GetScore above intact;
--- a complete category set explains native aggregate refresh differences.
+emit("OVERVIEW", Game.GetCurrentGameTurn(), id, Locale.Lookup(cfg:GetCivilizationShortDescription()):gsub("|", "/"), Locale.Lookup(cfg:GetLeaderName()):gsub("|", "/"), tonumber(string.format("%.1f", tr:GetGoldBalance())), tonumber(string.format("%.1f", tr:GetGoldYield() - tr:GetTotalMaintenance())), tonumber(string.format("%.1f", te:GetScienceYield())), tonumber(string.format("%.1f", cu:GetCultureYield())), tonumber(string.format("%.1f", re:GetFaithBalance())), techName, civicName, nCities, nUnits, myScore, favor, favorPerTurn, totalPop, tonumber(string.format("%.1f", tr:GetGoldYield())), tonumber(string.format("%.1f", tr:GetTotalMaintenance())))
+emit("IDENTITY", id, civilizationType, leaderType)
 local categoryCount = 0
 local categoriesOK = pcall(function()
     for row in GameInfo.ScoringCategories() do
@@ -72,16 +68,16 @@ local categoriesOK = pcall(function()
             assert(type(value) == "number" and value >= 0 and value % 1 == 0)
             local name = row.CategoryType
             pcall(function() name = Locale.Lookup(row.Name or row.CategoryType) end)
-            print("SCORECATEGORY|" .. row.CategoryType .. "|" .. tostring(name):gsub("[|\\r\\n]", "/") .. "|" .. row.Multiplier .. "|" .. value)
+            emit("SCORECATEGORY", row.CategoryType, tostring(name):gsub("[|\\r\\n]", "/"), row.Multiplier, value)
             categoryCount = categoryCount + 1
         end
     end
 end)
-print("SCORECATEGORIES|" .. (categoriesOK and tostring(categoryCount) or "unknown") .. "|" .. Game.GetCurrentGameTurn() .. "|" .. id)
+emit("SCORECATEGORIES", categoriesOK and categoryCount or nil, Game.GetCurrentGameTurn(), id)
 for i = 0, 62 do
     if i ~= id and Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() and pDiplo:HasMet(i) then
         local oCfg = PlayerConfigurations[i]
-        print("RANK|" .. i .. "|" .. Locale.Lookup(oCfg:GetCivilizationShortDescription()):gsub("|", "/") .. "|" .. Players[i]:GetScore())
+        emit("RANK", i, Locale.Lookup(oCfg:GetCivilizationShortDescription()):gsub("|", "/"), Players[i]:GetScore())
     end
 end
 local pVis = PlayersVisibility[id]
@@ -94,7 +90,7 @@ for i = 0, totalPlots - 1 do
         if pVis:IsRevealed(plot:GetX(), plot:GetY()) then revLand = revLand + 1 end
     end
 end
-print("EXPLORE|" .. revLand .. "|" .. totalLand)
+emit("EXPLORE", revLand, totalLand)
 local nMajors = 0
 local nReligions = 0
 for i = 0, 62 do
@@ -109,13 +105,13 @@ for i = 0, 62 do
                 if rEntry then rName = Locale.Lookup(rEntry.Name) end
                 local oCfg = PlayerConfigurations[i]
                 local civName = Locale.Lookup(oCfg:GetCivilizationShortDescription())
-                print("REL|" .. i .. "|" .. civName .. "|" .. rName)
+                emit("REL", i, civName, rName)
             end
         end
     end
 end
 local maxRel = math.floor(nMajors / 2) + 1
-print("RELSLOTS|" .. nReligions .. "|" .. maxRel)
+emit("RELSLOTS", nReligions, maxRel)
 local eraManager = Game.GetEras()
 local eraIdx = eraManager:GetCurrentEra()
 local eraEntry = GameInfo.Eras[eraIdx]
@@ -123,7 +119,6 @@ local eraName = eraEntry and Locale.Lookup(eraEntry.Name) or "Unknown"
 local eraScore = eraManager:GetPlayerCurrentScore(id)
 local darkThresh = eraManager:GetPlayerDarkAgeThreshold(id)
 local goldenThresh = eraManager:GetPlayerGoldenAgeThreshold(id)
--- Score thresholds apply to the next era; read the current age separately.
 local age = "unknown"
 pcall(function()
     local heroic = eraManager:HasHeroicGoldenAge(id)
@@ -137,9 +132,9 @@ pcall(function()
         else age = "Normal" end
     end
 end)
-print("ERA|" .. eraName .. "|" .. eraScore .. "|" .. darkThresh .. "|" .. goldenThresh .. "|" .. age)
+emit("ERA", eraName, eraScore, darkThresh, goldenThresh, age)
 local maxTurns = GameConfiguration.GetValue("GAME_MAX_TURNS") or 0
-print("MAXTURNS|" .. maxTurns)
+emit("MAXTURNS", maxTurns)
 local diffName = "Unknown"
 pcall(function()
     local diffHash = PlayerConfigurations[id]:GetHandicapTypeID()
@@ -150,7 +145,7 @@ pcall(function()
         end
     end
 end)
-print("DIFFICULTY|" .. diffName)
+emit("DIFFICULTY", diffName)
 local ubParts = {}
 for name, count in pairs(unitCounts) do
     table.insert(ubParts, name .. ":" .. count)
@@ -158,14 +153,14 @@ end
 table.sort(ubParts, function(a, b)
     return tonumber(a:match(":(%d+)$")) > tonumber(b:match(":(%d+)$"))
 end)
-print("UNITBREAKDOWN|" .. table.concat(ubParts, ",") .. "|" .. unitMaint)
+emit("UNITBREAKDOWN", A(ubParts), unitMaint)
 pcall(function()
     local gsIdx = Game.GetGameSpeedType()
     local gsRow = GameInfo.GameSpeeds[gsIdx]
     if gsRow then
         local gsName = Locale.Lookup(gsRow.Name)
         local gsMult = gsRow.CostMultiplier or 100
-        print("SPEED|" .. gsRow.GameSpeedType .. "|" .. gsName .. "|" .. gsMult)
+        emit("SPEED", gsRow.GameSpeedType, gsName, gsMult)
     end
 end)
 local vtypes = {"VICTORY_TECHNOLOGY", "VICTORY_CONQUEST", "VICTORY_CULTURE", "VICTORY_RELIGIOUS", "VICTORY_DIPLOMATIC"}
@@ -178,15 +173,20 @@ for _, vt in ipairs(vtypes) do
     end
 end
 if #vEnabled < #vtypes then
-    print("VENABLED|" .. table.concat(vEnabled, ","))
+    emit("VENABLED", A(vEnabled))
 end
+print("OVERVIEW_JSON|"..encode({schema_version=1,rows=rows}))
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
 
-def _gameover_check_lua() -> str:
-    """Read the official winning-team/type tuple in either native context."""
-    return r'''
+def build_gameover_check() -> str:
+    return LUA_JSON + r'''
+local rows,emit=rowSink()
+local function done()
+    print("GAME_OVER|"..encode({schema_version=1,rows=rows}))
+    print("{SENTINEL}")
+end
 local winTeam, victorySelector = nil, nil
 pcall(function() winTeam, victorySelector = Game.GetWinningTeam() end)
 local me = Game.GetLocalPlayer()
@@ -200,17 +200,17 @@ local function integer(value)
 end
 if not integer(winTeam) or winTeam < 0 then
     if not meAlive then
-        print("GAME_OVER|DEFEAT|Unknown|Elimination|dead|Unknown|-1")
+        emit("GAME_OVER", "DEFEAT", "Unknown", "Elimination", "dead", "Unknown", -1)
     else
         local curTurn, maxTurns = Game.GetCurrentGameTurn(), 0
         pcall(function() maxTurns = Game.GetMaxTurns() or 0 end)
         if maxTurns > 0 and curTurn >= maxTurns then
-            print("GAME_OVER|DEFEAT|Unknown|TurnLimit|alive|Unknown|-1")
+            emit("GAME_OVER", "DEFEAT", "Unknown", "TurnLimit", "alive", "Unknown", -1)
         else
-            print("GAME_ACTIVE")
+            emit("GAME_ACTIVE")
         end
     end
-    print("{SENTINEL}")
+    done()
     return
 end
 local victoryType = "Unknown"
@@ -234,254 +234,171 @@ for i = 0, 62 do
         break
     end
 end
--- A displayed teammate is not the local player; result belongs to the team.
 local isDefeat = Players[me]:GetTeam() ~= winTeam
-print("GAME_OVER|" .. (isDefeat and "DEFEAT" or "VICTORY") .. "|" .. winnerName .. "|" .. victoryType
-    .. "|" .. (meAlive and "alive" or "dead") .. "|" .. winnerLeader .. "|" .. winnerId)
-print("{SENTINEL}")
+emit("GAME_OVER", isDefeat and "DEFEAT" or "VICTORY", winnerName, victoryType, meAlive and "alive" or "dead", winnerLeader, winnerId)
+done()
 '''.replace("{SENTINEL}", SENTINEL)
 
 
-def build_gameover_check_gamecore() -> str:
-    """Read-only GameCore fallback; uses the same official outcome facts."""
-    return _gameover_check_lua()
+build_gameover_check_gamecore = build_gameover_check
 
 
-def build_gameover_check() -> str:
-    """InGame outcome query; progress estimates never establish victory type."""
-    return _gameover_check_lua()
+def _gameover_rows(lines: list[str], *, strict: bool = False) -> list[list]:
+    selected = lines if strict else [
+        line for line in lines if line == SENTINEL or line.startswith("GAME_OVER|{")
+    ]
+    return decode_rows(selected, "GAME_OVER")
+
+
+def _gameover_status(fields: list) -> GameOverStatus:
+    return GameOverStatus(
+        is_game_over=True, is_defeat=fields[1] == "DEFEAT", winner_name=fields[2],
+        winner_leader=fields[5], victory_type=fields[3], player_alive=fields[4] == "alive",
+    )
 
 
 def parse_gameover_response(lines: list[str]) -> GameOverStatus | None:
-    """Parse game-over check response. Returns None if game is still active."""
-    game_over_line = None
-
-    for line in lines:
-        if line == "GAME_ACTIVE":
+    game_over = None
+    for fields in _gameover_rows(lines):
+        if fields == ["GAME_ACTIVE"]:
             return None
-        if line.startswith("GAME_OVER|"):
-            game_over_line = line
+        if fields and fields[0] == "GAME_OVER":
+            game_over = fields
+    return _gameover_status(game_over) if game_over else None
 
-    if not game_over_line:
-        return None
 
-    parts = game_over_line.split("|")
-    victory_type = parts[3] if len(parts) > 3 else "Unknown"
-    winner_name = parts[2] if len(parts) > 2 else "Unknown"
-
-    return GameOverStatus(
-        is_game_over=True,
-        is_defeat=parts[1] == "DEFEAT",
-        winner_name=winner_name,
-        winner_leader=parts[5] if len(parts) > 5 else "Unknown",
-        victory_type=victory_type,
-        player_alive=parts[4] == "alive" if len(parts) > 4 else True,
-    )
+def _valid_gameover(fields: list) -> bool:
+    valid = (len(fields) == 7 and fields[0] == "GAME_OVER"
+             and fields[1] in {"VICTORY", "DEFEAT"} and bool(fields[2])
+             and bool(fields[3]) and fields[4] in {"alive", "dead"} and bool(fields[5]))
+    if valid:
+        try:
+            valid = -1 <= int(fields[6]) <= 63
+        except (ValueError, TypeError):
+            valid = False
+    return valid
 
 
 def observe_gameover_response(lines: list[str]) -> Observation[GameOverStatus | None]:
-    """Only one complete native outcome row can certify active/terminal state."""
-    if lines == ["GAME_ACTIVE"]:
+    unknown = Observation(None, ("Game outcome unknown: missing, malformed or conflicting native outcome",))
+    try:
+        rows = _gameover_rows(lines, strict=True)
+    except (TypeError, ValueError):
+        return unknown
+    if rows == [["GAME_ACTIVE"]]:
         return Observation(None)
-    valid = len(lines) == 1
-    fields = lines[0].split("|") if valid else []
-    valid = (valid and len(fields) in (6, 7) and fields[0] == "GAME_OVER"
-             and fields[1] in {"VICTORY", "DEFEAT"} and bool(fields[2])
-             and bool(fields[3]) and fields[4] in {"alive", "dead"} and bool(fields[5]))
-    if valid and len(fields) == 7:
-        try:
-            winner = int(fields[6])
-            valid = -1 <= winner <= 63
-        except ValueError:
-            valid = False
-    if not valid:
-        return Observation(None, ("Game outcome unknown: missing, malformed or conflicting native outcome",))
-    return Observation(parse_gameover_response(lines))
+    if len(rows) != 1 or not _valid_gameover(rows[0]):
+        return unknown
+    return Observation(_gameover_status(rows[0]))
+
+
+_MAIN_FIELDS = (
+    ("turn", int), ("player_id", int), ("civ_name", lambda value: value),
+    ("leader_name", lambda value: value), ("gold", float), ("gold_per_turn", float),
+    ("science_yield", float), ("culture_yield", float), ("faith", float),
+    ("current_research", lambda value: value), ("current_civic", lambda value: value),
+    ("num_cities", int), ("num_units", int), ("score", int),
+    ("diplomatic_favor", int), ("favor_per_turn", _int), ("total_population", int),
+    ("gold_income", float), ("total_maintenance", float),
+)
 
 
 def parse_overview_response(lines: list[str]) -> GameOverview:
-    if not lines:
+    records = decode_rows(lines, "OVERVIEW_JSON")
+    if not records:
         raise ValueError("Empty overview response")
-    parts = lines[0].split("|")
-    if len(parts) < 14:
-        raise ValueError(
-            f"Overview response has {len(parts)} fields, expected >=14: {lines[0]}"
-        )
-    rankings: list[ScoreEntry] = []
-    explored_land = 0
-    total_land = 0
-    religions_founded = 0
-    religions_max = 0
-    our_religion: str | None = None
-    founded_religions: list[ReligionInfo] = []
-    era_name = ""
-    current_age = None
-    era_score = 0
-    era_dark_threshold = 0
-    era_golden_threshold = 0
-    max_turns = 0
-    difficulty = ""
-    unit_breakdown: dict[str, int] | None = None
-    unit_maintenance = 0
-    game_speed = ""
-    game_speed_name = ""
-    speed_cost_multiplier = 100
-    enabled_victories: set[str] = set()
-    score_categories: list[ScoreCategory] = []
-    category_markers: list[list[str]] = []
+    parts = records[0][1:]
+    if len(parts) != len(_MAIN_FIELDS):
+        raise ValueError(f"Overview response has {len(parts)} fields, expected {len(_MAIN_FIELDS)}: {lines[0]}")
+    values = {
+        "unit_maintenance": 0, "unit_breakdown": None,
+        "explored_land": 0, "total_land": 0, "religions_founded": 0,
+        "religions_max": 0, "our_religion": None, "era_name": "",
+        "current_age": None, "era_score": 0, "era_dark_threshold": 0,
+        "era_golden_threshold": 0, "max_turns": 0, "difficulty": "",
+        "game_speed": "", "game_speed_name": "", "speed_cost_multiplier": 100,
+        "enabled_victories": set(),
+    }
+    values.update({name: convert(parts[index]) for index, (name, convert) in enumerate(_MAIN_FIELDS)})
+    player_id = values["player_id"]
+    rankings, founded_religions, score_categories = [], [], []
+    category_markers, identity_count = [], 0
     categories_valid = True
-    player_id_parsed = int(parts[1])
     civilization_type = leader_type = None
-    identity_count = 0
-    for line in lines[1:]:
-        if line.startswith("IDENTITY|"):
-            identity = line.split("|")
-            if len(identity) > 1 and identity[1] == str(player_id_parsed):
+    for p in records[1:]:
+        tag = p[0]
+        if tag == "IDENTITY":
+            if len(p) > 1 and str(p[1]) == str(player_id):
                 identity_count += 1
-            if len(identity) == 4 and identity[1] == str(player_id_parsed):
-                civilization_type = identity[2] if re.fullmatch(r"CIVILIZATION_[A-Z0-9_]+", identity[2]) else None
-                leader_type = identity[3] if re.fullmatch(r"LEADER_[A-Z0-9_]+", identity[3]) else None
-        elif line.startswith("SCORECATEGORY|"):
-            cp = line.split("|")
+            if len(p) == 4 and str(p[1]) == str(player_id):
+                civilization_type = p[2] if isinstance(p[2], str) and re.fullmatch(r"CIVILIZATION_[A-Z0-9_]+", p[2]) else None
+                leader_type = p[3] if isinstance(p[3], str) and re.fullmatch(r"LEADER_[A-Z0-9_]+", p[3]) else None
+        elif tag == "SCORECATEGORY":
             try:
-                if len(cp) != 5 or not cp[1].isidentifier() or not cp[2].strip():
+                if (len(p) != 5 or not isinstance(p[1], str) or not p[1].isidentifier()
+                        or not isinstance(p[2], str) or not p[2].strip()):
                     raise ValueError("Malformed category")
-                category = ScoreCategory(cp[1], cp[2], int(cp[3]), int(cp[4]))
-                if (
-                    category.multiplier <= 0 or category.score < 0
-                    or any(c.category_type == category.category_type for c in score_categories)
-                ):
+                category = ScoreCategory(p[1], p[2], int(p[3]), int(p[4]))
+                if (category.multiplier <= 0 or category.score < 0
+                        or any(c.category_type == category.category_type for c in score_categories)):
                     raise ValueError("Invalid or duplicate category")
                 score_categories.append(category)
-            except ValueError:
+            except (TypeError, ValueError):
                 categories_valid = False
-        elif line.startswith("SCORECATEGORIES|"):
-            category_markers.append(line.split("|"))
-        elif line.startswith("RANK|"):
-            rp = line.split("|")
-            if len(rp) >= 4:
-                rankings.append(
-                    ScoreEntry(
-                        player_id=int(rp[1]),
-                        civ_name=rp[2],
-                        score=int(rp[3]),
-                    )
-                )
-        elif line.startswith("EXPLORE|"):
-            ep = line.split("|")
-            if len(ep) >= 3:
-                explored_land = int(ep[1])
-                total_land = int(ep[2])
-        elif line.startswith("REL|"):
-            rp = line.split("|")
-            if len(rp) >= 4:
-                ri = ReligionInfo(
-                    player_id=int(rp[1]),
-                    civ_name=rp[2],
-                    religion_name=rp[3],
-                )
-                founded_religions.append(ri)
-                if int(rp[1]) == player_id_parsed:
-                    our_religion = rp[3]
-        elif line.startswith("RELSLOTS|"):
-            rp = line.split("|")
-            if len(rp) >= 3:
-                religions_founded = int(rp[1])
-                religions_max = int(rp[2])
-        elif line.startswith("ERA|"):
-            ep = line.split("|")
-            if len(ep) >= 5:
-                era_name = ep[1]
-                era_score = int(ep[2])
-                era_dark_threshold = int(ep[3])
-                era_golden_threshold = int(ep[4])
-                if len(ep) >= 6 and ep[5] in {"Normal", "Golden", "Heroic", "Dark"}:
-                    current_age = ep[5]
-        elif line.startswith("MAXTURNS|"):
-            ep = line.split("|")
-            if len(ep) >= 2:
-                max_turns = int(ep[1])
-        elif line.startswith("DIFFICULTY|"):
-            difficulty = line.split("|", 1)[1]
-        elif line.startswith("SPEED|"):
-            sp = line.split("|")
-            if len(sp) >= 4:
-                game_speed = sp[1]
-                game_speed_name = sp[2]
-                try:
-                    speed_cost_multiplier = int(sp[3])
-                except ValueError:
-                    pass
-        elif line.startswith("VENABLED|"):
-            enabled_victories = set(line.split("|", 1)[1].split(","))
-        elif line.startswith("UNITBREAKDOWN|"):
-            bp = line.split("|")
-            if len(bp) >= 3:
-                unit_breakdown = {}
-                for pair in bp[1].split(","):
-                    if ":" in pair:
-                        name, count = pair.rsplit(":", 1)
-                        try:
-                            unit_breakdown[name] = int(count)
-                        except ValueError:
-                            pass
-                try:
-                    unit_maintenance = int(bp[2])
-                except ValueError:
-                    pass
+        elif tag == "SCORECATEGORIES":
+            category_markers.append(p)
+        elif tag == "RANK" and len(p) >= 4:
+            rankings.append(ScoreEntry(int(p[1]), p[2], int(p[3])))
+        elif tag == "EXPLORE" and len(p) >= 3:
+            values["explored_land"], values["total_land"] = int(p[1]), int(p[2])
+        elif tag == "REL" and len(p) >= 4:
+            founded_religions.append(ReligionInfo(int(p[1]), p[2], p[3]))
+            if int(p[1]) == player_id:
+                values["our_religion"] = p[3]
+        elif tag == "RELSLOTS" and len(p) >= 3:
+            values["religions_founded"], values["religions_max"] = int(p[1]), int(p[2])
+        elif tag == "ERA" and len(p) >= 5:
+            values.update(era_name=p[1], era_score=int(p[2]), era_dark_threshold=int(p[3]),
+                          era_golden_threshold=int(p[4]))
+            if len(p) >= 6 and p[5] in {"Normal", "Golden", "Heroic", "Dark"}:
+                values["current_age"] = p[5]
+        elif tag == "MAXTURNS" and len(p) >= 2:
+            values["max_turns"] = int(p[1])
+        elif tag == "DIFFICULTY" and len(p) == 2:
+            values["difficulty"] = p[1]
+        elif tag == "SPEED" and len(p) >= 4:
+            values["game_speed"], values["game_speed_name"] = p[1], p[2]
+            try:
+                values["speed_cost_multiplier"] = int(p[3])
+            except (TypeError, ValueError):
+                pass
+        elif tag == "VENABLED":
+            enabled = p[1]
+            values["enabled_victories"] = set(enabled) if enabled else {""}
+        elif tag == "UNITBREAKDOWN" and len(p) >= 3:
+            values["unit_breakdown"] = {}
+            pairs = p[1]
+            for pair in pairs:
+                if ":" in pair:
+                    name, count = pair.rsplit(":", 1)
+                    try:
+                        values["unit_breakdown"][name] = int(count)
+                    except ValueError:
+                        pass
+            try:
+                values["unit_maintenance"] = int(p[2])
+            except (TypeError, ValueError):
+                pass
     try:
         (marker,) = category_markers
-        categories_valid = (
-            categories_valid and len(marker) == 4
-            and int(marker[1]) == len(score_categories) > 0
-            and int(marker[2]) == int(parts[0])
-            and int(marker[3]) == player_id_parsed
-        )
-    except (ValueError, IndexError):
+        categories_valid = (categories_valid and len(marker) == 4
+                            and int(marker[1]) == len(score_categories) > 0
+                            and int(marker[2]) == values["turn"] and int(marker[3]) == player_id)
+    except (TypeError, ValueError):
         categories_valid = False
     if identity_count != 1:
         civilization_type = leader_type = None
-    return GameOverview(
-        turn=int(parts[0]),
-        player_id=int(parts[1]),
-        civ_name=parts[2],
-        civilization_type=civilization_type,
-        leader_type=leader_type,
-        leader_name=parts[3],
-        gold=float(parts[4]),
-        gold_per_turn=float(parts[5]),
-        science_yield=float(parts[6]),
-        culture_yield=float(parts[7]),
-        faith=float(parts[8]),
-        current_research=parts[9],
-        current_civic=parts[10],
-        num_cities=int(parts[11]),
-        num_units=int(parts[12]),
-        score=int(parts[13]) if len(parts) > 13 else 0,
-        score_categories=score_categories if categories_valid else None,
-        diplomatic_favor=int(parts[14]) if len(parts) > 14 else 0,
-        favor_per_turn=_int(parts[15]) if len(parts) > 15 else 0,
-        total_population=int(parts[16]) if len(parts) > 16 else 0,
-        gold_income=float(parts[17]) if len(parts) > 17 else 0.0,
-        total_maintenance=float(parts[18]) if len(parts) > 18 else 0.0,
-        unit_maintenance=unit_maintenance,
-        unit_breakdown=unit_breakdown,
-        explored_land=explored_land,
-        total_land=total_land,
-        rankings=rankings if rankings else None,
-        religions_founded=religions_founded,
-        religions_max=religions_max,
-        our_religion=our_religion,
-        founded_religions=founded_religions if founded_religions else None,
-        era_name=era_name,
-        current_age=current_age,
-        era_score=era_score,
-        era_dark_threshold=era_dark_threshold,
-        era_golden_threshold=era_golden_threshold,
-        max_turns=max_turns,
-        difficulty=difficulty,
-        game_speed=game_speed,
-        game_speed_name=game_speed_name,
-        speed_cost_multiplier=speed_cost_multiplier,
-        enabled_victories=enabled_victories,
-    )
+    return GameOverview(**values, rankings=rankings or None,
+                        founded_religions=founded_religions or None,
+                        score_categories=score_categories if categories_valid else None,
+                        civilization_type=civilization_type, leader_type=leader_type)

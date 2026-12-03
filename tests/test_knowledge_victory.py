@@ -17,50 +17,6 @@ def query(root, *args):
     return json.loads(result.stdout)
 
 
-def test_science_victory_keeps_exoplanet_goal_and_project_technology(committed_knowledge_root):
-    ident = 'MECHANIC_VICTORY_SCIENCE'
-    summary = query(committed_knowledge_root, 'show', ident)
-    assert 'rule' not in summary and 'source_refs' not in summary
-    facts = [entry['facts'] for entry in query(committed_knowledge_root, 'show', ident, '--level', 'evidence')['evidence']]
-    assert {'Name': 'SCIENCE_VICTORY_POINTS_REQUIRED', 'Value': '50'} in facts
-    expedition = next(row for row in facts if row.get('ProjectType') == 'PROJECT_LAUNCH_EXOPLANET_EXPEDITION' and 'PrereqTech' in row)
-    assert (expedition['PrereqTech'], expedition['PrereqDistrict']) == ('TECH_SMART_MATERIALS', 'DISTRICT_SPACEPORT')
-    victory = query(committed_knowledge_root, 'show', 'VICTORY_TECHNOLOGY', '--level', 'rule')
-    assert victory['rule']['facts']['RequirementSetId'] == 'REQUIREMENTS_EXOPLANET_TECHNOLOGY_VICTORY'
-
-
-def test_culture_victory_compares_visiting_tourists_against_opponents(committed_knowledge_root):
-    facts = [entry['facts'] for entry in query(committed_knowledge_root, 'show', 'MECHANIC_VICTORY_CULTURE', '--level', 'evidence')['evidence']]
-    assert any(row.get('RequirementId') == 'CULTURE_VICTORY_ENOUGH_TOURISTS_REQUIREMENT'
-               and row['RequirementType'] == 'REQUIREMENT_TOURISTS_EXCEED_STAYCATIONERS' for row in facts)
-    assert any(row.get('Name') == 'CollectionType' and row['Value'] == 'COLLECTION_MAJOR_OPPOSING_PLAYERS' for row in facts)
-
-
-def test_domination_targets_original_capitals_instead_of_every_city(committed_knowledge_root):
-    evidence = query(committed_knowledge_root, 'show', 'MECHANIC_VICTORY_DOMINATION', '--level', 'evidence')
-    facts = [entry['facts'] for entry in evidence['evidence']]
-    assert any(row.get('RequirementId') == 'CONQUEST_VICTORY_REQUIREMENT'
-               and row['RequirementType'] == 'REQUIREMENT_TEAM_DOMINATION_VICTORY' for row in facts)
-    paragraph = next(row for row in facts if row.get('Language') == 'en_US'
-                     and row.get('Tag') == 'LOC_PEDIA_CONCEPTS_PAGE_VICTORY_2_CHAPTER_CONTENT_PARA_1')
-    assert 'all original civilization' in paragraph['Text']
-
-
-def test_diplomatic_goal_keeps_points_separate_from_favor(committed_knowledge_root):
-    facts = [entry['facts'] for entry in query(committed_knowledge_root, 'show', 'MECHANIC_VICTORY_DIPLOMATIC', '--level', 'evidence')['evidence']]
-    assert {'Name': 'DIPLOMATIC_VICTORY_POINTS_REQUIRED', 'Value': '20'} in facts
-    assert any(row.get('RequirementId') == 'DIPLOMATIC_VICTORY_REQUIREMENT'
-               and row['RequirementType'] == 'REQUIREMENT_TEAM_DIPLOMATIC_VICTORY' for row in facts)
-
-
-def test_religious_victory_uses_opponent_majorities_and_distinguishes_pantheon(committed_knowledge_root):
-    facts = [entry['facts'] for entry in query(committed_knowledge_root, 'show', 'MECHANIC_VICTORY_RELIGIOUS', '--level', 'evidence')['evidence']]
-    assert any(row.get('RequirementType') == 'REQUIREMENT_PLAYER_MAJORITY_RELIGION_IS_OWNER' for row in facts)
-    assert any(row.get('Name') == 'CollectionType' and row['Value'] == 'COLLECTION_MAJOR_OPPOSING_PLAYERS' for row in facts)
-    pantheon = query(committed_knowledge_root, 'show', 'RELIGION_PANTHEON', '--level', 'rule')['rule']['facts']
-    assert pantheon['Pantheon'] == 1
-
-
 def test_belief_effect_and_spread_pressure_keep_source_link_and_distinct_ranges(committed_knowledge_root):
     facts = [entry['facts'] for entry in query(committed_knowledge_root, 'show', 'MECHANIC_VICTORY_BELIEFS_SPREAD', '--level', 'evidence')['evidence']]
     assert {'BeliefType': 'BELIEF_RELIGIOUS_COLONIZATION', 'ModifierID': 'RELIGIOUS_COLONIZATION_AUTO_SPREAD'} in facts

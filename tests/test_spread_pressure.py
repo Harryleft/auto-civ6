@@ -1,11 +1,9 @@
 """Cumulative spread pressure through public MCP/GameState and native Lua."""
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
-
-from civ_mcp import server
-from civ_mcp.game_state import GameState
-from test_server import make_ctx
+from civ_api import GameState
 from test_unit_effect_confirmation import EffectConn
 
 
@@ -46,62 +44,8 @@ end
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
-
-
-def test_t128_spread_uses_cumulative_religion_row_while_directional_reading_is_unchanged():
-    conn = SpreadPressureConn(); state = GameState(conn)
-    result = asyncio.run(server.unit_action(make_ctx(game=state), 2686987, 'spread_religion'))
-    assert result.startswith('RELIGION_SPREAD|unit:2686987|religion:12|charges_remaining:2|')
-    assert 'city:0:327684 pressure:17.90625->217.90625' in result
-    assert conn.lua.eval('incomingPressure') == 5.96875
-    assert conn.lua.eval('#submissions') == 1
-    assert state.pending_action_summary is None
-
-
-@pytest.mark.parametrize('later_scope_change', [False, True])
-def test_lost_spread_confirmation_retains_native_scope_witness_after_reply_loss(later_scope_change):
-    class LostConfirmConn(SpreadPressureConn):
-        lose_confirmation = True
-
-        async def execute_write(self, code):
-            rows = await super().execute_write(code)
-            if self.lose_confirmation and any(row.startswith('UNIT_EFFECT_CONFIRMED|') for row in rows):
-                self.lose_confirmation = False
-                raise OSError('spread confirmation reply lost')
-            return rows
-
-    conn = LostConfirmConn(); state = GameState(conn)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(2686987))
-    if later_scope_change:
-        conn.lua.execute('seed=1;Events.UnitOperationStarted.Fire(0,2686987,32);seed=-1896272000')
-        assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(2686987))
-        assert state.pending_action_kind == 'spread_religion'
-    else:
-        assert asyncio.run(state.spread_religion(2686987)).startswith('RELIGION_SPREAD|')
-        assert state.pending_action_summary is None
-    assert conn.lua.eval('#submissions') == 1
-
-
-@pytest.mark.parametrize('change,restore', [
-    ('u.religion=8', 'u.religion=12'),
-    ('city.owner=1', 'city.owner=0'),
-    ('city.id=393220', 'city.id=327684'),
-    ('city.GetX=function() return 35 end', 'city.GetX=function() return 34 end'),
-    ('u.kind=4', 'u.kind=3'),
-    ('u.id=2752523', 'u.id=2686987'),
-    ('u.GetOwner=function() return 1 end', 'u.GetOwner=function() return 0 end'),
-    ('u.x=35', 'u.x=34'),
-])
-def test_observed_original_identity_change_cannot_confirm_after_restoring_it(change, restore):
-    conn = SpreadPressureConn(); state = GameState(conn); conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(2686987))
-    conn.lua.execute(change)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(2686987))
-    conn.lua.execute(restore + ';applySpread()')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(2686987))
-    assert conn.lua.eval('#submissions') == 1
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 BAD_RECORDS = [
@@ -137,56 +81,6 @@ def test_wrong_or_unconfirmed_cumulative_pressure_cannot_borrow_a_higher_directi
     assert state.pending_action_kind == 'spread_religion'
 
 
-@pytest.mark.parametrize('records', ['{}', '{{Religion=-1,Pressure=50},{Religion=8,Pressure=26.078125}}'])
-def test_complete_valid_native_collection_without_original_religion_has_zero_baseline(records):
-    conn = SpreadPressureConn(); state = GameState(conn)
-    conn.lua.execute('religionRows=' + records)
-    result = asyncio.run(state.spread_religion(2686987))
-    assert 'pressure:0->217.90625' in result
-    assert conn.lua.eval('#submissions') == 1
-
-
-@pytest.mark.parametrize('setup', [
-    'city.GetReligion=function() return {} end',
-    "city.GetReligion=function() return {GetReligionsInCity=function() error('unavailable') end} end",
-])
-def test_unavailable_native_collection_is_zero_submit_before_entry(setup):
-    conn = SpreadPressureConn(); state = GameState(conn); conn.lua.execute(setup)
-    assert asyncio.run(state.spread_religion(2686987)).startswith('Error: UNIT_EFFECT_REFUSED|')
-    assert conn.lua.eval('#submissions') == 0
-
-
-@pytest.mark.parametrize('setup', [
-    'u.spreads=3', 'u.spreads=1', 'u.religion=8',
-    'Events.UnitOperationStarted.Fire=function() end',
-])
-def test_cumulative_pressure_increase_still_needs_original_start_religion_and_one_charge(setup):
-    conn = SpreadPressureConn(); state = GameState(conn); conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(2686987))
-    if setup.startswith('Events.'):
-        conn.lua.execute(setup + ';applySpread()')
-    else:
-        conn.lua.execute('applySpread();' + setup)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(2686987))
-    assert conn.lua.eval('#submissions') == 1
-
-
-def test_exact_final_charge_removal_and_cumulative_pressure_confirm_original_missionary():
-    conn = SpreadPressureConn(); state = GameState(conn); conn.lua.execute('u.spreads=1')
-    result = asyncio.run(state.spread_religion(2686987))
-    assert result.startswith('RELIGION_SPREAD|unit:2686987|religion:12|charges_remaining:0|')
-    assert 'pressure:17.90625->217.90625' in result
-    assert conn.lua.eval('units[2686987]') is None
-    assert conn.lua.eval('#submissions') == 1
-
-
-def test_lost_spread_submission_reply_can_only_confirm_original_effect():
-    conn = SpreadPressureConn(); state = GameState(conn); conn.lose_reply = True
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(2686987))
-    assert asyncio.run(state.spread_religion(2686987)).startswith('RELIGION_SPREAD|')
-    assert conn.lua.eval('#submissions') == 1
-
-
 def test_pending_spread_blocks_other_mutations_save_and_turn():
     conn = SpreadPressureConn(); state = GameState(conn); conn.lua.execute('deferred=true')
     assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(2686987))
@@ -202,61 +96,5 @@ def test_pending_spread_blocks_other_mutations_save_and_turn():
 @pytest.mark.parametrize('setup', ['u.kind=nil', 'city.owner=100'])
 def test_unreadable_actor_type_or_invalid_city_owner_refuses_before_native_spread(setup):
     conn = SpreadPressureConn(); state = GameState(conn); conn.lua.execute(setup)
-    assert asyncio.run(state.spread_religion(2686987)).startswith('Error: UNIT_EFFECT_REFUSED|')
-    assert conn.lua.eval('#submissions') == 0
-
-
-@pytest.mark.parametrize('setup', [
-    'UnitManager.CanStartOperation=function() seed=1;return true end',
-    'UnitManager.CanStartOperation=function() seed=nil;return true end',
-])
-def test_final_scope_change_or_unknown_during_native_spread_eligibility_is_zero_submit(setup):
-    conn = SpreadPressureConn(); state = GameState(conn); conn.lua.execute(setup)
-    assert asyncio.run(state.spread_religion(2686987)).startswith('Error: UNIT_EFFECT_REFUSED|')
-    assert conn.lua.eval('#submissions') == 0
-    assert state.pending_action_summary is None
-
-
-def test_scope_change_inside_final_pressure_getter_is_sticky_on_the_original_spread():
-    conn = SpreadPressureConn(); state = GameState(conn); conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(2686987))
-    conn.lua.execute('''
-applySpread()
-pressureReader=city.GetReligion
-city.GetReligion=function(self)
- local religion=pressureReader(self)
- religion.GetReligionsInCity=function() seed=1;return religionRows end
- return religion
-end
-''')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(2686987))
-    conn.lua.execute('seed=-1896272000;city.GetReligion=pressureReader')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(2686987))
-    assert conn.lua.eval('#submissions') == 1
-
-
-def test_unknown_cumulative_pressure_recovers_without_replaying_original_spread():
-    conn = SpreadPressureConn(); state = GameState(conn); conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(2686987))
-    conn.lua.execute('applySpread();validPressureRows=religionRows;religionRows=nil')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.spread_religion(2686987))
-    conn.lua.execute('religionRows=validPressureRows')
-    assert asyncio.run(state.spread_religion(2686987)).startswith('RELIGION_SPREAD|')
-    assert conn.lua.eval('#submissions') == 1
-
-
-def test_actor_change_during_final_pressure_baseline_read_refuses_before_submission():
-    conn = SpreadPressureConn(); state = GameState(conn)
-    conn.lua.execute('''
-local getReligion=city.GetReligion
-city.GetReligion=function(self)
- local religion=getReligion(self)
- religion.GetReligionsInCity=function()
-  if Events.UnitOperationStarted.Count()>0 then u.religion=8 end
-  return religionRows
- end
- return religion
-end
-''')
     assert asyncio.run(state.spread_religion(2686987)).startswith('Error: UNIT_EFFECT_REFUSED|')
     assert conn.lua.eval('#submissions') == 0

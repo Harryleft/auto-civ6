@@ -1,4 +1,5 @@
 """Replay event ordering and evidence loss through the named CLI commands."""
+from civ_api import patch_runtime
 
 import asyncio
 import json
@@ -11,10 +12,10 @@ from lupa.lua51 import LuaRuntime
 from mcp.types import CallToolResult, TextContent
 import pytest
 
-from civ_mcp import checkpoints, game_launcher, game_lifecycle, server
-from civ_mcp.devtools.debug import DebugSession
-from civ_mcp.devtools.evidence import Evidence
-from civ_mcp.game_state import GameState
+from civ_api import checkpoints, game_launcher, game_lifecycle, server
+from civ_api import DebugSession
+from civ_api import Evidence
+from civ_api import GameState
 from test_end_turn import GameStateConn, clock
 from test_server import make_ctx
 from test_terminal_boundary_lua import SaveBoundaryConn, save_environment
@@ -251,7 +252,7 @@ def test_overwrite_fault_across_process_restart_and_recovery_cli(
     monkeypatch.setattr(game_launcher, "start_game", process_changed)
     monkeypatch.setattr(game_lifecycle, "is_in_frontend", in_menu)
     monkeypatch.setattr(game_lifecycle, "load_save_from_frontend_result", load_from_menu)
-    monkeypatch.setattr("civ_mcp.end_turn.read_turn_state", ready_turn)
+    patch_runtime(monkeypatch, "end_turn.read_turn_state", ready_turn)
 
     async def scenario():
         cli, events = debug(state, save_environment / "evidence")

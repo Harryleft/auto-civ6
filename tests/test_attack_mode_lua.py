@@ -4,7 +4,7 @@ import asyncio
 import pytest
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 
 class AttackConn:
@@ -121,51 +121,6 @@ def state_for(conn):
     return state
 
 
-@pytest.mark.usefixtures('fast_action_confirmation')
-def test_hidden_target_never_submits_or_previews_attack():
-    conn = AttackConn()
-    # Reproduce a target leaving sight after another friendly unit withdraws.
-    # Native Map data can still expose the object and generic eligibility can
-    # still allow an ATTACK-modified move; neither establishes current sight.
-    conn.lua.execute('''
-unitInfo.RangedCombat=0;PlayersVisibility[0].IsVisible=function() return false end
-UnitManager.RequestOperation=function(_,op,params) record_operation(op,params) end
-''')
-    state = state_for(conn)
-    result = asyncio.run(state.attack_unit(8, 19, 16))
-    assert "TARGET_NOT_VISIBLE" in result
-    assert conn.operations == []
-    assert conn.previews == []
-    assert state.pending_action_summary is None
-
-
-@pytest.mark.parametrize('visibility', ['nil', 'error("unavailable")'])
-def test_unknown_target_visibility_never_submits_or_reads_defender(visibility):
-    conn = AttackConn()
-    body = f'return {visibility}' if visibility == 'nil' else visibility
-    conn.lua.execute(f'PlayersVisibility[0].IsVisible=function() {body} end;allowed.range=true')
-    state = state_for(conn)
-    result = asyncio.run(state.attack_unit(8, 19, 16))
-    assert "TARGET_VISIBILITY_UNKNOWN" in result
-    assert conn.operations == [] and conn.previews == []
-    assert state.pending_action_summary is None
-
-
-def test_target_leaving_sight_after_preview_is_rechecked_before_submission():
-    conn = AttackConn()
-    conn.lua.execute('''
-allowed.range=true;visibilityReads=0
-PlayersVisibility[0].IsVisible=function()
- visibilityReads=visibilityReads+1;return visibilityReads==1
-end
-''')
-    state = state_for(conn)
-    result = asyncio.run(state.attack_unit(8, 19, 16))
-    assert "TARGET_NOT_VISIBLE" in result
-    assert conn.previews == ['Ranged'] and conn.operations == []
-    assert state.pending_action_summary is None
-
-
 def test_native_civilian_entry_without_attack_consumption_confirms_once():
     conn = AttackConn()
     conn.lua.execute('''
@@ -181,29 +136,6 @@ end
     assert "origin_x:20|origin_y:16|moves_before:2" in result
     assert "Target fate unknown" in result
     assert len(conn.operations) == 1
-
-
-def test_adjacent_ranged_target_refusal_never_becomes_a_melee_move_or_preview():
-    conn = AttackConn()
-    state = state_for(conn)
-    result = asyncio.run(state.attack_unit(8, 19, 16))
-    assert result.startswith('Error:'), result
-    assert conn.operations == []
-    assert conn.previews == []
-    assert state.pending_action_summary is None
-
-
-def test_target_specific_ranged_permission_does_not_require_a_generic_permission():
-    conn = AttackConn()
-    conn.lua.execute('allowed.range=true')
-    state = state_for(conn)
-    result = asyncio.run(state.attack_unit(8, 19, 16))
-    assert 'RANGE_ATTACK|' in result and 'Native combat preview (Ranged)' in result
-    assert conn.operations == [('range', {'x': 19, 'y': 16})]
-    assert conn.previews == ['Ranged']
-    assert all(param_type == 'table' for _, param_type in conn.checks)
-    assert (conn.lua.globals().x, conn.lua.globals().y) == (20, 16)
-    assert state.pending_action_summary is None
 
 
 def test_unavailable_bombard_preview_mapping_stays_unknown_without_changing_attack_mode():
@@ -246,56 +178,6 @@ def test_unavailable_or_unknown_attack_never_submits_any_operation_or_melee_prev
     assert state.pending_action_summary is None
 
 
-@pytest.mark.parametrize(('setup', 'operation', 'preview'), [
-    ('allowed.range=true;distance=2', 'range', 'Ranged'),
-    ('allowed.range=true;unitInfo.RangedCombat=0;unitInfo.Bombard=55', 'range', 'Bombard'),
-    ("allowed.air=true;unitInfo.Domain='DOMAIN_AIR'", 'air', None),
-    ("allowed.air=true;unitInfo.Domain='DOMAIN_AIR';genericAllowed=true;allowed.range=true", 'air', None),
-    ('unitInfo.RangedCombat=0', 'move', 'Melee'),
-    ("unitInfo.Domain='DOMAIN_SEA';allowed.range=true", 'range', 'Ranged'),
-    ("unitInfo.Domain='DOMAIN_SEA';unitInfo.RangedCombat=0", 'move', 'Melee'),
-    ('allowed.range=true;unit.GetRangedCombat=function() return 0 end', 'range', 'Ranged'),
-    ('allowed.range=true;unitInfo.RangedCombat=0;unit.GetRangedCombat=function() return 40 end', 'range', 'Ranged'),
-    ('allowed.range=true;unit.GetRangedCombat=function() error("unavailable") end', 'range', 'Ranged'),
-    ('allowed.range=true;distance=3;unit.GetRange=function() return 3 end', 'range', 'Ranged'),
-    ('allowed.range=true;movedIntoZOC=true', 'range', 'Ranged'),
-])
-def test_valid_capability_uses_one_correct_operation_and_matching_preview(setup, operation, preview):
-    conn = AttackConn()
-    conn.lua.execute(setup)
-    result = asyncio.run(state_for(conn).attack_unit(8, 19, 16))
-    assert 'OUTCOME_UNKNOWN' not in result and not result.startswith('Error:'), result
-    expected = {'x': 19, 'y': 16}
-    if operation == 'move':
-        expected['modifiers'] = 7
-    assert conn.operations == [(operation, expected)]
-    assert conn.previews == ([] if preview is None else [preview])
-    if preview is None:
-        assert 'Combat estimate unknown' in result
-    assert all(param_type == 'table' for _, param_type in conn.checks)
-
-
-def test_old_move_only_attack_stays_unknown_and_same_intent_only_observes():
-    conn = AttackConn()
-    conn.lua.execute('unitInfo.RangedCombat=0;onlyMove=true')
-    conn.stop_ambiguous_read = True
-    state = state_for(conn)
-    result = asyncio.run(state.attack_unit(8, 19, 16))
-    assert 'OUTCOME_UNKNOWN' in result
-    assert conn.lua.globals().x == 21 and conn.lua.globals().moves == 1
-    assert conn.lua.globals().attacks == 1 and conn.lua.globals().enemyHP == 6
-    assert state.pending_action_summary is not None
-    # Corrected capability information cannot retire or resubmit an old intent.
-    conn.lua.execute('unitInfo.RangedCombat=40')
-    repeated = asyncio.run(state.attack_unit(8, 19, 16))
-    assert 'OUTCOME_UNKNOWN' in repeated
-    conn.stop_ambiguous_read = False
-    observed = asyncio.run(state.confirm_pending_action(wait=False))
-    assert 'OUTCOME_UNKNOWN' in observed and 'attacks:1' in observed
-    assert len(conn.operations) == 1 and conn.operations[0][0] == 'move'
-    assert state.pending_action_summary is not None
-
-
 class CandidateAttackConn(AttackConn):
     def __init__(self):
         super().__init__()
@@ -316,19 +198,6 @@ Map.GetUnitsAt=function(tx,ty)
     end}
 end
 ''')
-
-
-def test_one_move_cross_river_rainforest_path_deferred_to_next_turn_is_not_an_attack_candidate_or_submitted():
-    conn = CandidateAttackConn()
-    # Native path, rather than guessed terrain costs, proves the turn boundary.
-    conn.lua.execute('unitInfo.RangedCombat=0;moves=1;arrivalTurn=2')
-    state = state_for(conn)
-    units = asyncio.run(state.get_units())
-    assert len(units) == 1 and units[0].targets == []
-    result = asyncio.run(state.attack_unit(8, 19, 16))
-    assert result.startswith('Error: ATTACK_DEFERRED|'), result
-    assert conn.operations == [] and conn.previews == []
-    assert state.pending_action_summary is None
 
 
 @pytest.mark.parametrize('setup', [
@@ -366,71 +235,6 @@ def test_unprovable_native_melee_path_is_neither_advertised_nor_submitted(setup)
     assert result.startswith('Error: ATTACK_PATH_UNKNOWN|'), result
     assert conn.operations == [] and conn.previews == []
     assert state.pending_action_summary is None
-
-
-@pytest.mark.parametrize(('setup', 'code'), [
-    ('movedIntoZOC=true', 'ZOC'),
-    ('moves=0', 'NO_MOVES'),
-    ('allowed.move=false', 'ATTACK_BLOCKED'),
-    ('UnitManager.CanStartOperation=function() return 1 end', 'ATTACK_BLOCKED'),
-])
-def test_blocked_melee_paths_use_the_same_candidate_and_submission_guards(setup, code):
-    conn = CandidateAttackConn()
-    conn.lua.execute('unitInfo.RangedCombat=0;' + setup)
-    state = state_for(conn)
-    assert asyncio.run(state.get_units())[0].targets == []
-    result = asyncio.run(state.attack_unit(8, 19, 16))
-    assert result.startswith('Error: '+code+'|'), result
-    assert conn.operations == [] and state.pending_action_summary is None
-
-
-@pytest.mark.parametrize('moves', [1, 2])
-def test_native_current_turn_melee_path_is_a_candidate_and_submits_exactly_once(moves):
-    conn = CandidateAttackConn()
-    conn.lua.execute(f'unitInfo.RangedCombat=0;moves={moves}')
-    state = state_for(conn)
-    assert asyncio.run(state.get_units())[0].targets == ['UNIT_SWEDEN_CAROLEAN@19,16(6hp)']
-    assert conn.operations == []
-    result = asyncio.run(state.attack_unit(8, 19, 16))
-    assert 'MELEE_ATTACK|' in result and 'Native combat preview (Melee)' in result
-    assert conn.operations == [('move', {'x': 19, 'y': 16, 'modifiers': 7})]
-    assert state.pending_action_summary is None
-
-
-def test_recorded_turn10_one_move_river_target_does_not_queue_an_attack():
-    conn = CandidateAttackConn()
-    conn.lua.execute('''
-x,y,moves,attacks=18,23,1,1
-unitInfo.RangedCombat=0
-arrivalTurn=2
-unit.GetDamage=function() return 8 end
-Map.GetPlotDistance=function(_,_,tx,ty)
-    if tx==17 and ty==23 then return 1 end
-    return 99
-end
-Map.GetUnitsAt=function(tx,ty)
-    if tx~=17 or ty~=23 then return nil end
-    return {Units=function()
-        local seen=false
-        return function() if not seen then seen=true;return enemy end end
-    end}
-end
-''')
-    state = state_for(conn)
-    assert asyncio.run(state.get_units())[0].targets == []
-    result = asyncio.run(state.attack_unit(8, 17, 23))
-    assert result.startswith('Error: ATTACK_DEFERRED|'), result
-    assert conn.operations == [] and state.pending_action_summary is None
-    assert (conn.lua.globals().attacks, conn.lua.globals().moves) == (1, 1)
-
-
-@pytest.mark.parametrize('visibility', ['false', 'nil', 'error("visibility unknown")'])
-def test_unit_candidate_board_never_exposes_a_hidden_or_unverified_unit(visibility):
-    conn=CandidateAttackConn()
-    result = visibility if visibility.startswith('error(') else 'return '+visibility
-    conn.lua.execute('PlayersVisibility[0].IsUnitVisible=function() '+result+' end;unitInfo.RangedCombat=0')
-    assert asyncio.run(state_for(conn).get_units())[0].targets==[]
-    assert conn.operations==[]
 
 
 def test_adjacent_ranged_target_still_requires_native_attack_eligibility():

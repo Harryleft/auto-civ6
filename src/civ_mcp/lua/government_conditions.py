@@ -1,39 +1,17 @@
-"""Pure, tri-state government predicates shared by reports and write preflight.
-
-Lazy operands preserve the write path's native getter order and short circuits.
-The report supplies already-read values; nil means unknown, never false.
-"""
-
 LUA_GOVERNMENT_CONDITIONS = r'''
-local function governmentBool(value)
- if type(value)=="function" then value=value() end
- if type(value)=="boolean" then return value end
- return nil
+local function governmentBool(v) if type(v)=="function" then v=v() end;if type(v)=="boolean" then return v end end
+local function governmentAnd(a,b)
+ a=governmentBool(a);if a==false then return false end
+ b=governmentBool(b);if b==false then return false end
+ if a==true and b==true then return true end
 end
-local function governmentAnd(left,right)
- left=governmentBool(left)
- if left==false then return false end
- right=governmentBool(right)
- if right==false then return false end
- if left==true and right==true then return true end
- return nil
+local function governmentNot(v) v=governmentBool(v);if v~=nil then return not v end end
+local function governmentTurnAllowed(a,s) return governmentAnd(a,s) end
+local function governmentFreeChangeWindow(cur,cc)
+ if type(cur)~="number" or cur~=math.floor(cur) then return nil end
+ return cur==-1 or governmentBool(cc)
 end
-local function governmentNot(value)
- value=governmentBool(value)
- if value==nil then return nil end
- return not value
-end
-local function governmentTurnAllowed(active,strategic)
- return governmentAnd(active,strategic)
-end
-local function governmentFreeChangeWindow(current,civicCompleted)
- if type(current)~="number" or current~=math.floor(current) then return nil end
- if current==-1 then return true end
- return governmentBool(civicCompleted)
-end
-local function governmentNewChangeAllowed(canChange,made,window)
- return governmentAnd(canChange,function()
-  return governmentAnd(governmentNot(made),window)
- end)
+local function governmentNewChangeAllowed(can,made,win)
+ return governmentAnd(can,function() return governmentAnd(governmentNot(made),win) end)
 end
 '''

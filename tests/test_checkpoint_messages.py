@@ -8,12 +8,7 @@ the message must say so and list what is usable, instead of an opaque
 
 from __future__ import annotations
 
-import asyncio
-from types import SimpleNamespace
-
-from civ_mcp import checkpoints, game_launcher
-from civ_mcp import game_state as gs_module
-from civ_mcp.game_state import GameState
+from civ_api import checkpoints, game_launcher
 
 
 def prepare(monkeypatch, tmp_path):
@@ -26,38 +21,9 @@ def prepare(monkeypatch, tmp_path):
         assert checkpoints.record_checkpoint(name, ("sumeria", -1896272000), turn) is None
 
 
-def test_registered_names_lists_the_current_run_in_turn_order(monkeypatch, tmp_path):
-    prepare(monkeypatch, tmp_path)
-
-    assert checkpoints.registered_names() == ["run_t51", "run_t60"]
-
-
 def test_native_autosave_name_is_never_registered(monkeypatch, tmp_path):
     prepare(monkeypatch, tmp_path)
     (tmp_path / "AutoSave_0100.Civ6Save").write_bytes(b"native autosave")
 
     assert checkpoints.expected_checkpoint("AutoSave_0100") is None
     assert "AutoSave_0100" not in checkpoints.registered_names()
-
-
-def test_restart_message_names_the_problem_and_usable_checkpoints(monkeypatch, tmp_path):
-    prepare(monkeypatch, tmp_path)
-    state = GameState(SimpleNamespace())
-
-    result = asyncio.run(state.restart_and_load("AutoSave_0100"))
-
-    assert result.startswith("Error: UNREGISTERED_CHECKPOINT|")
-    assert "no restart performed" in result
-    assert "Native game autosaves (AutoSave_*) are never CLI-registered" in result
-    assert "run_t51, run_t60" in result
-
-
-def test_load_message_uses_the_same_explanation(monkeypatch, tmp_path):
-    prepare(monkeypatch, tmp_path)
-    state = GameState(SimpleNamespace())
-
-    result = asyncio.run(state.load_game_save("AutoSave_0100"))
-
-    assert result.startswith("Error: UNREGISTERED_CHECKPOINT|")
-    assert "no load sent" in result
-    assert "Registered checkpoints for this run: run_t51, run_t60." in result

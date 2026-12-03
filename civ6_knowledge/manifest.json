@@ -1,15 +1,15 @@
 {
   "counts": {
     "civics": 61,
-    "civilizations": 853,
-    "combat": 311,
-    "congress": 29,
-    "diplomacy": 53,
+    "civilizations": 1026,
+    "combat": 562,
+    "congress": 60,
+    "diplomacy": 79,
     "districts": 28,
-    "economy": 261,
+    "economy": 411,
     "resources": 87,
     "technologies": 77,
-    "victory": 97
+    "victory": 530
   },
   "coverage": {
     "complete_for_snapshot_tables": [
@@ -35,12 +35,41 @@
       "Alliances",
       "Victories",
       "Religions",
-      "Beliefs"
+      "Beliefs",
+      "Discussions",
+      "EmergencyAlliances",
+      "ProposalBlockers",
+      "UnitAbilities",
+      "UnitOperations",
+      "UnitCommands",
+      "DiplomaticStates",
+      "DiplomaticVisibilitySources",
+      "BeliefClasses",
+      "GreatPersonClasses",
+      "GreatPersonIndividuals",
+      "GreatWorks",
+      "GreatWorkObjectTypes",
+      "GreatWorkSlotTypes",
+      "GameSpeeds",
+      "Happinesses",
+      "GovernmentSlots",
+      "Eras",
+      "CommemorationTypes",
+      "Governors",
+      "GovernorPromotions",
+      "Improvements",
+      "Governments",
+      "Routes",
+      "Projects"
     ],
     "empty_optional_tables": [
       "Building_ResourceCosts",
       "CivilopediaPageChapterParagraphs",
+      "DiplomaticVisibilitySources_XP1",
       "Feature_UnitMovements",
+      "GovernorPromotionConditions",
+      "Improvement_ValidAdjacentResources",
+      "Improvement_ValidAdjacentTerrains",
       "RandomEvent_DamagedUnits",
       "RandomEvent_Features",
       "RandomEvent_PillagedBuildings",
@@ -50,6 +79,38 @@
       "applied": false,
       "conditions_evaluated": false,
       "gaps": [
+        {
+          "action": "AlexanderScenarioText",
+          "criteria": "AlexanderScenarioRequirements",
+          "manifest": "game/Contents/Assets/DLC/AlexanderScenario/AlexanderScenario.modinfo",
+          "package": "2F3A65C2-0883-4BF6-8C70-EDA688C66F3C",
+          "path": "Text/AlexanderScenario_Translations_ConfigText_China.xml",
+          "status": "missing_or_external_input"
+        },
+        {
+          "action": "AlexanderScenarioText",
+          "criteria": "AlexanderScenarioRequirements",
+          "manifest": "game/Contents/Assets/DLC/AlexanderScenario/AlexanderScenario.modinfo",
+          "package": "2F3A65C2-0883-4BF6-8C70-EDA688C66F3C",
+          "path": "Text/AlexanderScenario_Translations_Text_China.xml",
+          "status": "missing_or_external_input"
+        },
+        {
+          "action": "AustraliaScenarioText",
+          "criteria": "AustraliaScenario",
+          "manifest": "game/Contents/Assets/DLC/AustraliaScenario/AustraliaScenario.modinfo",
+          "package": "D70C8F1F-3954-460F-A9D9-09498BF773C9",
+          "path": "Text/AustraliaScenario_Translations_ConfigText_China.xml",
+          "status": "missing_or_external_input"
+        },
+        {
+          "action": "AustraliaScenarioText",
+          "criteria": "AustraliaScenario",
+          "manifest": "game/Contents/Assets/DLC/AustraliaScenario/AustraliaScenario.modinfo",
+          "package": "D70C8F1F-3954-460F-A9D9-09498BF773C9",
+          "path": "Text/AustraliaScenario_Translations_Text_China.xml",
+          "status": "missing_or_external_input"
+        },
         {
           "action": "AustraliaText",
           "criteria": "Australia",
@@ -209,6 +270,22 @@
           "status": "missing_or_external_input"
         },
         {
+          "action": "Indonesia_KhmerScenarioText",
+          "criteria": "Indonesia_KhmerScenario",
+          "manifest": "game/Contents/Assets/DLC/Indonesia_KhmerScenario/Indonesia_KhmerScenario.modinfo",
+          "package": "8550ED6C-E370-426C-80CD-AB4B46B201DD",
+          "path": "Text/Indonesia_KhmerScenario_Translations_ConfigText_China.xml",
+          "status": "missing_or_external_input"
+        },
+        {
+          "action": "Indonesia_KhmerScenarioText",
+          "criteria": "Indonesia_KhmerScenario",
+          "manifest": "game/Contents/Assets/DLC/Indonesia_KhmerScenario/Indonesia_KhmerScenario.modinfo",
+          "package": "8550ED6C-E370-426C-80CD-AB4B46B201DD",
+          "path": "Text/Indonesia_KhmerScenario_Translations_Text_China.xml",
+          "status": "missing_or_external_input"
+        },
+        {
           "action": "JuliusCaesarGameplay",
           "criteria": "JuliusCaesar",
           "manifest": "game/Contents/Assets/DLC/JuliusCaesar/JuliusCaesar.modinfo",
@@ -257,6 +334,22 @@
           "status": "missing_or_external_input"
         },
         {
+          "action": "NubiaScenarioText",
+          "criteria": "NubiaScenario",
+          "manifest": "game/Contents/Assets/DLC/NubiaScenario/NubiaScenario.modinfo",
+          "package": "7619F77B-BAA7-4912-AA6E-45C124E6ECFD",
+          "path": "Text/NubiaScenario_Translations_ConfigText_China.xml",
+          "status": "missing_or_external_input"
+        },
+        {
+          "action": "NubiaScenarioText",
+          "criteria": "NubiaScenario",
+          "manifest": "game/Contents/Assets/DLC/NubiaScenario/NubiaScenario.modinfo",
+          "package": "7619F77B-BAA7-4912-AA6E-45C124E6ECFD",
+          "path": "Text/NubiaScenario_Translations_Text_China.xml",
+          "status": "missing_or_external_input"
+        },
+        {
           "action": "NubiaText",
           "criteria": "Nubia",
           "manifest": "game/Contents/Assets/DLC/Nubia_Amanitore/Nubia_Amanitore.modinfo",
@@ -286,6 +379,22 @@
           "manifest": "game/Contents/Assets/DLC/Poland_Jadwiga/Poland_Jadwiga.modinfo",
           "package": "3809975F-263F-40A2-A747-8BFB171D821A",
           "path": "Text/Poland_Translations_Text_China.xml",
+          "status": "missing_or_external_input"
+        },
+        {
+          "action": "PolandScenarioText",
+          "criteria": "PolandScenario",
+          "manifest": "game/Contents/Assets/DLC/PolandScenario/PolandScenario.modinfo",
+          "package": "CD953AD5-2869-4654-91EC-E48D118EF3F3",
+          "path": "Text/PolandScenario_Translations_ConfigText_China.xml",
+          "status": "missing_or_external_input"
+        },
+        {
+          "action": "PolandScenarioText",
+          "criteria": "PolandScenario",
+          "manifest": "game/Contents/Assets/DLC/PolandScenario/PolandScenario.modinfo",
+          "package": "CD953AD5-2869-4654-91EC-E48D118EF3F3",
+          "path": "Text/PolandScenario_Translations_Text_China.xml",
           "status": "missing_or_external_input"
         },
         {
@@ -354,8 +463,8 @@
         }
       ],
       "ownership_verified": false,
-      "packages": 29,
-      "records": 19504
+      "packages": 34,
+      "records": 21249
     },
     "missing_optional_tables": [],
     "not_covered": [
@@ -366,16 +475,16 @@
     ]
   },
   "files": {
-    "rules/civics.json": "cda39f67e7f06b6990bca4c0a5422238c3053e447cbb2d465ea1e69abe7fb7d3",
-    "rules/civilizations.json": "e8cf1f403fe1d0ee57d0f172aafd0c99963871780f1af84a5b67f8458648429d",
-    "rules/combat.json": "55a81df543c024dda8833541ae07e12947c593895ee724410da0dd8fe6789a5f",
-    "rules/congress.json": "8fa798d417e3fa8f39b5cad92a9c8a71421f190cca93f35ae6cfa30d935bd8af",
-    "rules/diplomacy.json": "3f80a8f659315f27627c8b99ac57def40c8c8d762b9b20485c4ac428dac895d8",
+    "rules/civics.json": "14b6012c2fc6434cae56ad329d29f2073071a9835deac976834aee48db5fb7e9",
+    "rules/civilizations.json": "fdd0d3376aadf3b56d6c6cdc150a9f4a74b83516775e376f1b9d7f6b1d69480c",
+    "rules/combat.json": "bed1906cd476bdf5450b21e46523b05410e10ab9f5879b2bd01404a57af32ba7",
+    "rules/congress.json": "7f88fb06b025fc5635541fb0c3537c9d926c62a3f232095974c3e1e6bff3cd5b",
+    "rules/diplomacy.json": "7e9b5cc88ba5ceb7e072edb43b523af5967599e8744f0b569ddfa26f800d696a",
     "rules/districts.json": "640fd76dae262d4247109024e6083fef879b5231562ff5c790571e37c0e36803",
-    "rules/economy.json": "8b0ecf19206baf0f1282ac821b53cd9ff3bb5f19bb63b4a38a3da1ddf34dd5d1",
+    "rules/economy.json": "e252a5bee579d2bafdb601b7a2f872d1a389ebcdfc16e9d388189dd4fa675771",
     "rules/resources.json": "81a96c4c59b8cd26de6ea2ca57f89ca76c22020cb9acecee5ca7ebfb0300a4db",
-    "rules/technologies.json": "73c4f3847a3f7776d1eb979b2fadf224b40bf95fb523bd9d23c848423d100364",
-    "rules/victory.json": "f52868fead92a96f492c05ea968f4ccb465c0f6aeb045b5893f9303d3cbb7985"
+    "rules/technologies.json": "e8078089b7810d6aaf17e5676682c8b975a123e8c6059a6048426bafb588a8de",
+    "rules/victory.json": "cb1099ea58d60a260acfc27cfe85b433759ccc71cbf8166cec6dc469f587adad"
   },
   "profile": {
     "active_modes_verified": false,
@@ -386,16 +495,156 @@
         "label": "LOC_AZTEC_MONTEZUMA_MOD_TITLE"
       },
       {
+        "id": "05698e46-1032-43c7-a40c-fa3d02858d2a",
+        "label": "LOC_MOD_VIKINGS_SCENARIO_TITLE"
+      },
+      {
         "id": "0c0c1169-cc34-44a6-9db9-52ca4499a2cf",
         "label": "LOC_MOD_SCOUT_CAT_TITLE"
+      },
+      {
+        "id": "113d9459-0a3b-4fcb-a49c-483f40303575",
+        "label": "Teddy Roosevelt Persona Pack"
+      },
+      {
+        "id": "19d1c7ec-54de-11ea-a2e3-2e728ce88125",
+        "label": "Tech and Civic Shuffle Game Mode"
+      },
+      {
+        "id": "19ed1a36-d744-4a58-8f8b-0376c2ba86e5",
+        "label": "Barbarian Clans Game Mode"
+      },
+      {
+        "id": "1b28771a-c749-434b-9053-d1380c553de9",
+        "label": "LOC_EXPANSION1_MOD_TITLE"
+      },
+      {
+        "id": "1b394fe9-23dc-4868-8f0a-5220cb8fb427",
+        "label": "Ethiopia Pack"
+      },
+      {
+        "id": "1f367231-a040-4793-bdbb-088816853683",
+        "label": "LOC_INDONESIA_KHMER_MOD_TITLE"
+      },
+      {
+        "id": "249d9276-0832-48e4-b370-14531fa4e33c",
+        "label": "LOC_GREAT_BUILDERS_MOD_TITLE"
+      },
+      {
+        "id": "258ef3ca-890b-4863-8a52-982822eff7bd",
+        "label": "LOC_RULERS_OF_ENGLAND_MOD_TITLE"
+      },
+      {
+        "id": "2f3a65c2-0883-4bf6-8c70-eda688c66f3c",
+        "label": "LOC_MOD_ALEXANDER_SCENARIO_TITLE"
+      },
+      {
+        "id": "2f6e858a-28ef-46b3-beac-b985e52e9bc1",
+        "label": "LOC_MOD_VIKINGSLANDMARKS_TITLE"
+      },
+      {
+        "id": "3809975f-263f-40a2-a747-8bfb171d821a",
+        "label": "LOC_POLAND_JADWIGA_MOD_TITLE"
       },
       {
         "id": "4873eb62-8ccc-4574-b784-dda455e74e68",
         "label": "LOC_EXPANSION2_MOD_TITLE"
       },
       {
+        "id": "5b0445c9-1376-45ad-9b51-c96a83a8f17d",
+        "label": "LOC_WARMACHINE_MOD_TITLE"
+      },
+      {
+        "id": "643ea320-8e1a-4cf1-a01c-00d88ddd131a",
+        "label": "LOC_NUBIA_MOD_TITLE"
+      },
+      {
+        "id": "648cd2a8-057a-4eb5-9e41-e1f7d86b5443",
+        "label": "LOC_COLDWAR_MOD_TITLE"
+      },
+      {
+        "id": "7619f77b-baa7-4912-aa6e-45c124e6ecfd",
+        "label": "LOC_MOD_NUBIA_SCENARIO_TITLE"
+      },
+      {
+        "id": "7a66db58-b354-4061-8c80-95b638dd6f6c",
+        "label": "LOC_GREAT_NEGOTIATORS_MOD_TITLE"
+      },
+      {
+        "id": "7d27831b-baa6-4a8b-a39c-94243bad3f47",
+        "label": "LOC_RULERS_OF_CHINA_MOD_TITLE"
+      },
+      {
+        "id": "82ae6f24-930f-4640-833c-fcdfd4845757",
+        "label": "LOC_RULERS_OF_THE_SAHARA_MOD_TITLE"
+      },
+      {
+        "id": "8424840c-92ef-4426-a9b4-b4e0cb818049",
+        "label": "Babylon Pack"
+      },
+      {
+        "id": "8550ed6c-e370-426c-80cd-ab4b46b201dd",
+        "label": "LOC_MOD_INDONESIA_KHMER_SCENARIO_TITLE"
+      },
+      {
+        "id": "9de86512-de1a-400d-8c0a-ab46ebbf76b9",
+        "label": "Maya and Gran Colombia Pack"
+      },
+      {
         "id": "9ed63236-617c-45a6-bb70-8cb6b0be8ed2",
         "label": "LOC_JULIUS_CAESAR_MOD_TITLE"
+      },
+      {
+        "id": "a1100fc4-70f2-4129-ac27-2a65a685ed08",
+        "label": "Byzantium and Gaul Pack"
+      },
+      {
+        "id": "a3f42cd4-6c3e-4f5a-bc81-be29e0c0b87c",
+        "label": "Vietnam and Kublai Khan Pack"
+      },
+      {
+        "id": "a55fafb4-9070-4597-9453-b28a99910cda",
+        "label": "Multiplayer Scenario: Pirates"
+      },
+      {
+        "id": "c1f775d8-59b5-401b-b86d-78faf3446ec7",
+        "label": "LOC_BLACKDEATH_MOD_TITLE"
+      },
+      {
+        "id": "cd953ad5-2869-4654-91ec-e48d118ef3f3",
+        "label": "LOC_MOD_POLAND_SCENARIO_TITLE"
+      },
+      {
+        "id": "ce5876cd-6900-46d1-9c9c-8dba1f28872e",
+        "label": "Catherine de Medici Persona Pack"
+      },
+      {
+        "id": "d70c8f1f-3954-460f-a9d9-09498bf773c9",
+        "label": "LOC_MOD_AUSTRALIA_SCENARIO_TITLE"
+      },
+      {
+        "id": "e2749e9a-8056-45cd-901b-c368c8e83deb",
+        "label": "LOC_MACEDONIA_PERSIA_MOD_TITLE"
+      },
+      {
+        "id": "e3f53c61-371c-440b-96ce-077d318b36c0",
+        "label": "LOC_AUSTRALIA_MOD_TITLE"
+      },
+      {
+        "id": "f264ee10-f21b-4a9a-bbcd-d534e9843e90",
+        "label": "LOC_CIV_ROYALE_MOD_TITLE"
+      },
+      {
+        "id": "f48213b4-56f5-45dd-92f7-ac78e49bda49",
+        "label": "LOC_GREAT_WARLORDS_MOD_TITLE"
+      },
+      {
+        "id": "f653805e-f7c8-44e1-8cbd-fb48d7aabcba",
+        "label": "LOC_ANCIENT_RIVALS_MOD_TITLE"
+      },
+      {
+        "id": "ffdf4e79-dee2-47bb-919b-f5739106627a",
+        "label": "Portugal Pack"
       }
     ],
     "configuration_warning": "Configuration enabled lists do not prove per-game active modes or ownership.",
@@ -406,6 +655,38 @@
     ],
     "game_version": "1.0.12.54 (951533)",
     "installed_catalog_gaps": [
+      {
+        "action": "AlexanderScenarioText",
+        "criteria": "AlexanderScenarioRequirements",
+        "manifest": "game/Contents/Assets/DLC/AlexanderScenario/AlexanderScenario.modinfo",
+        "package": "2F3A65C2-0883-4BF6-8C70-EDA688C66F3C",
+        "path": "Text/AlexanderScenario_Translations_ConfigText_China.xml",
+        "status": "missing_or_external_input"
+      },
+      {
+        "action": "AlexanderScenarioText",
+        "criteria": "AlexanderScenarioRequirements",
+        "manifest": "game/Contents/Assets/DLC/AlexanderScenario/AlexanderScenario.modinfo",
+        "package": "2F3A65C2-0883-4BF6-8C70-EDA688C66F3C",
+        "path": "Text/AlexanderScenario_Translations_Text_China.xml",
+        "status": "missing_or_external_input"
+      },
+      {
+        "action": "AustraliaScenarioText",
+        "criteria": "AustraliaScenario",
+        "manifest": "game/Contents/Assets/DLC/AustraliaScenario/AustraliaScenario.modinfo",
+        "package": "D70C8F1F-3954-460F-A9D9-09498BF773C9",
+        "path": "Text/AustraliaScenario_Translations_ConfigText_China.xml",
+        "status": "missing_or_external_input"
+      },
+      {
+        "action": "AustraliaScenarioText",
+        "criteria": "AustraliaScenario",
+        "manifest": "game/Contents/Assets/DLC/AustraliaScenario/AustraliaScenario.modinfo",
+        "package": "D70C8F1F-3954-460F-A9D9-09498BF773C9",
+        "path": "Text/AustraliaScenario_Translations_Text_China.xml",
+        "status": "missing_or_external_input"
+      },
       {
         "action": "AustraliaText",
         "criteria": "Australia",
@@ -565,6 +846,22 @@
         "status": "missing_or_external_input"
       },
       {
+        "action": "Indonesia_KhmerScenarioText",
+        "criteria": "Indonesia_KhmerScenario",
+        "manifest": "game/Contents/Assets/DLC/Indonesia_KhmerScenario/Indonesia_KhmerScenario.modinfo",
+        "package": "8550ED6C-E370-426C-80CD-AB4B46B201DD",
+        "path": "Text/Indonesia_KhmerScenario_Translations_ConfigText_China.xml",
+        "status": "missing_or_external_input"
+      },
+      {
+        "action": "Indonesia_KhmerScenarioText",
+        "criteria": "Indonesia_KhmerScenario",
+        "manifest": "game/Contents/Assets/DLC/Indonesia_KhmerScenario/Indonesia_KhmerScenario.modinfo",
+        "package": "8550ED6C-E370-426C-80CD-AB4B46B201DD",
+        "path": "Text/Indonesia_KhmerScenario_Translations_Text_China.xml",
+        "status": "missing_or_external_input"
+      },
+      {
         "action": "JuliusCaesarGameplay",
         "criteria": "JuliusCaesar",
         "manifest": "game/Contents/Assets/DLC/JuliusCaesar/JuliusCaesar.modinfo",
@@ -613,6 +910,22 @@
         "status": "missing_or_external_input"
       },
       {
+        "action": "NubiaScenarioText",
+        "criteria": "NubiaScenario",
+        "manifest": "game/Contents/Assets/DLC/NubiaScenario/NubiaScenario.modinfo",
+        "package": "7619F77B-BAA7-4912-AA6E-45C124E6ECFD",
+        "path": "Text/NubiaScenario_Translations_ConfigText_China.xml",
+        "status": "missing_or_external_input"
+      },
+      {
+        "action": "NubiaScenarioText",
+        "criteria": "NubiaScenario",
+        "manifest": "game/Contents/Assets/DLC/NubiaScenario/NubiaScenario.modinfo",
+        "package": "7619F77B-BAA7-4912-AA6E-45C124E6ECFD",
+        "path": "Text/NubiaScenario_Translations_Text_China.xml",
+        "status": "missing_or_external_input"
+      },
+      {
         "action": "NubiaText",
         "criteria": "Nubia",
         "manifest": "game/Contents/Assets/DLC/Nubia_Amanitore/Nubia_Amanitore.modinfo",
@@ -642,6 +955,22 @@
         "manifest": "game/Contents/Assets/DLC/Poland_Jadwiga/Poland_Jadwiga.modinfo",
         "package": "3809975F-263F-40A2-A747-8BFB171D821A",
         "path": "Text/Poland_Translations_Text_China.xml",
+        "status": "missing_or_external_input"
+      },
+      {
+        "action": "PolandScenarioText",
+        "criteria": "PolandScenario",
+        "manifest": "game/Contents/Assets/DLC/PolandScenario/PolandScenario.modinfo",
+        "package": "CD953AD5-2869-4654-91EC-E48D118EF3F3",
+        "path": "Text/PolandScenario_Translations_ConfigText_China.xml",
+        "status": "missing_or_external_input"
+      },
+      {
+        "action": "PolandScenarioText",
+        "criteria": "PolandScenario",
+        "manifest": "game/Contents/Assets/DLC/PolandScenario/PolandScenario.modinfo",
+        "package": "CD953AD5-2869-4654-91EC-E48D118EF3F3",
+        "path": "Text/PolandScenario_Translations_Text_China.xml",
         "status": "missing_or_external_input"
       },
       {
@@ -721,21 +1050,21 @@
     "ruleset": "RULESET_EXPANSION_2",
     "ruleset_basis": "target knowledge ruleset; Expansion2 definitions required; not a loaded-session attestation",
     "source_scope": "local_cached_rules_snapshot",
-    "startup_started_at": "2026-10-18T04:56:36",
+    "startup_started_at": "2026-12-03T07:31:47",
     "startup_timestamp_basis": "startup_log_local_time",
-    "steam_build_id": "15296837"
+    "steam_build_id": "26595377"
   },
   "schema_version": 1,
   "snapshot": "sources/snapshot.json",
-  "snapshot_sha256": "02bba8b29260d6ec4afbd34f738a92ae5503ddeeeea527813fc4599227916d29",
+  "snapshot_sha256": "c20382c1155611410ff6fe606ba58faa8bbf139282e4b692e1dffb60c1071962",
   "support_files": {
     "NEXT.md": "a1522fee076436cde445bffb42757f1a567ca6ba15147e492f9ca678cfcc0665",
-    "README.md": "5a958913cc78b900679819fdff7ff3ea5d3fef220701cd0d661ce95c070f1aed",
+    "README.md": "165c301bd575746fddea9988febd5683b5ca2acb31c79587aec83f1a6a41e86c",
     "brief.py": "d8771aec51da1a46e88065ff3a0b5d6c9a90af145df2bb26f896321dd8c3957e",
-    "build.py": "8b9a24f2fb9d3d24334baa4d9cd58507d3cefbfd9de29d8d409450207057bae6",
-    "capture.py": "7fe64e2c72027c7cc8d28ad97937904fad0ee42c0d8a4ebc6f566c81e4b48c02",
-    "query.py": "f77b1980996bffbc40add177ba57111a0c590c5d71ee7eaa2f6f1c0833e5a8f5",
-    "reader.py": "9c6927e2493a5ed7b29b2983b4312a2723feded1aa4095257cda6151002be849",
+    "build.py": "725a0786a242ad06b08eaf6a145b00f49bd478df091c2385678e909db03233d9",
+    "capture.py": "eaf7c3da0a10db87808b9ec931222df1f40877a57ee30f400ccb959e75ba8a73",
+    "query.py": "e87e30f070f8015b7a0a8b1e85b2d35881c112436735318bf88486b0529c4f92",
+    "reader.py": "af60c20efc409639424847049ce2a33d3d7375bb955af5489ccf567ad02c8f83",
     "topics/civics.md": "55dea2e99d9df7f606335c5fd454df79b57d22907cfb7ce2d7d68162a732ff61",
     "topics/civilizations.json": "5a2af9f4d149f40a4b2a3497fdae2056f08015e28e83cf280d40905de8ba4d2c",
     "topics/civilizations.md": "54ea3ce6a00502b3b4f35ee993ca419d6ed135d04d26cc2709909bb65d7af01d",
@@ -745,7 +1074,7 @@
     "topics/diplomacy.json": "ec7ede1da23a0f9a58ce9947f4561dfacb98f68d9c798f6b8db639692fd600b5",
     "topics/diplomacy.md": "7c6d60f1f25b470801ff751b3b9da5471fad56efad5613bec112568770ab7fc5",
     "topics/districts.md": "895c7c367653bb8bcd9906b3ede83debddd6548b07a0bb2f3bd6b5224a358bc3",
-    "topics/economy.json": "75461e9b8a921dc7e2fb3ab0ddc27db708da57e08aafe7cb12716d6f9b4bc832",
+    "topics/economy.json": "060fda8794edfc4cf336aa7553406a84b12acf454eb0e64a6454a04a1fcf4d85",
     "topics/economy.md": "451c93851a327aa8eba0a5ec96fed68036bd49ca1eadf40f22b990445bb8961a",
     "topics/resources.json": "e738dc454abe25e92463cf15dd612997dca3efe3f9937aa0aecbba8384cef941",
     "topics/resources.md": "c84d1aabbbdfc2eca5e25ba7e85787951314924b70f33002c8dea08f9b4de5e7",

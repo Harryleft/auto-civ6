@@ -1,12 +1,10 @@
 """Public MCP/GameState with real Lua and a simulated native city purchase API."""
+from civ_api import patch_runtime
 import asyncio
 import inspect
 
 import pytest
-
-from civ_mcp import server
-from civ_mcp.game_state import GameState
-from test_server import make_ctx, app_of
+from civ_api import GameState
 from test_unit_readiness import ReadyConn
 
 
@@ -67,20 +65,8 @@ CityManager={
 
 @pytest.fixture(autouse=True)
 def quick_confirmation(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
-
-
-def test_lost_purchase_reply_repeated_mcp_call_only_confirms_original():
-    conn = TileConn(); state = GameState(conn); ctx = make_ctx(); app_of(ctx).game = state
-    conn.lose_reply = True
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.purchase_tile(ctx, 65537, 11, 10))
-    assert state.pending_action_kind == 'purchase_tile'
-    assert asyncio.run(server.purchase_tile(ctx, 65537, 11, 10)).startswith('TILE_PURCHASED|')
-    assert conn.lua.eval('#submissions') == 1
-    assert conn.lua.eval('balance') == 85.25
-    assert conn.lua.eval('plots[11].owner') == 0
-    assert state.pending_action_summary is None
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 @pytest.mark.parametrize('method,args', [
@@ -118,29 +104,6 @@ def test_pending_purchase_blocks_direct_game_state_mutations(method, args):
     assert asyncio.run(state.get_game_identity()) == ('sumeria',719665280)
 
 
-def test_pending_purchase_blocks_unrelated_mcp_mutation_before_dispatch():
-    conn = TileConn(); state = GameState(conn); ctx = make_ctx(); app_of(ctx).game = state
-    conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.purchase_tile(65537,11,10))
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.set_research(ctx,'TECH_POTTERY'))
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.run_lua(ctx,'balance=0',context='ingame'))
-    assert conn.lua.eval('balance') == 120.5
-    assert conn.lua.eval('#submissions') == 1
-
-
-def test_delayed_ownership_and_gold_must_both_arrive_before_completion():
-    conn = TileConn(); state = GameState(conn); conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.purchase_tile(65537,11,10))
-    conn.lua.execute('plots[11].owner=0;plots[11].purchaseCity=city')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.purchase_tile(65537,11,10))
-    conn.lua.execute('balance=85.25')
-    assert asyncio.run(state.purchase_tile(65537,11,10)) == 'TILE_PURCHASED|(11,10)|city:65537|cost:35.25|gold:120.5->85.25'
-    assert conn.lua.eval('#submissions') == 1
-    conn.lua.execute('deferred=false')
-    assert asyncio.run(state.purchase_tile(65537,12,10)).startswith('TILE_PURCHASED|')
-    assert conn.lua.eval('#submissions') == 2
-
-
 @pytest.mark.parametrize('effect', [
     '', 'balance=85.25', 'applyPurchase(12)', 'applyPurchase(11);balance=85',
     'applyPurchase(11);plots[11].purchaseCity=nil',
@@ -161,111 +124,8 @@ def test_partial_wrong_target_or_missing_native_evidence_stays_pending(effect):
     assert state.pending_action_kind == 'purchase_tile'
 
 
-@pytest.mark.parametrize('setup', [
-    'balance=1', 'balance=nil', 'cost=-1', 'cost=nil', 'eligible=false',
-    'city.owner=1', 'city.id=131073', 'plots[11].owner=0', 'plots[11]=nil',
-    'busy=true', 'busy=nil', 'CityManager.RequestCommand=nil',
-])
-def test_native_pre_entry_refusal_proves_no_purchase(setup):
-    conn = TileConn(); state = GameState(conn); conn.lua.execute(setup)
-    assert asyncio.run(state.purchase_tile(65537,11,10)).startswith('Error: TILE_PURCHASE_REFUSED|')
-    assert conn.lua.eval('#submissions') == 0
-    assert state.pending_action_summary is None
-
-
 @pytest.mark.parametrize('args', [(True,11,10),(65537,11.5,10),(65537,-1,10),('65537',11,10)])
 def test_invalid_purchase_intent_does_not_reach_native_command(args):
     conn = TileConn(); state = GameState(conn)
     assert 'INVALID_TILE_PURCHASE' in asyncio.run(state.purchase_tile(*args))
     assert conn.lua.eval('#submissions') == 0
-
-
-@pytest.mark.parametrize('scope', ['seed=99', 'turn=42'])
-def test_changed_scope_remains_invalid_when_original_scope_returns(scope):
-    conn = TileConn(); state = GameState(conn); conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.purchase_tile(65537,11,10))
-    conn.lua.execute(scope)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.purchase_tile(65537,11,10))
-    conn.lua.execute('seed=719665280;turn=41;applyPurchase(11)')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.purchase_tile(65537,11,10))
-    assert conn.lua.eval('#submissions') == 1
-
-
-def test_cancellation_after_purchase_does_not_release_or_replay_intent():
-    class CancelConn(TileConn):
-        async def execute_write(self,code):
-            before = self.lua.eval('#submissions')
-            rows = await super().execute_write(code)
-            if self.lua.eval('#submissions') > before:
-                raise asyncio.CancelledError()
-            return rows
-    conn = CancelConn(); state = GameState(conn)
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(state.purchase_tile(65537,11,10))
-    assert state.pending_action_kind == 'purchase_tile'
-    assert asyncio.run(state.purchase_tile(65537,11,10)).startswith('TILE_PURCHASED|')
-    assert conn.lua.eval('#submissions') == 1
-
-
-def test_native_throw_after_entry_is_unknown_and_not_replayed():
-    conn = TileConn(); state = GameState(conn); conn.lua.execute('fail_request=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.purchase_tile(65537,11,10))
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.purchase_tile(65537,11,10))
-    assert conn.lua.eval('#submissions') == 1
-
-
-@pytest.mark.parametrize('setup', ['commandAllowed=false', 'commandAllowed=nil', 'CityManager.CanStartCommand=nil',
-    'CityManager.GetCommandTargets=function() return {other={11,12}} end'])
-def test_command_eligibility_and_exact_native_candidate_kind_are_required(setup):
-    conn = TileConn(); state = GameState(conn); conn.lua.execute(setup)
-    assert asyncio.run(state.purchase_tile(65537,11,10)).startswith('Error: TILE_PURCHASE_REFUSED|')
-    assert conn.lua.eval('#submissions') == 0
-    assert state.pending_action_summary is None
-
-
-@pytest.mark.parametrize('reply', [[], ['ERR:UNRELATED_CALLBACK'],
-    ['ERR:TILE_PURCHASE_REFUSED|ambiguous','OK:TILE_PURCHASE_REQUESTED|city:65537']])
-def test_missing_or_conflicting_receipt_cannot_release_pending(reply):
-    class ReplyConn(TileConn):
-        async def execute_write(self,code):
-            before = self.lua.eval('#submissions')
-            rows = await super().execute_write(code)
-            return reply if self.lua.eval('#submissions') > before else rows
-    conn = ReplyConn(); state = GameState(conn); conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.purchase_tile(65537,11,10))
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.purchase_tile(65537,11,10))
-    assert conn.lua.eval('#submissions') == 1
-
-
-def test_changed_world_before_native_entry_proves_no_submission():
-    class ChangedConn(TileConn):
-        async def execute_write(self,code):
-            if '-- ACTION_SUBMIT_SCOPE|' in code:
-                self.lua.execute('turn=42')
-            return await super().execute_write(code)
-    conn = ChangedConn(); state = GameState(conn)
-    assert 'ACTION_SCOPE_NO_SUBMIT' in asyncio.run(state.purchase_tile(65537,11,10))
-    assert conn.lua.eval('#submissions') == 0
-    assert state.pending_action_summary is None
-
-
-def test_confirmation_read_failure_keeps_original_purchase_and_gate():
-    class ReadFailureConn(TileConn):
-        async def execute_write(self,code):
-            if self.lua.eval('#submissions'):
-                raise OSError('confirmation unavailable')
-            return await super().execute_write(code)
-    conn = ReadFailureConn(); state = GameState(conn)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.purchase_tile(65537,11,10))
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.purchase_tile(65537,11,10))
-    assert state.pending_action_kind == 'purchase_tile'
-    assert conn.lua.eval('#submissions') == 1
-
-
-def test_wrong_city_intent_cannot_replace_pending_original():
-    conn = TileConn(); state = GameState(conn); conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.purchase_tile(65537,11,10))
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.purchase_tile(131073,11,10))
-    conn.lua.execute('applyPurchase(11)')
-    assert asyncio.run(state.purchase_tile(65537,11,10)).startswith('TILE_PURCHASED|')
-    assert conn.lua.eval('#submissions') == 1

@@ -1,13 +1,11 @@
-"""Public UI-equivalent reports: read getters only, no popup opening or events."""
 from __future__ import annotations
 
 import json
-import math
 
 from civ_mcp.lua._helpers import _LUA_KNOWN_RESOURCE, SENTINEL
 from civ_mcp.lua.government_conditions import LUA_GOVERNMENT_CONDITIONS
 from civ_mcp.lua.resource_facts import LUA_RESOURCE_FACTS
-from civ_mcp.lua.query_support import json_query_header
+from civ_mcp.lua.query_support import json_query_header, parse_json_observation
 
 SECTIONS = {"empire", "governments", "climate", "climate-history", "history", "great-people-history",
             "gossip", "world-resources", "encountered", "map-search"}
@@ -72,8 +70,6 @@ local function assessment(same,unlocked,duration,previousEnd)
  requireFact(conditions.strategic_commands_allowed,"STRATEGIC_COMMANDS_DISABLED")
  requireFact(conditions.consideration_available,"GOVERNMENT_CONSIDERATION_UNAVAILABLE")
  requireFact(type(conditions.change_considered)=="boolean" and true or nil,"GOVERNMENT_CONSIDERATION_UNREADABLE")
- -- Unknown current government cannot distinguish an acknowledgment from a new
- -- selection. New-selection-only failures must not reject a possible keep.
  if same==nil then
   if #reasons>0 then return false,reasons end
   return NULL,reasons
@@ -93,7 +89,6 @@ local function assessment(same,unlocked,duration,previousEnd)
  if #reasons>0 then return false,reasons end
  return unknownCondition and NULL or true,reasons
 end
--- Legacy can_change is the native general switch, not current target eligibility.
 data.can_change=conditions.can_change_at_all;data.can_change_at_all=conditions.can_change_at_all
 data.change_conditions=conditions;data.current_government=scalar(current)
 data.eligibility_scope="InGame native choice preflight; Runtime pending gates still apply; keep-current acknowledges consideration; paid policy unlock is separate; eligibility is not a submission or completion guarantee"
@@ -157,7 +152,6 @@ for t=turn,math.max(0,since_turn),-1 do
  local available,event=pcall(function()return GameRandomEvents.GetEventsForTurn(t)end)
  if not available then missing("climate.events");event=NULL end
  if available then events_known=true end
- -- Native nil means no event for this turn, unlike a missing getter.
  if event~=NULL and event~=nil then
   local def=GameInfo.RandomEvents[event.RandomEvent]
   if def and def.EffectOperatorType~="NUCLEAR_ACCIDENT" then
@@ -271,7 +265,6 @@ local function inspectPlot(i)
  local path="map.plot."..x..","..y
  if observedBoolean(path..".revealed",function()return vis:IsRevealed(x,y)end)~=true then return end
  if search_kind=="village"then
-  -- Unknown visibility cannot establish that a dynamic village is absent.
   if observedBoolean(path..".visible_now",function()return vis:IsVisible(x,y)end)~=true then return end
   local index=plot:GetImprovementType()
   if type(index)~="number"or index~=index or math.abs(index)==math.huge or index~=math.floor(index)then incomplete(path..".improvement_type");return end
@@ -307,7 +300,6 @@ end
 local plotCount=read("map.plot_count",function()return Map.GetPlotCount()end)
 if type(plotCount)=="number"and plotCount>=0 and plotCount==math.floor(plotCount)then
  for i=0,plotCount-1 do
-  -- A failed plot must not discard sightings already read or prevent later reads.
   local ok=pcall(inspectPlot,i)
   if not ok then incomplete("map.plot."..i..".read")end
  end
@@ -353,34 +345,14 @@ _REPORT_FIELDS = {
 }
 
 
-def _finite_number(raw: str) -> float:
-    value = float(raw)
-    if not math.isfinite(value):
-        raise ValueError("Native public report contains a non-finite number")
-    return value
-
-
 def parse(rows, *, section=None):
-    values = [row.split("|", 1)[1] for row in rows if row.startswith("PUBLIC_REPORT|")]
-    if len(values) != 1:
-        return {"status": "unknown", "error": "Native public report unavailable", "data": None}
-    value = json.loads(values[0], parse_float=_finite_number, parse_constant=_finite_number)
-    if not isinstance(value, dict):
-        raise ValueError("Native public report is not a JSON object")
-    status, data = value.get("status"), value.get("data")
-    identity = value.get("identity")
-    fields = value.get("unknown_fields")
-    if (type(value.get("schema_version")) is not int or value["schema_version"] != 1
-            or status not in ("ready", "partial", "unknown") or "data" not in value
-            or not isinstance(identity, dict) or not {"civilization", "seed", "player_id", "turn"} <= identity.keys()
-            or not isinstance(fields, list) or any(not isinstance(field, str) for field in fields)):
-        raise ValueError("Native public report is missing its version, status, identity or unknown-field list")
-    if status == "unknown":
-        if data is not None or not isinstance(value.get("error"), str) or not value["error"]:
-            raise ValueError("Native public report lacks an explanation for the unknown result")
-    elif not isinstance(data, dict) or not data or not _REPORT_FIELDS.get(section, set()) <= data.keys():
+    value = parse_json_observation(rows, payload_key="data", payload_type=dict)
+    if value["status"] == "unknown":
+        return value
+    data = value["data"]
+    if not data or not _REPORT_FIELDS.get(section, set()) <= data.keys():
         raise ValueError("Native public report is missing its section data")
-    if section in ("encountered", "map-search") and status != "unknown":
+    if section in ("encountered", "map-search"):
         items = data["civilizations" if section == "encountered" else "locations"]
         if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
             raise ValueError("Native public report has malformed section rows")

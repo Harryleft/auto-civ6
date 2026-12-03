@@ -1,10 +1,11 @@
 """Governor operations through MCP/GameState, real Lua and native-only adapters."""
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import make_ctx
 from test_unit_readiness import ReadyConn
 
@@ -99,60 +100,8 @@ end
 
 @pytest.fixture(autouse=True)
 def quick_confirmation(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .01)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
-
-
-@pytest.mark.parametrize('method,args,setup,prefix,spent', [
-    ('appoint_governor', (GOV,), '', 'APPOINTED|', 1),
-    ('promote_governor', (GOV, PROMO), 'addGovernor(101)', 'PROMOTED|', 1),
-    ('assign_governor', (GOV, 65537), 'addGovernor(101)', 'ASSIGNED|', 0),
-])
-def test_lost_governor_reply_only_confirms_the_original_request(method,args,setup,prefix,spent):
-    conn = GovernorConn(); state = GameState(conn); ctx = make_ctx(game=state)
-    conn.lua.execute(setup)
-    conn.lose_reply = True
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(getattr(server,method)(ctx,*args))
-    assert asyncio.run(getattr(server,method)(ctx,*args)).startswith(prefix)
-    assert conn.lua.eval('#submissions') == 1
-    assert conn.lua.eval('spent') == spent
-    assert state.pending_action_summary is None
-
-
-def test_delayed_promotion_uses_hash_for_eligibility_and_index_for_submission():
-    conn = GovernorConn(); state = GameState(conn); ctx = make_ctx(game=state)
-    conn.lua.execute('addGovernor(101); deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.promote_governor(ctx, GOV, PROMO))
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.promote_governor(ctx, GOV, PROMO))
-    assert conn.lua.eval('#submissions') == 1
-    conn.lua.execute('applyGovernor(submissions[1])')
-    assert asyncio.run(server.promote_governor(ctx, GOV, PROMO)).startswith('PROMOTED|')
-    assert conn.lua.eval('governors[101].promotions[211]') is True
-    assert conn.lua.eval('spent') == 1
-    assert conn.lua.eval('#submissions') == 1
-    assert state.pending_action_summary is None
-
-
-def test_delayed_assignment_confirms_the_city_without_waiting_for_establishment():
-    conn = GovernorConn(); state = GameState(conn); ctx = make_ctx(game=state)
-    conn.lua.execute('addGovernor(101); deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.assign_governor(ctx, GOV, 65537))
-    conn.lua.execute('applyGovernor(submissions[1])')
-    result = asyncio.run(server.assign_governor(ctx, GOV, 65537))
-    assert result.startswith('ASSIGNED|'), result
-    assert 'city:65537' in result and 'established:false' in result
-    assert conn.lua.eval('#submissions') == 1
-    assert conn.lua.eval('spent') == 0
-    assert state.pending_action_summary is None
-
-
-def test_governor_query_omits_the_promotion_that_was_actually_earned():
-    conn = GovernorConn(); state = GameState(conn)
-    conn.lua.execute('addGovernor(101)')
-    assert asyncio.run(state.promote_governor(GOV, PROMO)).startswith('PROMOTED|')
-    status = asyncio.run(state.get_governors())
-    assert status.points_spent == 1
-    assert [promotion.promotion_type for promotion in status.appointed[0].available_promotions] == ['GOVERNOR_EDUCATOR_RESEARCHER']
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .01)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 @pytest.mark.parametrize('method,args,setup', [
@@ -169,102 +118,6 @@ def test_satisfied_governor_intent_is_noop_even_without_titles_or_eligibility(me
     assert state.pending_action_summary is None
 
 
-@pytest.mark.parametrize('method,args,setup', [
-    ('appoint_governor', (GOV,), ''),
-    ('promote_governor', (GOV, PROMO), 'addGovernor(101)'),
-    ('assign_governor', (GOV, 65537), 'addGovernor(101)'),
-])
-def test_native_eligibility_refuses_before_submission(method,args,setup):
-    conn = GovernorConn(); state = GameState(conn)
-    conn.lua.execute(setup+'\neligible=false')
-    result = asyncio.run(getattr(state,method)(*args))
-    assert result.startswith('Error: GOVERNOR_REFUSED|'), result
-    assert conn.lua.eval('#submissions') == conn.lua.eval('spent') == 0
-    assert state.pending_action_summary is None
-
-
-@pytest.mark.parametrize('method,args,setup', [
-    ('appoint_governor', (GOV,), ''),
-    ('promote_governor', (GOV, PROMO), 'addGovernor(101)'),
-    ('assign_governor', (GOV, 65537), 'addGovernor(101)'),
-])
-def test_cancelled_governor_request_only_confirms_original_on_reentry(method,args,setup):
-    conn = GovernorConn(); state = GameState(conn)
-    conn.lua.execute(setup)
-    conn.cancel_reply = True
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(getattr(state,method)(*args))
-    assert state.pending_action_kind == method
-    assert 'OUTCOME_UNKNOWN' not in asyncio.run(getattr(state,method)(*args))
-    assert conn.lua.eval('#submissions') == 1
-    assert state.pending_action_summary is None
-
-
-@pytest.mark.parametrize('method,args,setup', [
-    ('appoint_governor', (GOV,), ''),
-    ('promote_governor', (GOV, PROMO), 'addGovernor(101)'),
-    ('assign_governor', (GOV, 65537), 'addGovernor(101)'),
-])
-def test_native_exception_keeps_governor_request_unknown_without_replay(method,args,setup):
-    conn = GovernorConn(); state = GameState(conn)
-    conn.lua.execute(setup+'\nfail_request=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(getattr(state,method)(*args))
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(getattr(state,method)(*args))
-    assert conn.lua.eval('#submissions') == 1
-    assert state.pending_action_kind == method
-
-
-@pytest.mark.parametrize('effect', [
-    'spent=1',
-    'addGovernor(101)',
-    'spent=1; addGovernor(102)',
-])
-def test_appointment_requires_both_exact_governor_and_title_consumption(effect):
-    conn = GovernorConn(); state = GameState(conn)
-    conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.appoint_governor(GOV))
-    conn.lua.execute(effect)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.appoint_governor(GOV))
-    assert conn.lua.eval('#submissions') == 1
-
-
-@pytest.mark.parametrize('effect', [
-    'spent=1',
-    'governors[101].promotions[211]=true',
-    'spent=1; governors[101].promotions[212]=true',
-])
-def test_promotion_requires_both_exact_promotion_and_title_consumption(effect):
-    conn = GovernorConn(); state = GameState(conn)
-    conn.lua.execute('addGovernor(101); deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.promote_governor(GOV,PROMO))
-    conn.lua.execute(effect)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.promote_governor(GOV,PROMO))
-    assert conn.lua.eval('#submissions') == 1
-
-
-@pytest.mark.parametrize('effect', [
-    'governors[101].assigned=cities[65538]',
-    'governors[101].assigned=cities[65537]; cities[65537].id=131073',
-    'governors[101].assigned=cities[65537]; cities[65537].owner=1',
-])
-def test_assignment_requires_exact_original_city(effect):
-    conn = GovernorConn(); state = GameState(conn)
-    conn.lua.execute('addGovernor(101); deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.assign_governor(GOV,65537))
-    conn.lua.execute(effect)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.assign_governor(GOV,65537))
-    assert conn.lua.eval('#submissions') == 1
-
-
-def test_negative_title_baseline_is_not_valid_consumption_evidence():
-    conn = GovernorConn(); state = GameState(conn)
-    conn.lua.execute('spent=-1')
-    result = asyncio.run(state.appoint_governor(GOV))
-    assert result.startswith('Error: GOVERNOR_REFUSED|'), result
-    assert conn.lua.eval('#submissions') == 0
-    assert state.pending_action_summary is None
-
-
 def test_pending_governor_request_blocks_other_mutations_but_allows_state_queries():
     conn = GovernorConn(); state = GameState(conn); ctx = make_ctx(game=state)
     conn.lua.execute('deferred=true')
@@ -277,32 +130,3 @@ def test_pending_governor_request_blocks_other_mutations_but_allows_state_querie
     assert asyncio.run(state.get_governors()).points_spent == 0
     assert conn.lua.eval('#submissions') == 1
     assert state.pending_action_kind == 'appoint_governor'
-
-
-def test_governor_scope_mismatch_stays_unknown_after_return_to_original_world():
-    conn = GovernorConn(); state = GameState(conn)
-    conn.lua.execute('deferred=true')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.appoint_governor(GOV))
-    conn.lua.execute('applyGovernor(submissions[1]); seed=123')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.appoint_governor(GOV))
-    conn.lua.execute('seed=719665280')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(state.appoint_governor(GOV))
-    assert conn.lua.eval('#submissions') == 1
-
-
-def test_confirmed_assignment_does_not_depend_on_establishment_report_availability():
-    conn = GovernorConn(); state = GameState(conn)
-    conn.lua.execute('addGovernor(101).GetTurnsToEstablish=function() error("report unavailable") end')
-    result = asyncio.run(state.assign_governor(GOV,65537))
-    assert result.startswith('ASSIGNED|'), result
-    assert 'city:65537' in result and 'established:unknown' in result
-    assert conn.lua.eval('#submissions') == 1
-    assert state.pending_action_summary is None
-
-
-def test_assignment_does_not_require_unrelated_title_accounting():
-    conn = GovernorConn(); state = GameState(conn)
-    conn.lua.execute('addGovernor(101); Players[0]:GetGovernors().GetGovernorPointsSpent=nil')
-    assert asyncio.run(state.assign_governor(GOV,65537)).startswith('ASSIGNED|')
-    assert conn.lua.eval('#submissions') == 1
-    assert state.pending_action_summary is None

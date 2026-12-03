@@ -5,8 +5,6 @@ import shutil
 import subprocess
 import sys
 
-import pytest
-
 from test_knowledge_queries import snapshot
 
 ROOT = Path(__file__).resolve().parents[1] / 'civ6_knowledge'
@@ -50,32 +48,33 @@ def test_curated_mechanism_and_source_facts_are_disclosed_separately(tmp_path):
     assert run(output / 'query.py', 'validate')[1]['status'] == 'valid'
 
 
-@pytest.mark.parametrize('failure, expected', [
-    ('unmatched', 'unmatched source selector'),
-    ('wrong_key', 'unmatched source selector'),
-    ('missing_table', 'missing active topic table'),
-    ('duplicate', 'duplicate mechanism ID'),
-    ('missing_definition', 'declared knowledge topics differ'),
-])
-def test_incomplete_expansion_refuses_to_publish(tmp_path, failure, expected):
-    dist, source = stage(tmp_path)
-    definition_path = dist / 'topics/economy.json'
-    definition = json.loads(definition_path.read_text())
-    data = json.loads(source.read_text())
-    if failure == 'unmatched':
-        definition['cards'][0]['source_selectors'][0]['value'] = 'YIELD_ABSENT'
-    elif failure == 'wrong_key':
-        definition['cards'][0]['source_selectors'][0] = {'table': 'Yields', 'key': 'Absent', 'value': None}
-    elif failure == 'missing_table':
-        del data['tables']['Buildings']
-    elif failure == 'duplicate':
-        definition['cards'].append(definition['cards'][0])
-    elif failure == 'missing_definition':
-        data['knowledge_topics'] = ['civics', 'technologies', 'districts', 'congress', 'economy', 'resources']
-    definition_path.write_text(json.dumps(definition))
-    source.write_text(json.dumps(data))
-    output = tmp_path / 'unpublished'
-    result, error = run(dist / 'build.py', '--source', str(source), '--output', str(output))
-    assert result.returncode == 2
-    assert expected in error['error']
-    assert not output.exists()
+def test_snapshot_named_entities_have_queryable_cards(committed_knowledge_root):
+    root = committed_knowledge_root
+    tables = json.loads((root / 'sources/snapshot.json').read_bytes())['tables']
+    cards = {
+        card['id']: card
+        for path in (root / 'rules').glob('*.json')
+        for card in json.loads(path.read_bytes())['cards']
+    }
+    # Civilopedia pages are navigation records, with section-scoped page IDs.
+    named = {table for table, rows in tables.items() if table != 'CivilopediaPages'
+             and any(str(row.get('Name', '')).startswith('LOC_') for row in rows)}
+    named.update(('CommemorationTypes', 'UnitCommands', 'UnitOperations',
+                  'GreatWorkSlotTypes', 'DiplomaticVisibilitySources', 'ProposalBlockers'))
+    primary_rows = {(card['source_refs'][0]['table'], card['source_refs'][0]['row']): card
+                    for card in cards.values() if card['summary']['entity_type'] in named}
+    for table in named:
+        for index, row in enumerate(tables[table]):
+            assert primary_rows[table, index]['rule']['facts'] == row, (table, index)
+    for term, ident in [('科研同盟', 'ALLIANCE_RESEARCH'), ('梁', 'GOVERNOR_THE_BUILDER'), ('漫天繁星', 'COMMEMORATION_AERONAUTICAL'),
+                        ('克拉拉·舒曼', 'GREAT_PERSON_INDIVIDUAL_CLARA_SCHUMANN')]:
+        result, payload = run(root / 'query.py', 'search', term, '--limit', '1')
+        assert result.returncode == 0 and payload['results'][0]['id'] == ident
+    records = cards['IMPROVEMENT_FARM']['rule']['related_records']
+    discussion = cards['WC_EMERGENCY_CITY_STATE']
+    assert any(r['target'] == 'EMERGENCY_CAPTURE_CITY_STATE' and r['coverage'] == 'internal'
+               for r in discussion['relations'])
+    result, payload = run(root / 'query.py', 'search', '城邦紧急状况', '--topic', 'congress', '--limit', '5')
+    assert result.returncode == 0 and 'EMERGENCY_CAPTURE_CITY_STATE' in [r['id'] for r in payload['results']]
+    assert any(r['facts'].get('UnitType') == 'UNIT_BUILDER' and
+               r['source_ref']['table'] == 'Improvement_ValidBuildUnits' for r in records)

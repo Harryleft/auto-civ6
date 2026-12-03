@@ -7,9 +7,9 @@ import sys
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
-from civ_mcp.runtime_journal import RuntimeJournal
+from civ_api import server
+from civ_api import GameState
+from civ_api import RuntimeJournal
 from test_item_purchase_confirmation import PurchaseConn
 from test_server import app_of, make_ctx
 from test_tile_purchase_confirmation import TileConn
@@ -159,10 +159,10 @@ class Connection:
     async def execute_write(self, code):
         print(json.dumps({"lua": code}), flush=True)
         entry = {"tile": "local ok,r,targetCity=pcall",
-                 "move": "q.returned = UnitManager.RequestOperation",
+                 "move": "UnitManager.RequestOperation(unit,UnitOperationTypes.MOVE_TO,",
                  "attack": "if not trackedAttack",
                  "turn": "advance.returned=UI.RequestAction"}[kind]
-        if phase == "crash" and entry in code:
+        if phase == "crash" and entry in ("".join(code.split()) if kind == "move" else code):
             input()  # The parent has executed the submitted Lua, but no Python receipt is consumed.
             os._exit(73)
         return json.loads(input())

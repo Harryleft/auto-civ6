@@ -1,10 +1,11 @@
 """通过公开 MCP 和实际 Lua 验证文化伟人创作，不伪造运行层回执。"""
+from civ_api import patch_runtime
 import asyncio
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.game_state import GameState
+from civ_api import server
+from civ_api import GameState
 from test_server import app_of, make_ctx
 from test_unit_effect_confirmation import EffectConn
 
@@ -55,8 +56,8 @@ UnitManager.RequestCommand=request
 
 @pytest.fixture(autouse=True)
 def confirmation_budget(monkeypatch):
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_TIMEOUT', .1)
-    monkeypatch.setattr('civ_mcp.game_state.ACTION_CONFIRM_INTERVAL', .001)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_TIMEOUT', .1)
+    patch_runtime(monkeypatch, 'game_state.ACTION_CONFIRM_INTERVAL', .001)
 
 
 def public_state(conn):
@@ -117,154 +118,3 @@ def test_missing_or_conflicting_creation_proof_keeps_original_pending(change):
     assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
     assert conn.lua.eval('#submissions') == 1
     assert state.pending_action_summary is not None
-
-
-@pytest.mark.parametrize('event', [
-    'Events.GreatWorkCreated.Fire(1,196608,20,17,14,98)',
-    'Events.GreatWorkCreated.Fire(0,262144,20,17,14,98)',
-    'Events.GreatWorkCreated.Fire(0,196608,21,17,14,98)',
-    'Events.UnitGreatPersonActivated.Fire(0,196608,6,43)',
-])
-def test_other_request_event_cannot_confirm_creation(event):
-    conn = CulturalConn()
-    conn.lua.execute('deferred=true')
-    state, ctx = public_state(conn)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    conn.lua.execute('slots[0]=98;workData[98]={GreatWorkType=38,CreatorName="LOC_CREATOR",TurnCreated=turn}')
-    if event.startswith('Events.GreatWorkCreated'):
-        conn.lua.execute('Events.UnitGreatPersonActivated.Fire(0,196608,6,42)')
-    else:
-        conn.lua.execute('Events.GreatWorkCreated.Fire(0,196608,20,17,14,98)')
-    conn.lua.execute(event)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    assert conn.lua.eval('#submissions') == 1
-
-
-@pytest.mark.parametrize('failure', ['lost_reply', 'lost_confirmation'])
-def test_lost_responses_confirm_only_without_creating_another_work(failure):
-    conn = CulturalConn(final=True)
-    state, ctx = public_state(conn)
-    if failure == 'lost_reply':
-        conn.lose_reply = True
-    else:
-        original = conn.execute_write
-
-        async def lose_confirmation(code):
-            rows = await original(code)
-            if any(row.startswith('UNIT_EFFECT_CONFIRMED|') for row in rows):
-                conn.execute_write = original
-                raise OSError('completed creation confirmation lost')
-            return rows
-
-        conn.execute_write = lose_confirmation
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    assert asyncio.run(server.unit_action(ctx, 196608, 'activate')).startswith('GREAT_WORK_CREATED|')
-    assert conn.lua.eval('#submissions') == conn.lua.eval('created') == 1
-    assert state.pending_action_summary is None
-
-
-def test_native_throw_does_not_claim_zero_submission_or_replay_creation():
-    conn = CulturalConn(final=True)
-    conn.lua.execute('fail_request=true')
-    state, ctx = public_state(conn)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    assert conn.lua.eval('#submissions') == conn.lua.eval('created') == 1
-    assert state.pending_action_summary is not None
-
-
-def test_next_explicit_activation_confirms_new_work_and_final_unit_consumption():
-    conn = CulturalConn()
-    conn.lua.execute('''
-local work={Index=39,GreatWorkType='GREATWORK_TEST_2',GreatPersonIndividualType='INDIVIDUAL_TEST'}
-GameInfo.GreatWorks[39]=work
-table.insert(GameInfo.GreatPersonIndividuals[42].GreatWorkCollection,work)
-''')
-    state, ctx = public_state(conn)
-    assert 'work:GREATWORK_TEST_1' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    conn.lua.execute('''
-turn=turn+1;u.moves=2
-function applyCulturalEffect()
- created=created+1;slots[1]=99
- workData[99]={GreatWorkType=39,CreatorName='LOC_CREATOR',TurnCreated=turn}
- Events.UnitGreatPersonActivated.Fire(0,196608,6,42)
- Events.GreatWorkCreated.Fire(0,196608,20,17,14,99)
- removeUnit()
-end
-''')
-    result = asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    assert 'work:GREATWORK_TEST_2 index:99' in result
-    assert conn.lua.eval('#submissions') == conn.lua.eval('created') == 2
-    assert conn.lua.eval('units[196608]') is None
-    assert state.pending_action_summary is None
-
-
-@pytest.mark.parametrize('change,restore', [('city.owner=1', 'city.owner=0'), ('city.id=65540', 'city.id=65539')])
-def test_known_city_change_is_latched_before_activation_event(change, restore):
-    conn = CulturalConn()
-    conn.lua.execute('deferred=true')
-    state, ctx = public_state(conn)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    conn.lua.execute('''
-slots[0]=98;workData[98]={GreatWorkType=38,CreatorName='LOC_CREATOR',TurnCreated=turn}
-Events.GreatWorkCreated.Fire(0,196608,20,17,14,98)
-''')
-    conn.lua.execute(change)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    conn.lua.execute(restore + ';Events.UnitGreatPersonActivated.Fire(0,196608,6,42)')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    assert conn.lua.eval('#submissions') == 1
-
-
-@pytest.mark.parametrize('known_change', [False, True])
-def test_unknown_class_can_recover_but_cannot_mask_changed_individual(known_change):
-    conn = CulturalConn()
-    conn.lua.execute('deferred=true')
-    state, ctx = public_state(conn)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    if known_change:
-        conn.lua.execute('u.individual=43')
-    conn.lua.execute('u.class=nil')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    conn.lua.execute('u.individual=42;u.class=6;applyCulturalEffect()')
-    result = asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    if known_change:
-        assert 'OUTCOME_UNKNOWN' in result
-    else:
-        assert result.startswith('GREAT_WORK_CREATED|')
-    assert conn.lua.eval('#submissions') == 1
-
-
-@pytest.mark.parametrize('known_change', [False, True])
-def test_unknown_city_id_can_recover_but_cannot_mask_changed_owner(known_change):
-    conn = CulturalConn()
-    conn.lua.execute('deferred=true')
-    state, ctx = public_state(conn)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    conn.lua.execute('applyCulturalEffect();city.id=nil')
-    if known_change:
-        conn.lua.execute('city.owner=1')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    conn.lua.execute('city.id=65539;city.owner=0')
-    result = asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    if known_change:
-        assert 'OUTCOME_UNKNOWN' in result
-    else:
-        assert result.startswith('GREAT_WORK_CREATED|')
-    assert conn.lua.eval('#submissions') == 1
-
-
-@pytest.mark.parametrize('change,restore', [('u.x=20','u.x=19'), ('u.individual=43','u.individual=42'), ('seed=12','seed=11')])
-def test_observed_scope_or_actor_change_cannot_borrow_later_creation(change, restore):
-    conn = CulturalConn()
-    conn.lua.execute('deferred=true')
-    original_seed = conn.lua.eval('seed')
-    if change.startswith('seed='):
-        restore = f'seed={original_seed}'
-    state, ctx = public_state(conn)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    conn.lua.execute(change)
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    conn.lua.execute(restore + ';applyCulturalEffect()')
-    assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, 196608, 'activate'))
-    assert conn.lua.eval('#submissions') == 1

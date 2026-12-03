@@ -1,18 +1,10 @@
-"""On-demand native growth facts, with the same units as the installed city UI.
-
-Overall growth is an engine observation. Do not reconstruct it by multiplying
-every component: happiness is a percent, other growth is an additive fraction,
-and occupation/housing/loyalty do not form a universal multiplicative formula.
-"""
-from civ_mcp.lua import public_reports
-from civ_mcp.lua.query_support import json_query_header
-from civ_mcp.snapshot import pending_facts
+from civ_mcp.lua._helpers import SENTINEL
+from civ_mcp.lua.query_support import json_query_header, read_city_report
 
 
 def build_query(city_id=None, *, evidence=False):
     if city_id is not None and (type(city_id) is not int or city_id < 0):
         raise ValueError('city_id must be a nonnegative full city ID')
-    # Reuse the existing JSON wire encoding; 17 digits preserve engine doubles.
     header = json_query_header(precise_numbers=True)
     return header + f'\nlocal wanted={city_id if city_id is not None else -1}\nlocal evidence={str(evidence).lower()}\n' + r'''
 local cities=A();local found=false
@@ -22,9 +14,9 @@ local ok,err=pcall(function()
   if wanted<0 or id==wanted then
    assert(city:GetOwner()==me,'OWN_CITY_SCOPE_MISMATCH');found=true
    local g=city:GetGrowth();local c={city_id=id,name=Locale.Lookup(city:GetName()),owner=me}
+   local prefix='city.'..id..'.'
    local function n(key,fn)
-    local value=read('city.'..id..'.'..key,fn)
-    if type(value)~='number' then value=missing('city.'..id..'.'..key) end
+    local value=readTyped(prefix..key,fn,'number')
     c[key]=value;return value
    end
    n('population',function()return city:GetPopulation()end)
@@ -44,48 +36,39 @@ local ok,err=pcall(function()
    n('loyalty_growth_multiplier',function()return g:GetLoyaltyGrowthModifier()end)
    n('other_growth_fraction',function()return g:GetOtherGrowthModifier()end)
    n('overall_growth_multiplier',function()return g:GetOverallGrowthModifier()end)
-   c.occupied=read('city.'..id..'.occupied',function()return city:IsOccupied()end)
-   if type(c.occupied)~='boolean'then c.occupied=missing('city.'..id..'.occupied')end
+   c.occupied=readTyped(prefix..'occupied',function()return city:IsOccupied()end,'boolean')
    local function difference(a,b)if type(a)=='number'and type(b)=='number'then return a-b end;return NULL end
    c.derived={food_consumption=difference(c.food_yield,c.food_surplus),
     food_remaining=difference(c.growth_threshold,c.food_stored),
     housing_headroom=difference(c.housing,c.population),amenities_balance=difference(c.amenities,c.amenities_needed)}
-   -- CitySupport uses this product for the next-turn progress bar when growing.
-   -- In a deficit the city UI explicitly does not apply growth multipliers.
    c.derived.growth_food_per_turn=NULL
    if type(c.turns_until_growth)=='number'and c.turns_until_growth>=0 and type(c.food_surplus)=='number'and c.food_surplus>0 and type(c.overall_growth_multiplier)=='number'then
     c.derived.growth_food_per_turn=c.food_surplus*c.overall_growth_multiplier
    elseif type(c.food_surplus)=='number'and c.food_surplus<=0 then c.derived.growth_food_per_turn=c.food_surplus end
    if evidence then
-    c.housing_sources={};c.amenity_sources={};c.amenity_losses={}
-    -- These are the installed CitySupport getter groups, not a promise that
-    -- all rules are additive or that the listed components reconcile totals.
-    for _,spec in ipairs({
+    local function components(group,methods)
+     local values={}
+     for _,spec in ipairs(methods) do
+      local key,method=spec[1],spec[2]
+      values[key]=readTyped(prefix..group..'.'..key,function()return g[method](g)end,'number')
+     end
+     return values
+    end
+    c.housing_sources=components('housing_sources',{
      {'water','GetHousingFromWater'},{'buildings','GetHousingFromBuildings'},
      {'improvements','GetHousingFromImprovements'},{'districts','GetHousingFromDistricts'},
      {'civics','GetHousingFromCivics'},{'great_people','GetHousingFromGreatPeople'},
-     {'starting_era','GetHousingFromStartingEra'},{'great_works','GetHousingFromGreatWorks'}})do
-     local key,method=spec[1],spec[2]
-     local value=read('city.'..id..'.housing_sources.'..key,function()return g[method](g)end)
-     c.housing_sources[key]=type(value)=='number'and value or missing('city.'..id..'.housing_sources.'..key)
-    end
-    for _,spec in ipairs({
+     {'starting_era','GetHousingFromStartingEra'},{'great_works','GetHousingFromGreatWorks'}})
+    c.amenity_sources=components('amenity_sources',{
      {'luxuries','GetAmenitiesFromLuxuries'},{'entertainment','GetAmenitiesFromEntertainment'},
      {'civics','GetAmenitiesFromCivics'},{'great_people','GetAmenitiesFromGreatPeople'},
      {'city_states','GetAmenitiesFromCityStates'},{'religion','GetAmenitiesFromReligion'},
      {'national_parks','GetAmenitiesFromNationalParks'},{'starting_era','GetAmenitiesFromStartingEra'},
      {'improvements','GetAmenitiesFromImprovements'},{'governors','GetAmenitiesFromGovernors'},
      {'districts','GetAmenitiesFromDistricts'},{'natural_wonders','GetAmenitiesFromNaturalWonders'},
-     {'traits','GetAmenitiesFromTraits'}})do
-     local key,method=spec[1],spec[2]
-     local value=read('city.'..id..'.amenity_sources.'..key,function()return g[method](g)end)
-     c.amenity_sources[key]=type(value)=='number'and value or missing('city.'..id..'.amenity_sources.'..key)
-    end
-    for _,spec in ipairs({{'war_weariness','GetAmenitiesLostFromWarWeariness'},{'bankruptcy','GetAmenitiesLostFromBankruptcy'}})do
-     local key,method=spec[1],spec[2]
-     local value=read('city.'..id..'.amenity_losses.'..key,function()return g[method](g)end)
-     c.amenity_losses[key]=type(value)=='number'and value or missing('city.'..id..'.amenity_losses.'..key)
-    end
+     {'traits','GetAmenitiesFromTraits'}})
+    c.amenity_losses=components('amenity_losses',{
+     {'war_weariness','GetAmenitiesLostFromWarWeariness'},{'bankruptcy','GetAmenitiesLostFromBankruptcy'}})
     c.source_basis='native CitySupport components; housing/amenity units, loss getters retain native sign; no complete additive reconciliation implied'
     c.yield_tooltips={}
     for _,kind in ipairs({'FOOD','PRODUCTION','GOLD','SCIENCE','CULTURE','FAITH'})do
@@ -102,11 +85,11 @@ table.sort(cities,function(a,b)return a.city_id<b.city_id end)
 local stable=queryWorldStable()
 local valid=ok and stable and (wanted<0 or found)
 local result={schema_version=1,status=valid and (#unknown==0 and 'ready'or 'partial')or 'unknown',
- identity={player_id=me,turn=turn,seed=seed,civilization=civ},cities=valid and cities or NULL,
+ identity={player_id=me or NULL,turn=turn or NULL,seed=seed or NULL,civilization=civ or NULL},cities=valid and cities or NULL,
  unknown_fields=unknown,scope='current owned cities; one InGame read, not atomic'}
 if not ok then result.error=tostring(err)elseif not stable then result.error='World identity incomplete or changed during read'elseif wanted>=0 and not found then result.error='Owned city ID not found'end
 print('PUBLIC_REPORT|'..encode(result))
-''' + f'print({public_reports.SENTINEL!r})'
+''' + f'print({SENTINEL!r})'
 
 
 def brief(data):
@@ -127,13 +110,4 @@ def brief(data):
 
 
 async def read_context(game, city_id=None, view='brief'):
-    if view not in ('brief','structured','evidence'):
-        raise ValueError('view must be brief, structured or evidence')
-    source=build_query(city_id,evidence=view=='evidence')
-    pending=pending_facts(game)
-    if any(pending.values()):
-        return dict(schema_version=1,status='blocked',pending=pending,error='Confirm the original pending operation first.')
-    data=public_reports.parse(await game.conn.execute_write(source,timeout=30.0))
-    if view=='brief':
-        return dict(schema_version=1,status=data['status'],report=brief(data))
-    return data
+    return await read_city_report(game, city_id, view, build=build_query, brief=brief, payload_key="cities")

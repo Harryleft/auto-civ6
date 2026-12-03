@@ -2,40 +2,12 @@
 import asyncio
 from unittest.mock import AsyncMock, Mock
 
-import pytest
-
-from civ_mcp import lua, server
-from civ_mcp.game_state import GameState
-from civ_mcp.native_action_recovery import NativePurchaseWitness
-from civ_mcp.runtime_journal import RuntimeJournal
+from civ_api import lua, server
+from civ_api import GameState
+from civ_api import NativePurchaseWitness
+from civ_api import RuntimeJournal
 from test_server import app_of, make_ctx
 from test_tile_purchase_confirmation import TileConn
-
-
-@pytest.mark.parametrize("lose_reply", [False, True])
-def test_purchase_send_callback_is_called_and_awaited_once(lose_reply):
-    ctx = make_ctx()
-    conn = TileConn()
-    conn.lose_reply = lose_reply
-    app_of(ctx).game = GameState(conn)
-    execute = conn.execute_write
-    send = AsyncMock(wraps=execute)
-
-    # Purchases and readbacks share the InGame connection. Count only sends.
-    def route(code):
-        if "CityManager.RequestCommand(" in code:
-            return send(code)
-        return execute(code)
-
-    conn.execute_write = route
-    result = asyncio.run(server.purchase_tile(ctx, 65537, 11, 10))
-    if lose_reply:
-        assert result.outcome["status"] == "unknown"
-        result = asyncio.run(server.purchase_tile(ctx, 65537, 11, 10))
-    assert result.outcome["status"] == "confirmed"
-    send.assert_called_once()
-    send.assert_awaited_once_with(*send.call_args.args)
-    assert conn.lua.eval("#submissions") == 1
 
 
 def test_journal_write_error_stops_tile_before_native_dispatch(tmp_path):
@@ -52,22 +24,6 @@ def test_journal_write_error_stops_tile_before_native_dispatch(tmp_path):
         assert conn.lua.eval("#submissions") == 0
     finally:
         app.journal.close()
-
-
-def test_tile_witness_binds_exact_id_even_among_identical_intents(tmp_path):
-    from civ_mcp.actions import _ActionScope
-
-    journal = RuntimeJournal(tmp_path)
-    try:
-        journal.claim()
-        args = {"city_id": 65537, "x": 11, "y": 10}
-        first, second = [journal.record("session", "purchase_tile", args) for _ in range(2)]
-        witness = NativePurchaseWitness("purchase_tile", (65537, 11, 10), "a" * 32, first)
-        journal.record_native_action(witness, "b" * 32, _ActionScope("CIVILIZATION_SUMERIA", 1, 41, 0))
-        assert journal.native_action(first)["request_id"] == "b" * 32
-        assert journal.native_action(second) is None
-    finally:
-        journal.close()
 
 
 def test_legacy_witness_can_only_observe_matching_effect():

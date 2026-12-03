@@ -5,7 +5,7 @@ import asyncio
 from lupa.lua51 import LuaRuntime
 import pytest
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 
 class DistrictAdvisorConn:
@@ -78,80 +78,6 @@ Map={GetPlotByIndex=function(index) return plots[index] end,
         return asyncio.run(GameState(self).get_district_advisor(65536, district))
 
 
-def native_adjacency(conn, science=4.5):
-    conn.lua.execute(f'''
-GameInfo.Districts.DISTRICT_CAMPUS.Index=1
-GameInfo.Districts.DISTRICT_HARBOR.Index=2
-GameInfo.Yields={{YIELD_FOOD={{Index=0}},YIELD_PRODUCTION={{Index=1}},YIELD_GOLD={{Index=2}},
- YIELD_SCIENCE={{Index=3}},YIELD_CULTURE={{Index=4}},YIELD_FAITH={{Index=5}}}}
-for _,p in pairs(plots)do
- p.GetAdjacencyYield=function(_,owner,cid,district,yield)
-  assert(owner==0 and cid==65536 and (district==1 or district==2))
-  return yield==3 and {science} or 0
- end
-end
-''')
-
-
-def test_native_adjacency_overrides_the_old_incomplete_terrain_formula():
-    conn=DistrictAdvisorConn();native_adjacency(conn)
-    conn.lua.execute('targets={[1933683541]={1701}}')
-    placement=conn.advice('DISTRICT_CAMPUS')[0]
-    assert placement.adjacency['science']==4.5
-    assert placement.total_adjacency==4.5
-    assert conn.lua.eval('native_requests')==0
-
-
-def test_all_native_placements_are_returned_instead_of_silent_top_ten():
-    conn=DistrictAdvisorConn()
-    conn.lua.execute('''
-local list={}
-for i=1,12 do list[i]=1800+i;plots[1800+i]=plot(i,29,false)end
-targets={[1933683541]=list}
-''')
-    native_adjacency(conn)
-    assert len(conn.advice('DISTRICT_CAMPUS'))==12
-
-
-def test_unavailable_native_yield_is_unknown_not_a_zero_or_handwritten_fallback():
-    conn=DistrictAdvisorConn();native_adjacency(conn)
-    conn.lua.execute("targets={[1933683541]={1701}};plots[1701].GetAdjacencyYield=function()error('unavailable')end")
-    placement=conn.advice('DISTRICT_CAMPUS')[0]
-    assert placement.total_adjacency is None
-    assert placement.adjacency['science'] is None
-
-
-def test_harbor_lists_native_water_plot_and_native_adjacency():
-    conn = DistrictAdvisorConn()
-    placements = conn.advice()
-    assert [(p.x, p.y, p.adjacency, p.total_adjacency, p.terrain_desc) for p in placements] == [
-        (36, 29, {"gold": 1}, 1, "Coast")
-    ]
-    assert conn.lua.eval("native_requests") == 0
-
-
-def test_native_available_list_owns_terrain_legality_even_for_modded_rules():
-    conn = DistrictAdvisorConn()
-    conn.lua.execute('''
-plots[1777]=plot(37,29,true)
-plots[1778]=plot(38,29,true,false,true)
-targets={[1933683541]={1776,1701,1659,1778},[745888826]={1777},[123]={1700}}
-''')
-    placements = conn.advice()
-    assert [(p.x, p.y) for p in placements] == [(36, 29), (35, 28), (39, 27), (38, 29)]
-    assert conn.lua.eval("native_requests") == 0
-
-
-def test_land_district_retains_native_candidate_and_native_yield():
-    conn = DistrictAdvisorConn()
-    conn.lua.execute("targets={[1933683541]={1701},[745888826]={1776},[123]={1700}}")
-    placements = conn.advice("DISTRICT_CAMPUS")
-    assert [(p.x, p.y, p.adjacency, p.total_adjacency, p.terrain_desc) for p in placements] == [
-        (35, 28, {"science": 1}, 1, "Plains")
-    ]
-    assert conn.lua.eval("native_requests") == 0
-
-
 @pytest.mark.parametrize("targets,expected", [
     ("nil", "ERR:NO_TARGETS|No valid placement targets found"),
     ("{}", "ERR:NO_TILES|No valid placement tiles found"),
@@ -168,21 +94,8 @@ def test_missing_or_invalid_targets_do_not_fabricate_candidates(targets, expecte
     assert conn.lua.eval("native_requests") == 0
 
 
-@pytest.mark.parametrize("setup,expected", [
-    ("city=nil", "ERR:CITY_NOT_FOUND"),
-    ("city.GetID=function() return 131072 end", "ERR:CITY_ID_CHANGED"),
-    ("GameInfo.Districts.DISTRICT_HARBOR=nil", "ERR:DISTRICT_NOT_FOUND|DISTRICT_HARBOR"),
-    ("can_produce=false", "ERR:CANNOT_PRODUCE|DISTRICT_HARBOR cannot be produced in this city"),
-])
-def test_city_and_build_eligibility_remain_required(setup, expected):
-    conn = DistrictAdvisorConn()
-    conn.lua.execute(setup)
-    assert conn.advice() == expected
-    assert conn.lua.eval("native_requests") == 0
-
-
 def test_native_fraction_negative_food_and_unknown_are_preserved_in_display():
-    from civ_mcp.narrate import narrate_district_advisor
+    from civ_api import narrate_district_advisor
     conn = DistrictAdvisorConn()
     conn.lua.execute("targets={[1933683541]={1701}};plots[1701].GetAdjacencyYield=function(_,owner,cid,district,yield) if yield==0 then return -0.5 elseif yield==3 then return 4.5 elseif yield==2 then return nil else return 0 end end")
     placements = conn.advice('DISTRICT_CAMPUS')

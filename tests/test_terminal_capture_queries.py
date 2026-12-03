@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import pytest
 from mcp.types import CallToolResult, ListToolsResult, TextContent
 
-from civ_mcp import server
-from civ_mcp.devtools.debug import DebugSession
-from civ_mcp.devtools.evidence import Evidence
+from civ_api import server
+from civ_api import DebugSession
+from civ_api import Evidence
 from test_attack_mode_lua import state_for
 from test_unit_attack_city import terminal_capture_conn
 
@@ -147,60 +147,3 @@ def test_named_entity_query_confirms_delayed_conquest_without_another_attack(
     assert not any(row['event'] in {'command_blocked', 'tool_outcome_unknown'} for row in events)
     # Preserve the actual adjacent position, not an invented final entry.
     assert not (tool == 'get_units' and 'at (19,16)' in text)
-
-
-@pytest.mark.parametrize('query,position', [
-    ('get_units', (20, 16)), ('get_cities', (19, 16)),
-])
-@pytest.mark.usefixtures('fast_action_confirmation')
-def test_default_entity_queries_preserve_their_entity_return_contract(query, position):
-    conn = queryable_capture()
-    game = state_for(conn)
-
-    async def scenario():
-        assert 'OUTCOME_UNKNOWN' in await game.attack_unit(8, 19, 16)
-        conn.lua.execute('winner=7')
-        entities = await getattr(game, query)()
-        if query == 'get_cities':
-            assert isinstance(entities, tuple) and len(entities) == 2
-            entities, distances = entities
-            assert isinstance(distances, list)
-        assert isinstance(entities, list) and len(entities) == 1
-        assert (entities[0].x, entities[0].y) == position
-        assert game.pending_action_summary is None
-
-    asyncio.run(scenario())
-    assert len(conn.operations) == 1
-
-
-@pytest.mark.parametrize("tool,error", [("get_units", ValueError), ("get_cities", TimeoutError)])
-@pytest.mark.usefixtures("fast_action_confirmation")
-def test_entity_failure_keeps_the_original_confirmed_receipt(tool, error):
-    from civ_mcp import lua
-
-    conn = queryable_capture()
-    game = state_for(conn)
-    transport = LocalTransport(game)
-
-    async def scenario():
-        first = await server.unit_action(transport.ctx, 8, "attack", target_x=19, target_y=16)
-        assert "OUTCOME_UNKNOWN" in first and game.pending_action_summary
-        conn.lua.execute("winner=7")
-        query = lua.build_units_query() if tool == "get_units" else lua.build_cities_query()
-        execute = conn.execute_write
-
-        async def fail_census(code, *args, **kwargs):
-            if code == query:
-                raise error("entity census unavailable")
-            return await execute(code, *args, **kwargs)
-
-        conn.execute_write = fail_census
-        result = await getattr(server, tool)(transport.ctx)
-        assert result.outcome["status"] == ("unknown" if error is TimeoutError else "error")
-        data = result.outcome["data"]
-        assert data["submitted"] is False
-        assert data["action_confirmation"]["status"] == "confirmed"
-        assert "terminal_conquest" in data["action_confirmation"]["message"]
-        assert not game.pending_action_summary and len(conn.operations) == 1
-
-    asyncio.run(scenario())

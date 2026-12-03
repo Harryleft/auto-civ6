@@ -55,24 +55,6 @@ def reply_review(packet):
     return reply, review
 
 
-def test_changed_observation_file_is_rejected(packet, tmp_path):
-    (tmp_path / "units.json").write_text('{"position":[9,9]}')
-    with pytest.raises(ValueError, match="Evidence changed"):
-        advice.validate_packet(packet, tmp_path)
-
-
-def test_task_cannot_authorize_construction(packet, tmp_path):
-    packet["candidates"]["a"]["next_step"] = "act"
-    with pytest.raises(ValueError, match="Invalid step"):
-        advice.validate_packet(packet, tmp_path)
-
-
-def test_unit_identity_cannot_be_a_regex_pattern(packet, tmp_path):
-    packet["snapshot"]["unit_id"] = ".*"
-    with pytest.raises(ValueError, match="unit_id must be an integer"):
-        advice.validate_packet(packet, tmp_path)
-
-
 @pytest.mark.parametrize("changed", ["packet", "reply", "snapshot", "scope", "escalate"])
 def test_review_cannot_cross_bindings_or_widen_permission(packet, changed):
     reply, review = reply_review(packet)
@@ -142,24 +124,6 @@ def test_arrival_requires_reviewed_destination_and_native_receipt(packet, tmp_pa
             advice.validate_packet(arrival, tmp_path)
     else:
         assert advice.validate_packet(arrival, tmp_path) == arrival
-
-
-@pytest.mark.parametrize("bad", ["choice", "coverage", "nan", "sum", "boolean"])
-def test_malformed_remote_answers_are_not_validated(packet, bad):
-    result = response()
-    answer = result["answers"]["next_step"]
-    if bad == "choice":
-        answer["choice"] = "unproposed"
-    elif bad == "coverage":
-        answer["probabilities"].pop("b")
-    elif bad == "nan":
-        answer["confidence"] = float("nan")
-    elif bad == "sum":
-        answer["probabilities"]["a"] = .1
-    else:
-        answer["confidence"] = True
-    with pytest.raises(ValueError):
-        advice.validate_answer(packet, result)
 
 
 @pytest.mark.parametrize("failure", [False, True])

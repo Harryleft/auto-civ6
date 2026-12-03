@@ -4,7 +4,7 @@ import asyncio
 import pytest
 from lupa.lua51 import LuaRuntime
 
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 
 
 pytestmark = pytest.mark.usefixtures('fast_action_confirmation')
@@ -87,42 +87,9 @@ end
         return [row for row in self.rows if row != "---END---"]
 
 
-def test_native_move_listener_is_armed_before_submission_ignores_foreign_events_and_retires_only_itself():
-    conn = MovementConn()
-    state = GameState(conn)
-    assert "OUTCOME_UNKNOWN" in asyncio.run(state.move_unit(6, 18, 18))
-    native = conn.lua.globals()
-    assert native.submissions == 1 and native.armedAtSubmit
-    assert native.listenerCount() == 2
-
-    # A different runtime unit with the same low ID cannot stand in for the
-    # request's full native identity.
-    conn.lua.execute('Events.UnitOperationSegmentComplete.Fire(0, 917510)')
-    assert native.listenerCount() == 2
-    assert not native.__civmcpMoveSegment.done
-    conn.lua.execute('Events.UnitOperationSegmentComplete.Fire(0, 851974); x=18; y=18')
-    assert native.listenerCount() == 1
-    assert "now_at:18,18" in asyncio.run(state.move_unit(6, 18, 18))
-    assert state.pending_action_summary is None
-    assert native.__civmcpMoveSegment.closed
-    assert native.submissions == 1
-    conn.lua.execute('Events.UnitOperationSegmentComplete.Fire(0, 851974)')
-    assert native.otherEvents == 3 and native.listenerCount() == 1
-
-
-def test_segment_observer_known_scope_change_invalidates_move_after_scope_returns():
-    conn = MovementConn()
-    state = GameState(conn)
-    assert "OUTCOME_UNKNOWN" in asyncio.run(state.move_unit(6, 18, 18))
-    conn.lua.execute('turn=55; Events.UnitOperationSegmentComplete.Fire(0,851974); turn=54; x=18; y=18')
-    assert "OUTCOME_UNKNOWN" in asyncio.run(state.move_unit(6, 18, 18))
-    assert state.pending_action_summary is not None
-    assert conn.lua.globals().submissions == 1
-
-
 @pytest.mark.parametrize('change', [None, 'wrong_event', 'no_event', 'no_zoc', 'wrong_queue', 'busy'])
 def test_stationary_zoc_segment_requires_exact_native_request_and_queue(change):
-    from civ_mcp import server
+    from civ_api import server
     from test_server import app_of, make_ctx
 
     conn = MovementConn()

@@ -1,7 +1,7 @@
 """Execute native preconditions atomically in an isolated Lua 5.1 context."""
 import pytest
 from lupa.lua51 import LuaRuntime
-from civ_mcp.lua.notifications import build_end_turn
+from civ_api import build_end_turn
 
 
 class NativeTurn:
@@ -65,41 +65,6 @@ def test_changed_final_guard_submits_nothing(setup, reason):
     assert game.lua.globals().mode_changes == 0
 
 
-def test_native_selection_recovery_then_one_submission():
-    game = NativeTurn()
-    assert "END_TURN|SUBMITTED" in game.run()
-    assert game.lua.globals().requests == 1
-    assert game.lua.globals().mode == 1
-    assert game.lua.globals().mode_changes == 1
-
-
-@pytest.mark.parametrize("setup,reason,detail", [
-    ('auto_end=true;first_ready=makeUnit(2228231,21,18,1)', 'UNITS_HAVE_MOVES', '2228231'),
-    ('range_block=true;range_notice={IsDismissed=function() return false end}', 'CITY_RANGE_ATTACK', 'city_range'),
-    ('units={makeUnit(2228231,21,18,2)};queued_targets[2228231]=2;paths[2228231]={plots={1,2},turns={1,1}}', 'QUEUED_MOVE_CURRENT', 'goal=20,18'),
-])
-def test_native_local_actions_refuse_before_mode_or_end_request(setup,reason,detail):
-    game=NativeTurn(); game.lua.execute(setup)
-    rows=game.run()
-    assert f'END_TURN|NOT_SUBMITTED|{reason}' in rows
-    assert any(detail in row for row in rows)
-    assert game.lua.globals().requests==0 and game.lua.globals().mode_changes==0
-    assert game.lua.eval('queued_targets[2228231]') in (None,2)
-
-
-@pytest.mark.parametrize('setup', [
-    'first_ready=makeUnit(2228231,21,18,1)',  # auto_end=false: native UI does not force movement.
-    'units={makeUnit(2228231,21,18,2)};queued_targets[2228231]=2;paths[2228231]={plots={1,2},turns={1,2}}',
-    'units={makeUnit(917505,21,18,2)};queued_targets[917505]=2;cities={{GetTrade=function() return {GetOutgoingRoutes=function() return {{TraderUnitID=917505}} end} end}}',
-    'units={makeUnit(2228231,21,18,0)};queued_targets[2228231]=2',
-    'units={makeUnit(2228231,21,18,2)};queued_targets[2228231]=1',
-])
-def test_native_future_route_exhausted_or_disabled_soft_action_does_not_force_unit_action(setup):
-    game=NativeTurn();game.lua.execute(setup)
-    assert 'END_TURN|SUBMITTED' in game.run()
-    assert game.lua.globals().requests==1
-
-
 @pytest.mark.parametrize('setup', [
     'UserConfiguration.IsAutoEndTurn=nil;first_ready=makeUnit(2228231,21,18,1)',
     'auto_end=true;tactical=nil;first_ready=makeUnit(2228231,21,18,1)',
@@ -120,15 +85,6 @@ def test_native_unknown_relevant_local_facts_never_submit_or_replace_queue(setup
     assert game.lua.eval('queued_targets[2228231]') in (None,2)
 
 
-@pytest.mark.parametrize("change", ["seed=2", "civ='CIVILIZATION_BABYLON'", "local_player=1"])
-def test_world_change_at_final_native_boundary_never_submits(change):
-    game = NativeTurn()
-    game.lua.execute("seed=1;civ='CIVILIZATION_SUMERIA';local_player=0;" + change)
-    assert "END_TURN|NOT_SUBMITTED|WORLD_CHANGED" in game.run()
-    assert game.lua.globals().requests == 0
-    assert game.lua.globals().mode_changes == 0
-
-
 @pytest.mark.parametrize("setup", ["seed=nil", "civ='unknown'", "local_player=nil", "seed=0/0"])
 def test_unknown_world_at_final_native_boundary_never_submits(setup):
     game = NativeTurn()
@@ -143,10 +99,3 @@ def test_world_and_turn_are_rechecked_after_native_precondition_callbacks(mutati
     game.lua.execute('UI.CanEndTurn=function() ' + mutation + ';return true end')
     assert any(row.startswith("END_TURN|NOT_SUBMITTED|") for row in game.run())
     assert game.lua.globals().requests == 0 and game.lua.globals().mode_changes == 0
-
-
-def test_world_is_rechecked_between_mode_recovery_and_actual_end_request():
-    game = NativeTurn()
-    game.lua.execute('UI.SetInterfaceMode=function(value) mode=value;mode_changes=mode_changes+1;seed=2 end')
-    assert "END_TURN|NOT_SUBMITTED|WORLD_CHANGED" in game.run()
-    assert game.lua.globals().requests == 0

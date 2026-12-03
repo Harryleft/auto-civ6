@@ -1,35 +1,12 @@
-"""Unit commands and operations with original-unit native effect evidence."""
-import json
-
-from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
+from civ_mcp.lua._witness import SENTINEL, W_CORE, W_PRESSURES, emit, j, one_row
 from civ_mcp.lua.great_works import LUA_GREAT_WORK
 
 
-_CONTEXT = _LUA_ACTION_SCOPE + '''
-local function count(value)
- assert(type(value)=="number" and value>=0 and value<math.huge and value%1==0,"COUNT_UNAVAILABLE")
- return value
-end
-local function effectUnit(owner,id)
- local unit=UnitManager.GetUnit(owner,id%65536)
- assert(unit and unit:GetID()==id and unit:GetOwner()==owner,"UNIT_ID_CHANGED")
- return unit
-end
+_CONTEXT = W_CORE + W_PRESSURES + '''
+local function count(v) return wInt(v,0,"COUNT_UNAVAILABLE") end
+local function effectUnit(owner,id) return wUnit(owner,id,"UNIT_ID_CHANGED",true) end
 local function pressure(city,religion)
- -- CityBannerManager calls row.Pressure LifetimePressure; its separate
- -- GetTotalPressureOnCity reading is not the accumulated spread effect.
- local rows=city:GetReligion():GetReligionsInCity()
- assert(type(rows)=="table","PRESSURE_UNAVAILABLE")
- local seen,value={},0
- for _,row in pairs(rows) do
-  assert(type(row)=="table" and scopeInteger(row.Religion) and row.Religion>=-1
-   and not seen[row.Religion],"PRESSURE_UNAVAILABLE")
-  assert(type(row.Pressure)=="number" and row.Pressure>=0 and row.Pressure<math.huge,"PRESSURE_UNAVAILABLE")
-  seen[row.Religion]=true
-  if row.Religion==religion then value=row.Pressure end
- end
- -- Absence means zero only after every native record has been validated.
- return value
+ return wPressures(city)[religion] or 0
 end
 local function cityAt(x,y)
  local city=CityManager.GetCityAt(x,y)
@@ -44,8 +21,6 @@ local function spreadTargetArraySize(plots,modifiers,reason)
    assert(scopeIndex(key) and key>0,reason)
    n=n+1
   end
-  -- Lua 5.1 #/ipairs can stop at holes even when # equals the key count.
-  -- Require actual entries at every index; metatable defaults are not facts.
   for i=1,n do assert(rawget(values,i)~=nil,reason) end
   return n
  end
@@ -57,8 +32,6 @@ local function spreadTargetArraySize(plots,modifiers,reason)
  return n
 end
 local function spreadTarget(unit,operation)
- -- Bind an actual operated city plot. Adjacent targets come only from native
- -- PLOTS/MODIFIERS, as in WorldInput, never a nearest-city heuristic.
  local target=cityAt(unit:GetX(),unit:GetY())
  if target then return target end
  local readable,results=pcall(function()return UnitManager.GetOperationTargets(unit,operation)end)
@@ -76,13 +49,8 @@ local function spreadTarget(unit,operation)
  assert(target,"TARGET_UNAVAILABLE")
  return target
 end
-local function retireEffect(r)
- if not r or not r.handlers then return end
- for name,handler in pairs(r.handlers) do pcall(function() Events[name].Remove(handler) end) end
-end
 local function condemnTarget(owner,x,y)
  assert(PlayersVisibility[owner]:IsVisible(x,y)==true,"TARGET_NOT_VISIBLE")
- -- WorldInput inspects ANY layer; the default plot layer omits religious units.
  assert(scopeInteger(MapLayers.ANY),"TARGET_LAYER_UNAVAILABLE")
  local units=Units.GetUnitsInPlotLayerID(x,y,MapLayers.ANY)
  assert(type(units)=="table","TARGET_UNAVAILABLE")
@@ -107,24 +75,15 @@ local function condemnTarget(owner,x,y)
  assert(target,"NO_RELIGIOUS_TARGET")
  return target
 end
+local function effectReligion(v) return scopeInteger(v) and v>=-1 end
 local function sameEffectEntity(r,unit,before)
- local known=true
- local checks={{"GetID","id"},{"GetOwner","owner"},{"GetX","x"},{"GetY","y"}}
- if before.unitType~=nil then table.insert(checks,{"GetType","unitType"}) end
- if before.religion~=nil then table.insert(checks,{"GetReligionType","religion"}) end
- for _,check in ipairs(checks) do
-  local ok,value=pcall(function() return unit[check[1]](unit) end)
-  local valid=ok and (check[2]=="owner" and scopePlayer(value)
-   or check[2]=="religion" and scopeInteger(value) and value>=-1
-   or check[2]~="owner" and check[2]~="religion" and scopeIndex(value))
-  if not valid then known=false elseif value~=before[check[2]] then r.invalid=true end
- end
- return known and not r.invalid
+ local checks={{"GetID","id",scopeIndex},{"GetOwner","owner",scopePlayer},
+  {"GetX","x",scopeIndex},{"GetY","y",scopeIndex}}
+ if before.unitType~=nil then table.insert(checks,{"GetType","unitType",scopeIndex}) end
+ if before.religion~=nil then table.insert(checks,{"GetReligionType","religion",effectReligion}) end
+ return wEntity(r,unit,before,checks)
 end
 local function inquisitionFacts(r)
- -- Read both actor views and founder state independently. A missing getter
- -- must not hide a readable identity change in another original fact.
- -- InGame's launch flag is a stale UI cache; GameCore owns that result proof.
  local known=true
  local function read(getter)
   local ok,value=pcall(getter)
@@ -153,11 +112,6 @@ end
 
 _SPREAD_TARGET_CONTEXT = '''
 local function boundSpreadTarget(unit,operation,x,y)
- -- Coordinates bind an expectation; SPREAD has no UI targeting mode/parameters.
- -- The trusted-scene assumption is that a fully observable current/adjacent
- -- area with one city constrains the automatic target. This is not an SDK
- -- target receipt or support for mods/farther ranges. Actual effect confirmation
- -- must still prove this city's identity/pressure (or owned Core followers).
  assert(Map and type(Map.GetPlot)=="function" and type(Map.GetAdjacentPlot)=="function","TARGET_AREA_UNAVAILABLE")
  local ux,uy=unit:GetX(),unit:GetY()
  local plots={Map.GetPlot(ux,uy)}
@@ -165,8 +119,6 @@ local function boundSpreadTarget(unit,operation,x,y)
  assert(plots[1]:GetX()==ux and plots[1]:GetY()==uy,"TARGET_AREA_UNAVAILABLE")
  for direction=0,5 do
   local readable,plot=pcall(Map.GetAdjacentPlot,ux,uy,direction)
-  -- Boundary/nil neighbors are outside this deliberately bounded seven-plot
-  -- precondition; do not broaden it by silently skipping missing positions.
   assert(readable and plot,"TARGET_AREA_UNAVAILABLE")
   table.insert(plots,plot)
  end
@@ -193,8 +145,6 @@ local function boundSpreadTarget(unit,operation,x,y)
  end
  assert(target,"TARGET_UNAVAILABLE")
  assert(target:GetX()==x and target:GetY()==y,"TARGET_MISMATCH")
- -- A usable native target list may constrain the operation further. Never
- -- override a conflicting native reading with the local-area assumption.
  local readable,results=pcall(function() return UnitManager.GetOperationTargets(unit,operation) end)
  if readable and type(results)=="table" and UnitOperationResults then
   local nativePlots,nativeModifiers=results[UnitOperationResults.PLOTS],results[UnitOperationResults.MODIFIERS]
@@ -234,17 +184,14 @@ end
 def build_unit_effect(kind: str, unit_id: int, token: str, *, core_religion: int | None = None, core_followers: tuple | None = None, target: tuple | None = None) -> str:
     follower_lua = "nil" if core_followers is None else "{" + ",".join(map(str, core_followers)) + "}"
     target_lua = "nil" if target is None else "{" + f"x={target[0]},y={target[1]}" + "}"
-    return _CONTEXT + (_SPREAD_TARGET_CONTEXT if kind == 'spread_religion' else '') + f'''
+    return emit(f'''
 local ok,r=pcall(function()
  assert(__civmcpUnitEffect==nil or type(__civmcpUnitEffect)=="table","RECEIPT_STORAGE_UNAVAILABLE")
  assert(UI.IsGameCoreBusy()==false,"CORE_BUSY_OR_UNKNOWN")
  local owner=Game.GetLocalPlayer()
- local civ=PlayerConfigurations[owner]:GetCivilizationTypeName()
- local seed,turn=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),Game.GetCurrentGameTurn()
+ local r=wScope(owner,{{token={j(token)},kind={j(kind)},id={unit_id},handlers={{}}}})
  local unit=effectUnit(owner,{unit_id})
- local r={{token={json.dumps(token)},kind={json.dumps(kind)},id={unit_id},owner=owner,
-  unitType=unit:GetType(),x=unit:GetX(),y=unit:GetY(),handlers={{}},
-  civ=civ,seed=seed,turn=turn}}
+ r.unitType,r.x,r.y=unit:GetType(),unit:GetX(),unit:GetY()
  if r.kind=="launch_inquisition" then
   r.mode="inquisition"
   assert(scopeIndex(r.unitType) and scopeIndex(r.x) and scopeIndex(r.y),"UNIT_IDENTITY_UNAVAILABLE")
@@ -292,20 +239,16 @@ local ok,r=pcall(function()
     assert(r.city.owner==owner and r.city.id==f[1] and r.city.x==f[2] and r.city.y==f[3]
      and r.religion==f[4] and r.x==f[6] and r.y==f[7],"CORE_CITY_OR_RELIGION_CHANGED")
    end
-  -- UnitPanel's non-mode action submits only (unit, hash), with no city params.
   r.params=nil
  else
   local gp=unit:GetGreatPerson()
   r.individual=count(gp:GetIndividual());r.class=count(gp:GetClass())
   r.charges=count(gp:GetActionCharges());r.mode="great_person"
   if GameInfo.Units[r.unitType].UnitType=="UNIT_GREAT_PROPHET" then
-   -- Native GreatPeople_Prophets.xml sets ActionCharges=0 for every prophet.
    r.mode="prophet"
    local religion=Players[owner]:GetReligion()
    r.beliefs=count(religion:GetNumBeliefsEarned())
    r.created=religion:GetReligionTypeCreated()
-   -- The aggregate founding-unit flag can be false for an eligible prophet.
-   -- Exact FOUND_RELIGION eligibility below decides whether to submit.
    assert(type(r.created)=="number" and r.created<0,"FOUNDING_NOT_AVAILABLE")
    local op=GameInfo.UnitOperations["UNITOPERATION_FOUND_RELIGION"]
    assert(op and type(op.Hash)=="number","OPERATION_UNAVAILABLE")
@@ -337,39 +280,34 @@ local ok,r=pcall(function()
  end
  local eventNames={{r.event,"UnitRemovedFromMap"}}
  if r.mode=="great_work" then table.insert(eventNames,"GreatWorkCreated") end
- for _,name in ipairs(eventNames) do
-  assert(Events and Events[name] and type(Events[name].Add)=="function"
-   and type(Events[name].Remove)=="function","OBSERVER_UNAVAILABLE")
- end
+ wCheckEv(eventNames,"OBSERVER_UNAVAILABLE")
  return r
 end)
 if not ok then
  local refusal=tostring(r)
- if {json.dumps(kind)}=="spread_religion" then refusal=spreadTargetRefusal(r) end
+ if {j(kind)}=="spread_religion" then refusal=spreadTargetRefusal(r) end
  print("ERR:UNIT_EFFECT_REFUSED|"..refusal);print("{SENTINEL}");return
 end
-retireEffect(__civmcpUnitEffect)
+wRetire(__civmcpUnitEffect)
 __civmcpUnitEffect=r
--- Keep only scalar identities. Final-charge activation can destroy userdata inside RequestCommand.
 if r.mode=="condemn" then
  r.handlers.UnitCommandStarted=function(owner,id,command)
-  if __civmcpUnitEffect~=r or not r.entered or owner~=r.owner or id~=r.id or not sameScope(r) then return end
+  if not wEvent(r,__civmcpUnitEffect,owner,id) then return end
   if command==r.command then r.started=true else r.invalid=true end
  end
 elseif r.mode=="great_person" or r.mode=="great_work" then
  r.handlers.UnitGreatPersonActivated=function(owner,id,class,individual)
-  if __civmcpUnitEffect==r and r.entered and owner==r.owner and id==r.id
-   and class==r.class and individual==r.individual and sameScope(r) then r.activated=true end
+  if class==r.class and individual==r.individual
+   and wEvent(r,__civmcpUnitEffect,owner,id) then r.activated=true end
  end
 else
  r.handlers.UnitOperationStarted=function(owner,id,operation)
-  if __civmcpUnitEffect==r and r.entered and owner==r.owner and id==r.id
-   and operation==r.operation and sameScope(r) then r.started=true end
+  if operation==r.operation and wEvent(r,__civmcpUnitEffect,owner,id) then r.started=true end
  end
 end
 if r.mode=="great_work" then
  r.handlers.GreatWorkCreated=function(owner,creator,x,y,building,index)
-  if __civmcpUnitEffect~=r or not r.entered or owner~=r.owner or creator~=r.id or not sameScope(r) then return end
+  if not wEvent(r,__civmcpUnitEffect,owner,creator) then return end
   local prior=r.createdWork
   if prior and (prior.x~=x or prior.y~=y or prior.building~=building or prior.index~=index) then r.invalid=true end
   r.createdWork={{x=x,y=y,building=building,index=index}}
@@ -379,10 +317,8 @@ r.handlers.UnitRemovedFromMap=function(owner,id)
  local target=r.mode=="condemn" and r.target or r
  if __civmcpUnitEffect==r and r.entered and owner==target.owner and id==target.id and sameScope(r) then r.removed=true end
 end
-local armed=pcall(function()
- for name,handler in pairs(r.handlers) do Events[name].Add(handler) end
-end)
-if not armed then retireEffect(r);print("ERR:UNIT_EFFECT_REFUSED|OBSERVER_UNAVAILABLE");print("{SENTINEL}");return end
+local armed=wArm(r)
+if not armed then wRetire(r);print("ERR:UNIT_EFFECT_REFUSED|OBSERVER_UNAVAILABLE");print("{SENTINEL}");return end
 local resolvedUnit
 if r.mode=="condemn" or r.mode=="spread" or r.mode=="inquisition" or r.mode=="great_work" then
  local entryOK,actor=pcall(function()
@@ -420,7 +356,7 @@ if r.mode=="condemn" or r.mode=="spread" or r.mode=="inquisition" or r.mode=="gr
    local detail,known=spreadTargetRefusal(actor)
    refusal=known and detail or (refusal.."; no action submitted.")
   end
-  retireEffect(r);print("ERR:UNIT_EFFECT_REFUSED|"..refusal);print("{SENTINEL}");return
+  wRetire(r);print("ERR:UNIT_EFFECT_REFUSED|"..refusal);print("{SENTINEL}");return
  end
  resolvedUnit=actor
 end
@@ -430,16 +366,15 @@ elseif r.mode=="spread" then UnitManager.RequestOperation(resolvedUnit,r.operati
 else UnitManager.RequestOperation(resolvedUnit or effectUnit(r.owner,r.id),r.operation,r.params) end
 r.returned=true
 print("OK:UNIT_EFFECT_REQUESTED|"..r.kind.."|unit:{unit_id}")
-print("{SENTINEL}")
-'''
+''', _CONTEXT, _SPREAD_TARGET_CONTEXT if kind == 'spread_religion' else '')
 
 
 def build_unit_effect_query(kind: str, unit_id: int, token: str) -> str:
-    return _CONTEXT + f'''
+    return emit(f'''
 local r=__civmcpUnitEffect
 local reason="RECEIPT_MISSING_OR_MISMATCHED"
 local ok,detail,target=pcall(function()
- assert(type(r)=="table" and r.token=={json.dumps(token)} and r.kind=={json.dumps(kind)} and r.id=={unit_id})
+ assert(type(r)=="table" and r.token=={j(token)} and r.kind=={j(kind)} and r.id=={unit_id})
  local scopeKnown=sameScope(r)
  if r.mode=="inquisition" then
   local known,native,owned=inquisitionFacts(r)
@@ -459,8 +394,6 @@ local ok,detail,target=pcall(function()
  reason="REQUEST_NOT_RETURNED";assert(r.entered==true and r.returned==true)
  reason="CORE_BUSY_OR_UNKNOWN";assert(UI.IsGameCoreBusy()==false)
  if r.mode=="condemn" then
-  -- Observe still-live original identities before event/effect completeness.
-  -- A known change cannot later borrow removal of the restored identity.
   reason="UNIT_ID_CHANGED"
   local actor=UnitManager.GetUnit(r.owner,r.id%65536)
   assert(actor and sameEffectEntity(r,actor,r))
@@ -531,8 +464,6 @@ local ok,detail,target=pcall(function()
  assert(sameEffectEntity(r,city,r.city) and sameScope(r))
   if current==r.pressure then
    print("SPREAD_INGAME_WITNESS|"..r.token.."|"..r.id.."|"..r.owner.."|"..r.religion.."|"..r.city.id.."|"..r.civ.."|"..r.seed.."|"..r.turn)
-   -- A consumed last charge proves execution even when followers do
-   -- not increase. Keep this witness distinct from a measured pressure gain.
    if unit==nil and r.charges==1 and r.removed==true then
     print("SPREAD_CONSUMED_WITNESS|"..r.token.."|"..r.id.."|"..r.owner.."|"..r.religion.."|"..r.city.id.."|"..r.civ.."|"..r.seed.."|"..r.turn.."|last_charge_removed")
    elseif unit~=nil and remaining>0 then
@@ -543,22 +474,17 @@ local ok,detail,target=pcall(function()
   return "charges_remaining:"..remaining,"city:"..r.city.owner..":"..r.city.id.." pressure:"..r.pressure.."->"..current
 end)
 if ok then
- -- A confirmation response can be lost before ActionLifecycle retires its
- -- owner. Consuming religious witnesses must still latch later scope changes. The next
- -- actual unit-effect request replaces and retires these bounded listeners.
- if r.mode~="condemn" and r.mode~="spread" and r.mode~="inquisition" then retireEffect(r) end
+ if r.mode~="condemn" and r.mode~="spread" and r.mode~="inquisition" then wRetire(r) end
  local subject=r.mode=="condemn" and (r.target.owner..":"..r.target.id) or (r.individual or r.religion)
  print("UNIT_EFFECT_CONFIRMED|"..r.token.."|"..r.kind.."|"..r.id.."|"..r.mode.."|"..subject
   .."|"..detail.."|"..target)
 else print("UNIT_EFFECT_OBSERVED|{token}|"..reason) end
-print("{SENTINEL}")
-'''
+''', _CONTEXT)
 
 
 def parse_unit_effect_confirmation(lines: list[str], kind: str, unit_id: int, token: str) -> str | None:
-    rows = [line.split("|") for line in lines if line.startswith("UNIT_EFFECT_CONFIRMED|")]
-    if len(rows) == 1 and len(rows[0]) == 8:
-        row = rows[0]
+    row = one_row(lines, "UNIT_EFFECT_CONFIRMED|", 8)
+    if row is not None:
         if row[1:4] == [token, kind, str(unit_id)]:
             if row[4] == "inquisition" and kind == "launch_inquisition":
                 if any(line.startswith(('INQUISITION_CORE_OBSERVED|','UNIT_EFFECT_OBSERVED|')) for line in lines):

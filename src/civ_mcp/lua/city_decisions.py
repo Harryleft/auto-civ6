@@ -1,28 +1,20 @@
-"""A city decision owns one native pending city, never the next queue item."""
-import json
-from civ_mcp.lua._helpers import SENTINEL, _LUA_ACTION_SCOPE
+from civ_mcp.lua._witness import SENTINEL, W_CORE, emit, j, one_row
 
 
 DIRECTIVES = {'keep': 'KEEP', 'reject': 'REJECT', 'raze': 'RAZE',
               'liberate_founder': 'LIBERATE_FOUNDER', 'liberate_previous': 'LIBERATE_PREVIOUS_OWNER'}
-_CONTEXT = _LUA_ACTION_SCOPE + '''
-local function integer(v)
- assert(type(v)=="number" and v>=0 and v<math.huge and v==math.floor(v),"NUMBER_UNAVAILABLE")
- return v
-end
+_CONTEXT = W_CORE + '''
+local function integer(v) return wInt(v,0) end
 local function pendingCity(owner,source)
  local cities=Players[owner]:GetCities()
  if source=="captured" then return cities:GetNextCapturedCity() end
  return cities:GetNextRebelledCity()
 end
-local function retireDecision(r)
- for name,handler in pairs(r and r.handlers or {}) do pcall(function() Events[name].Remove(handler) end) end
-end
 '''
 
 
 def build_city_decision(city_id: int, action: str, token: str) -> str:
-    return _CONTEXT + f'''
+    return emit(f'''
 local ok,r,selected=pcall(function()
  assert(UI.IsGameCoreBusy()==false,"CORE_BUSY_OR_UNKNOWN")
  local owner=Game.GetLocalPlayer()
@@ -50,62 +42,55 @@ local ok,r,selected=pcall(function()
   elseif "{action}"=="liberate_previous" then expectedOwner=integer(city:GetOwnerBeforeOccupation())
   else expectedOwner=integer(PlayerManager.GetFreeCitiesPlayerID()) end
   assert(expectedOwner~=owner and Players[expectedOwner],"DESTINATION_OWNER_UNAVAILABLE")
-  assert(Events.CityTransfered and type(Events.CityTransfered.Add)=="function"
-   and type(Events.CityTransfered.Remove)=="function","TRANSFER_OBSERVER_UNAVAILABLE")
+  wCheckEv({{"CityTransfered"}},"TRANSFER_OBSERVER_UNAVAILABLE")
  end
  local command=CityCommandTypes.DESTROY
  local directive=CityDestroyDirectives.{DIRECTIVES[action]}
  assert(type(command)=="number" and type(directive)=="number" and type(CityManager.RequestCommand)=="function","COMMAND_UNAVAILABLE")
  local params={{[UnitOperationTypes.PARAM_FLAGS]=directive}}
  assert(CityManager.CanStartCommand(city,command,params)==true,"CANNOT_{action.upper()}")
- assert(Events.CityCommandStarted and type(Events.CityCommandStarted.Add)=="function"
-  and type(Events.CityCommandStarted.Remove)=="function","COMMAND_OBSERVER_UNAVAILABLE")
+ wCheckEv({{"CityCommandStarted"}},"COMMAND_OBSERVER_UNAVAILABLE")
  if "{action}"=="raze" then
-  assert(Events.CityRemovedFromMap and type(Events.CityRemovedFromMap.Add)=="function"
-   and type(Events.CityRemovedFromMap.Remove)=="function","REMOVAL_OBSERVER_UNAVAILABLE")
+  wCheckEv({{"CityRemovedFromMap"}},"REMOVAL_OBSERVER_UNAVAILABLE")
  end
- return {{token={json.dumps(token)},action={json.dumps(action)},id={city_id},owner=owner,source=source,
+ local r={{token={j(token)},action={j(action)},id={city_id},owner=owner,source=source,
   x=x,y=y,plot=integer(plot:GetIndex()),command=command,params=params,handlers={{}},
-  expectedOwner=expectedOwner,founder=founder,transferredIds={{}},
-  civ=PlayerConfigurations[owner]:GetCivilizationTypeName(),
-  seed=GameConfiguration.GetValue("GAME_SYNC_RANDOM_SEED"),turn=Game.GetCurrentGameTurn()}},city
+  expectedOwner=expectedOwner,founder=founder,transferredIds={{}}}}
+ wScope(owner,r)
+ return r,city
 end)
 if not ok then print("ERR:CITY_DECISION_REFUSED|"..tostring(r));print("{SENTINEL}");return end
-retireDecision(__civmcpCityDecision)
+wRetire(__civmcpCityDecision)
 __civmcpCityDecision=r
 r.handlers.CityCommandStarted=function(owner,id,districtOwner,districtId,command)
- if __civmcpCityDecision==r and r.entered==true and owner==r.owner and id==r.id
-  and command==r.command and sameScope(r) then r.started=true end
+ if command==r.command and wEvent(r,__civmcpCityDecision,owner,id) then r.started=true end
 end
 if r.action=="raze" then
  r.handlers.CityRemovedFromMap=function(owner,id)
-  if __civmcpCityDecision==r and r.entered==true and owner==r.owner and id==r.id and sameScope(r) then r.removed=true end
+  if wEvent(r,__civmcpCityDecision,owner,id) then r.removed=true end
  end
 end
 if r.expectedOwner~=nil then
- -- Shipped TutorialLoader_Expansion1 uses these as the new city owner and ID.
- -- Bind them to the original command; confirm the corresponding city at its plot.
  r.handlers.CityTransfered=function(owner,id)
   if __civmcpCityDecision==r and r.entered==true and owner==r.expectedOwner and sameScope(r) then
    if type(id)=="number" then r.transferredIds[id]=true end
   end
  end
 end
-local armed=pcall(function() for name,handler in pairs(r.handlers) do Events[name].Add(handler) end end)
-if not armed then retireDecision(r);print("ERR:CITY_DECISION_REFUSED|COMMAND_OBSERVER_UNAVAILABLE");print("{SENTINEL}");return end
+local armed=wArm(r)
+if not armed then wRetire(r);print("ERR:CITY_DECISION_REFUSED|COMMAND_OBSERVER_UNAVAILABLE");print("{SENTINEL}");return end
 r.entered=true
 CityManager.RequestCommand(selected,r.command,r.params)
 r.returned=true
 print("OK:CITY_DECISION_REQUESTED|"..r.id)
-print("{SENTINEL}")
-'''
+''', _CONTEXT)
 
 
 def build_city_decision_query(city_id: int, action: str, token: str) -> str:
-    return _CONTEXT + f'''
+    return emit(f'''
 local r=__civmcpCityDecision
 local ok=pcall(function()
- assert(type(r)=="table" and r.token=={json.dumps(token)} and r.id=={city_id} and r.action=={json.dumps(action)})
+ assert(type(r)=="table" and r.token=={j(token)} and r.id=={city_id} and r.action=={j(action)})
  assert(sameScope(r) and r.entered==true and r.returned==true and r.started==true)
  assert(UI.IsGameCoreBusy()==false)
  local waiting=pendingCity(r.owner,r.source)
@@ -124,17 +109,14 @@ local ok=pcall(function()
  end
 end)
 if ok then
- retireDecision(r)
+ wRetire(r)
  print("CITY_DECISION_CONFIRMED|{token}|{city_id}|{action}|"..r.source)
 else print("CITY_DECISION_OBSERVED|{token}|UNKNOWN") end
-print("{SENTINEL}")
-'''
+''', _CONTEXT)
 
 
 def parse_city_decision(lines: list[str], city_id: int, action: str, token: str) -> str | None:
-    rows = [line.split('|') for line in lines if line.startswith('CITY_DECISION_CONFIRMED|')]
-    if len(rows) == 1 and len(rows[0]) == 5:
-        row = rows[0]
-        if row[1:4] == [token, str(city_id), action] and row[4] in {'captured', 'rebelled'}:
-            return f'{action.upper()}|city:{city_id}|source:{row[4]}'
+    row = one_row(lines, 'CITY_DECISION_CONFIRMED|', 5)
+    if row and row[1:4] == [token, str(city_id), action] and row[4] in {'captured', 'rebelled'}:
+        return f'{action.upper()}|city:{city_id}|source:{row[4]}'
     return None

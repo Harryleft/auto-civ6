@@ -255,13 +255,15 @@ def parse_header_strings(save_data: bytes) -> SaveMetadata:
 
 
 def find_timeline_blocks(
-    data: bytes, name: str, search_start: int = 15_000_000
+    data: bytes, name: str, search_start: int = 4
 ) -> list[int]:
     """Find all timeline blocks for a given name. Returns list of offsets to the name string."""
     positions = []
-    pos = search_start
+    pos = max(4, search_start)
     name_bytes = name.encode("ascii")
     name_len = len(name_bytes)
+    if not name_len:
+        raise ValueError("Timeline name must not be empty")
 
     while True:
         pos = data.find(name_bytes, pos)
@@ -274,14 +276,14 @@ def find_timeline_blocks(
             pos += 1
             continue
 
-        # After name: [4B flag=1][4B zeros][4B count]
+        # After name: [4B native record identifier][4B reserved][4B count].
         count_offset = pos + name_len + 8
         if count_offset + 4 > len(data):
             pos += 1
             continue
 
         count = struct.unpack_from("<I", data, count_offset)[0]
-        if count > 0 and count <= 1000:  # reasonable turn count
+        if 0 < count <= 1000 and count_offset + 4 + 8 * count <= len(data):
             positions.append(pos)
 
         pos += name_len
@@ -460,6 +462,8 @@ def identify_civs(data: bytes, num_players: int) -> dict[int, str]:
 def timelines_to_diary_rows(
     players: list[PlayerTimelines],
     meta: SaveMetadata,
+    *,
+    raw: bool = False,
 ) -> list[dict]:
     """Convert extracted timelines into diary-compatible JSONL rows.
 
@@ -468,15 +472,17 @@ def timelines_to_diary_rows(
     rows = []
 
     for player in players:
-        # Determine turn count from the first available timeline
-        turn_count = 0
-        for tl in player.timelines.values():
-            if tl:
-                turn_count = len(tl)
-                break
+        by_turn: dict[int, dict[str, int]] = {}
+        for name, diary_field in TIMELINE_TO_DIARY.items():
+            field_name = name if raw else diary_field
+            for entry in player.timelines.get(name, []):
+                values = by_turn.setdefault(entry.turn, {})
+                if field_name in values and values[field_name] != entry.value:
+                    raise ValueError(f"Conflicting {name} values for player {player.player_index} at turn {entry.turn}")
+                values[field_name] = entry.value
 
-        for t_idx in range(turn_count):
-            row: dict = {
+        for turn, values in sorted(by_turn.items()):
+            rows.append({
                 "v": 2,
                 "source": "save_extract",
                 "game": meta.filename,
@@ -484,16 +490,9 @@ def timelines_to_diary_rows(
                 "civ": player.civ_name,
                 "leader": "",
                 "is_agent": False,
-            }
-
-            # Fill in timeline-derived fields
-            for tl_name, diary_field in TIMELINE_TO_DIARY.items():
-                entries = player.timelines.get(tl_name, [])
-                if t_idx < len(entries):
-                    row["turn"] = entries[t_idx].turn
-                    row[diary_field] = entries[t_idx].value
-
-            rows.append(row)
+                "turn": turn,
+                **values,
+            })
 
     return rows
 
@@ -563,13 +562,15 @@ def main():
     if not args.save_file.exists():
         print(f"File not found: {args.save_file}", file=sys.stderr)
         sys.exit(1)
+    if args.output and args.output.exists() and args.output.samefile(args.save_file):
+        parser.error("Output must be a different file from the input save")
 
     meta, players = parse_save(args.save_file)
 
     if args.player is not None:
         players = [p for p in players if p.player_index == args.player]
 
-    rows = timelines_to_diary_rows(players, meta)
+    rows = timelines_to_diary_rows(players, meta, raw=args.raw)
 
     # Output
     out = open(args.output, "w", encoding="utf-8", newline="") if args.output else sys.stdout
@@ -577,7 +578,8 @@ def main():
         if args.csv:
             if not rows:
                 return
-            writer = csv.DictWriter(out, fieldnames=rows[0].keys())
+            fieldnames = list(dict.fromkeys(key for row in rows for key in row))
+            writer = csv.DictWriter(out, fieldnames=fieldnames)
             writer.writeheader()
             writer.writerows(rows)
         else:
@@ -593,7 +595,7 @@ def main():
     fmt = "CSV" if args.csv else "JSONL"
     dest = args.output or "stdout"
     print(
-        f"\nWrote {n_rows} rows ({n_players} players × {n_turns} turns) as {fmt} to {dest}",
+        f"\nWrote {n_rows} rows ({n_players} players, {n_turns} observed turns) as {fmt} to {dest}",
         file=sys.stderr,
     )
 

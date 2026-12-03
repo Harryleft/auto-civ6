@@ -1,5 +1,3 @@
-"""Notifications domain — Lua builders and parsers."""
-
 from __future__ import annotations
 
 import json
@@ -7,11 +5,11 @@ import uuid
 
 from civ_mcp.observation import Observation
 from civ_mcp.lua._helpers import SENTINEL
+from civ_mcp.lua._json_wire import LUA_JSON, decode_rows
 from civ_mcp.lua.models import GameNotification
 from civ_mcp.lua.turn_readiness import LUA_TURN_READINESS
 
 
-# TurnProgress owns this identity; queries emit it beside the facts they qualify.
 LUA_TURN_WORLD = r"""
 local function turnWorld()
     local ok, value = pcall(function()
@@ -35,12 +33,6 @@ end
 """
 
 def build_end_turn_blocking_query() -> str:
-    """Check for ALL EndTurnBlocking notifications (InGame context).
-
-    Iterates every notification and emits a BLOCKING| line for each unique
-    blocking type found.  This lets the caller see everything that needs
-    resolving in a single round-trip instead of peeling one blocker at a time.
-    """
     return """
 local okList, me, list = pcall(function()
     local player = Game.GetLocalPlayer()
@@ -89,11 +81,6 @@ print("{SENTINEL}")
 
 def build_end_turn(expected_turn: int | None = None, expected_world: tuple[str, int, int] | None = None,
                    *, request_token: str | None = None) -> str:
-    """Final native guard and submission share one InGame block.
-
-    NOT_SUBMITTED is emitted only before RequestAction. Errors/response loss
-    after entry remain unknown; no native unready action is ever requested.
-    """
     token = json.dumps(request_token or uuid.uuid4().hex)
     expected = "Game.GetCurrentGameTurn()" if expected_turn is None else str(int(expected_turn))
     world = "nil" if expected_world is None else repr("|".join(map(str, expected_world)))
@@ -139,13 +126,11 @@ if not ok then stop("UNKNOWN"); return end
 if reason then stop(reason); return end
 reason = scopeReason()
 if reason then stop(reason); return end
--- Match ActionPanel.DoEndTurn's mode recovery only after every guard passes.
 if UI.GetInterfaceMode() ~= InterfaceModeTypes.SELECTION then
     UI.SetInterfaceMode(InterfaceModeTypes.SELECTION)
 end
 reason = scopeReason()
 if reason then stop(reason); return end
--- A same-turn local reopening needs this request's complete native sequence.
 local function retireAttempt(r)
     if r and r.handlers then
         for name,handler in pairs(r.handlers) do pcall(function() Events[name].Remove(handler) end) end
@@ -198,8 +183,6 @@ for _,name in ipairs({"LocalPlayerTurnEnd","UnitOperationDeactivated","UnitOpera
         local stage=attempt.stage
         local scope=turnWorld()
         if not scope then
-            -- A periodic playback with unavailable identity does not erase an
-            -- already bound cycle. Unattributable lifecycle changes stay unknown.
             if name=="LocalPlayerTurnEnd" or name=="LocalPlayerTurnBegin"
                 or name=="LocalPlayerTurnUnready" or name=="LocalPlayerChanged"
                 or (name=="EndTurnBlockingChanged" and (stage=="BLOCKED" or stage=="SETTLED")) then
@@ -272,8 +255,6 @@ local ok,id=pcall(function()
     assert(sameAttemptScope() and not r.uncertain)
     return r.unit
 end)
--- A proof reply can be lost. Keep witnesses until native invalidation or the
--- next actual request; an observational query cannot detach this pending owner.
 if ok then
     print("TURN_REOPENED|{token}|{expected_turn}|ENDTURN_BLOCKING_UNITS|"..id)
 else print("TURN_REOPENED|UNKNOWN") end
@@ -282,8 +263,8 @@ print("{SENTINEL}")
 
 
 def build_notifications_query() -> str:
-    """Query NotificationManager for active notifications (InGame context)."""
-    return """
+    return LUA_JSON + r"""
+local rows,emit=rowSink()
 local me = Game.GetLocalPlayer()
 local nm = NotificationManager
 local listed, list = pcall(function() return nm.GetList(me) end)
@@ -291,7 +272,7 @@ local total = 0
 local emitted = 0
 local complete = listed and type(list) == "table"
 local function notificationText(value)
-    return tostring(Locale.Lookup(value or "") or ""):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+    return tostring(Locale.Lookup(value or "") or ""):gsub("|", "/"):gsub("[\r\n]+", " ")
 end
 if complete then
     total = #list
@@ -311,55 +292,47 @@ if complete then
                 pcall(function() x, y = entry:GetLocation() end)
                 if x == nil then x = -1 end
                 if y == nil then y = -1 end
-                print("NOTIF|" .. typeName .. "|" .. msg .. "|" .. turn .. "|" .. x .. "," .. y .. "|" .. summary)
+                emit("NOTIF", typeName, msg, turn, x, y, summary)
                 emitted = emitted + 1
             end
         end)
         if not ok then complete = false end
     end
 end
--- TOTAL includes dismissed entries; a lower emitted count alone cannot tell
--- an intentionally omitted entry from a failed native read.
-if not complete then print("NOTIFICATION_READ_INCOMPLETE") end
-print("TOTAL|" .. total .. "|" .. emitted)
+if not complete then emit("NOTIFICATION_READ_INCOMPLETE") end
+emit("TOTAL", total, emitted)
+print("NOTIF|"..encode({schema_version=1,rows=rows}))
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
 
+def _notification(parts: list) -> GameNotification:
+    if (len(parts) != 7 or not parts[1]
+            or any(type(parts[index]) is not str for index in (1, 2, 6))
+            or any(type(parts[index]) is not int for index in (3, 4, 5))):
+        raise ValueError("truncated or unexpected notification fields")
+    type_name, message, turn, x, y, summary = parts[1:]
+    return GameNotification(
+        type_name=type_name,
+        message=message,
+        turn=turn,
+        x=x,
+        y=y,
+        is_action_required=any(kw in type_name.upper() for kw in _ACTION_KEYWORDS),
+        resolution_hint=NOTIFICATION_TOOL_MAP.get(type_name),
+        summary=summary,
+    )
+
+
 def parse_notifications_response(lines: list[str]) -> list[GameNotification]:
-    """Parse NOTIF| lines from build_notifications_query."""
     notifs = []
-    for line in lines:
-        if not line.startswith("NOTIF|"):
-            continue
-        parts = line.split("|")
-        if len(parts) < 5:
-            continue
-        x_str, y_str = parts[4].split(",")
-        type_name = parts[1]
-        is_action = any(kw in type_name.upper() for kw in _ACTION_KEYWORDS)
-        hint = NOTIFICATION_TOOL_MAP.get(type_name)
-        notifs.append(
-            GameNotification(
-                type_name=type_name,
-                message=parts[2],
-                turn=int(parts[3]),
-                x=int(x_str),
-                y=int(y_str),
-                is_action_required=is_action,
-                resolution_hint=hint,
-                summary=parts[5] if len(parts) > 5 else "",
-            )
-        )
+    for parts in decode_rows(lines, "NOTIF"):
+        if parts[0] == "NOTIF":
+            notifs.append(_notification(parts))
     return notifs
 
 
 def parse_end_turn_blocking(lines: list[str]) -> list[tuple[str, str]]:
-    """Parse blocking query response.
-
-    Returns a list of (blocking_type, message) tuples — one per unique blocker.
-    Empty list means no blockers.
-    """
     blockers: list[tuple[str, str]] = []
     for line in lines:
         if line == "NONE":
@@ -373,32 +346,28 @@ def parse_end_turn_blocking(lines: list[str]) -> list[tuple[str, str]]:
 
 
 def observe_notifications_response(lines: list[str]) -> Observation[list[GameNotification]]:
-    """Certify the emitted rows, not merely the presence of a TOTAL prefix.
-
-    Native total includes dismissed entries, so only emitted must equal the
-    parsed active rows. A bad row keeps valid neighbours available but unknown.
-    """
+    try:
+        records = decode_rows(lines, "NOTIF")
+    except (ValueError, TypeError, IndexError, OverflowError) as exc:
+        return Observation([], (f"Notification completeness unknown: {exc}",))
     value, totals, problems = [], [], []
-    for row in lines:
-        parts = row.split("|")
+    for parts in records:
         try:
             if parts[0] == "TOTAL":
-                if len(parts) != 3 or not all(part.isdecimal() for part in parts[1:]):
+                if (len(parts) != 3
+                        or any(type(part) is not int or part < 0 for part in parts[1:])):
                     raise ValueError("invalid notification counts")
-                total, emitted = map(int, parts[1:])
+                total, emitted = parts[1:]
                 if emitted > total:
                     raise ValueError("emitted notifications exceed total")
                 totals.append((total, emitted))
-            elif parts[0] == "NOTIF" and len(parts) in (5, 6) and parts[1]:
-                parsed = parse_notifications_response([row])
-                if len(parsed) != 1:
-                    raise ValueError("unparsed notification")
-                value.extend(parsed)
-            elif row == "NOTIFICATION_READ_INCOMPLETE":
+            elif parts[0] == "NOTIF":
+                value.append(_notification(parts))
+            elif parts == ["NOTIFICATION_READ_INCOMPLETE"]:
                 raise ValueError("native notification entry could not be read")
             else:
                 raise ValueError("malformed notification row")
-        except (ValueError, TypeError, IndexError) as exc:
+        except (ValueError, TypeError, IndexError, OverflowError) as exc:
             problems.append(f"Notification completeness unknown: {exc}")
     if len(totals) != 1 or totals[0][1] != len(value):
         problems.append("Notification completeness unknown: missing, duplicate or mismatched counts")
@@ -406,7 +375,6 @@ def observe_notifications_response(lines: list[str]) -> Observation[list[GameNot
 
 
 def observe_end_turn_blocking(lines: list[str]) -> Observation[list[tuple[str, str]]]:
-    """NONE is exclusive; malformed or conflicting rows cannot clear blockers."""
     if lines == ["NONE"]:
         return Observation([])
     value, problems, seen = [], [], set()

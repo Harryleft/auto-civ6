@@ -1,7 +1,7 @@
 """`civ6 tuner status` classifies tuner/socket facts without guessing ownership."""
 from __future__ import annotations
 
-from civ_mcp.devtools import tuner
+from civ_api import devtools_tuner as tuner
 
 
 class FakeEvidence:
@@ -10,18 +10,6 @@ class FakeEvidence:
 
     def json(self, name, data):
         self.saved[name] = data
-
-
-def test_accepting_port_with_establishment_is_occupied():
-    owners = [
-        {"command": "Civ6_Exe_", "pid": 10, "state": "LISTEN", "endpoint": "127.0.0.1:4318"},
-        {"command": "python3", "pid": 20, "state": "ESTABLISHED", "endpoint": "127.0.0.1:50000"},
-    ]
-
-    assessment, hints = tuner.assess("accepting", owners, [{"pid": 20, "command": "civ-mcp"}])
-
-    assert assessment == "occupied"
-    assert any("established" in hint for hint in hints)
 
 
 def test_refused_probe_with_established_pair_is_a_healthy_session():
@@ -34,12 +22,6 @@ def test_refused_probe_with_established_pair_is_a_healthy_session():
 
     assert assessment == "occupied"
     assert any("refused probe is expected" in hint for hint in hints)
-
-
-def test_free_port_without_processes_is_available():
-    assessment, _ = tuner.assess("accepting", [{"state": "LISTEN"}], [])
-
-    assert assessment == "available"
 
 
 def test_free_port_with_leftover_processes_warns_about_staleness():

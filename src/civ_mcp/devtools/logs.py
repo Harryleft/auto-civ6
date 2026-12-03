@@ -1,5 +1,3 @@
-"""Bounded views of retained action logs; no gameplay status inference."""
-
 from __future__ import annotations
 
 from collections import deque
@@ -65,8 +63,6 @@ def read_logs(directory: Path, session: str | None, file: str | None, *, limit: 
     with path.open("rb") as stream:
         size = os.fstat(stream.fileno()).st_size
         remaining = size
-        # Bound the read to the initial file length. A concurrent writer may
-        # append, but this query never follows the file or observes forever.
         while remaining > 0:
             raw = stream.readline(remaining)
             if not raw:

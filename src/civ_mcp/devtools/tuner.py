@@ -1,11 +1,3 @@
-"""Local FireTuner/MCP diagnostics; never sends a game command.
-
-The CLI owns exactly one foreground session, but a crashed or replaced
-session can leave a `civ-mcp` process holding the single FireTuner client
-slot. This read-only check reports the socket state and the local processes
-that could own it, so recovery does not start with manual `ps`/`lsof` work.
-"""
-
 from __future__ import annotations
 
 import re
@@ -27,7 +19,6 @@ PROCESS_PATTERNS = (
 
 
 def probe_port(host: str = TUNER_HOST, port: int = TUNER_PORT, timeout: float = 0.5) -> str:
-    """Classify the tuner socket: accepting, refused (closed) or unreachable."""
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return "accepting"
@@ -38,7 +29,6 @@ def probe_port(host: str = TUNER_HOST, port: int = TUNER_PORT, timeout: float = 
 
 
 def socket_owners(port: int = TUNER_PORT) -> list[dict[str, Any]] | None:
-    """Rows from lsof for the tuner port, or None when lsof is unavailable."""
     lsof = shutil.which("lsof")
     if lsof is None:
         return None
@@ -63,7 +53,6 @@ def socket_owners(port: int = TUNER_PORT) -> list[dict[str, Any]] | None:
 
 
 def mcp_processes() -> list[dict[str, Any]] | None:
-    """Local CLI/MCP processes that could own the single FireTuner slot."""
     ps = shutil.which("ps")
     if ps is None:
         return None
@@ -86,14 +75,10 @@ def mcp_processes() -> list[dict[str, Any]] | None:
 
 def assess(port_state: str, owners: list[dict[str, Any]] | None,
            processes: list[dict[str, Any]] | None) -> tuple[str, list[str]]:
-    """Turn the raw facts into one assessment plus hints; never guesses an owner."""
     hints: list[str] = []
     established = [row for row in (owners or []) if row.get("state") == "ESTABLISHED"]
     listening = [row for row in (owners or []) if row.get("state") == "LISTEN"]
     if established:
-        # FireTuner refuses new connections while its single client slot is in
-        # use, so an established pair means a healthy active session even when
-        # a fresh probe is refused.
         hints.append("A client connection is established: keep using that session, or close it "
                      "(quit / quit --abandon) before starting another; a refused probe is expected here.")
         return "occupied", hints

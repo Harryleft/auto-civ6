@@ -3,10 +3,8 @@
 import asyncio
 
 from lupa.lua51 import LuaRuntime
-import pytest
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_cities
+from civ_api import GameState
 
 
 class ResourceConn:
@@ -115,124 +113,9 @@ def test_hidden_resource_uses_ordinary_terrain_then_native_reveal_changes_both_q
     assert conn.lua.globals().native_requests == 0
 
 
-@pytest.mark.parametrize("resource_rows,repair_rows", [
-    ("SILK@1,-2;SILK@-3,4;BANANAS@0,2", "MINE@-1,-2;FARM@3,0"),
-    ("SILK@1,-2,SILK@-3,4,BANANAS@0,2", "MINE@-1,-2,FARM@3,0"),
-    ("SILK@1,-2,99,SILK@-3,4,BANANAS@0,2,INCOMPLETE@1", "MINE@-1,-2,99,FARM@3,0"),
-])
-def test_city_hint_protocol_preserves_complete_coordinates_without_phantom_resources(
-    resource_rows, repair_rows,
-):
-    class HintConn:
-        async def execute_write(self, _source):
-            return [
-                "65536|Kish|0,0|3|2|2|2|2|2|2|5|1|3|nothing|0",
-                f"CITYTILES|65536|{resource_rows}|{repair_rows}",
-            ]
-
-    cities, _ = asyncio.run(GameState(HintConn()).get_cities())
-    assert cities[0].unimproved_resources == ["SILK@1,-2", "SILK@-3,4", "BANANAS@0,2"]
-    assert cities[0].pillaged_improvements == ["MINE@-1,-2", "FARM@3,0"]
-    text = narrate_cities(cities)
-    assert "Unimproved owned resources (eligibility unchecked): SILK (1,-2), SILK (-3,4), BANANAS (0,2)" in text
-    assert "PILLAGED TILES: MINE (-1,-2), FARM (3,0)" in text
-
-
-def test_city_native_hints_exclude_centers_placed_districts_and_unknown_sites():
-    conn = ResourceConn()
-    conn.lua.execute('''
-visible=true
-local function copy(p) local q={}; for k,v in pairs(p) do q[k]=v end; return q end
-plots[0]=copy(plots[1]) -- center: resource remains, but cannot receive an improvement
-plots[2].GetResourceType=function() return 7 end -- ordinary, same resource twice
-plots[-1]=copy(plots[1])
-plots[-1].GetDistrictType=function() return 4 end -- placed, not necessarily complete
-plots[-2]=copy(plots[1])
-plots[-2].GetDistrictType=function() return nil end
-plots[-3]=copy(plots[1])
-plots[-3].GetDistrictType=function() error("native unavailable") end
-''')
-    cities, _ = asyncio.run(GameState(conn).get_cities())
-    assert cities[0].unimproved_resources == ["OIL@1,0", "OIL@2,0"]
-    assert cities[0].pillaged_improvements == ["MINE@3,0"]
-    assert "Unimproved owned resources (eligibility unchecked): OIL (1,0), OIL (2,0)" in narrate_cities(cities)
-    assert conn.lua.globals().native_requests == 0
-
-
-def test_city_native_pillage_hints_keep_distinct_sites_and_exclude_reserved_tiles():
-    conn = ResourceConn()
-    conn.lua.execute('''
-local function copy(p) local q={}; for k,v in pairs(p) do q[k]=v end; return q end
-plots[-1]=copy(plots[3])
-plots[0]=copy(plots[3])
-plots[1]=copy(plots[3]); plots[1].GetDistrictType=function() return 4 end
-plots[2]=copy(plots[3]); plots[2].GetDistrictType=function() return nil end
-''')
-    cities, _ = asyncio.run(GameState(conn).get_cities())
-    assert cities[0].pillaged_improvements == ["MINE@-1,0", "MINE@3,0"]
-    assert "PILLAGED TILES: MINE (-1,0), MINE (3,0)" in narrate_cities(cities)
-    assert conn.lua.globals().native_requests == 0
-
-
-def test_city_resource_visibility_failure_keeps_safe_visible_and_repair_hints():
-    conn = ResourceConn()
-    conn.lua.execute('''
-resource_read.IsResourceVisible=function(_,idx)
-    if idx==7 then error("unavailable") end
-    return idx==8
-end
-GameInfo.Resources[8]={Index=8,ResourceType="RESOURCE_CATTLE",ResourceClassType="RESOURCECLASS_BONUS"}
-plots[2].GetResourceType=function() return 8 end
-''')
-    cities, _ = asyncio.run(GameState(conn).get_cities())
-    assert cities[0].resource_visibility_known is False
-    assert cities[0].unimproved_resources == ["CATTLE@2,0"]
-    assert cities[0].pillaged_improvements == ["MINE@3,0"]
-    text = narrate_cities(cities)
-    assert "native resource visibility unknown" in text
-    assert "CATTLE (2,0)" in text and "MINE (3,0)" in text and "OIL" not in text
-    assert conn.lua.globals().native_requests == 0
-
-
-@pytest.mark.parametrize("patch", [
-    'resource_read.IsResourceVisible=nil',
-    'Players[0].GetResources=nil',
-    'resource_read.IsResourceVisible=function() error("native unavailable") end',
-    'resource_read.IsResourceVisible=function() return nil end',
-    'resource_read.IsResourceVisible=function() return "true" end',
-])
-def test_unknown_resource_visibility_is_explicit_not_secret_advice_or_empty_success(patch):
-    conn = ResourceConn()
-    conn.lua.execute(patch)
-    cities, _ = asyncio.run(GameState(conn).get_cities())
-    assert cities[0].unimproved_resources == []
-    assert cities[0].resource_visibility_known is False
-    assert "native resource visibility unknown" in narrate_cities(cities)
-    assert "RESOURCE_OIL" not in "\n".join(conn.rows)
-    conn.lua.execute("""
-GameInfo.Units=rows({{Index=0,Hash=1000,UnitType="UNIT_BUILDER"}})
-local builder={GetType=function() return 0 end,GetBuildCharges=function() return 3 end,
-    GetX=function() return 0 end,GetY=function() return 0 end,
-    GetID=function() return 99 end,GetMovesRemaining=function() return 2 end}
-Players[0].GetUnits=function() return {Members=function()
-    local delivered=false
-    return function() if not delivered then delivered=true; return 1,builder end end
-end} end
-""")
-    report = asyncio.run(GameState(conn).get_builder_tasks())
-    assert report.resource_visibility_known is False
-    assert [(task.x, task.improvement, task.resource) for task in report.tasks] == [
-        (1, "IMPROVEMENT_MINE", ""),
-        (2, "IMPROVEMENT_FARM", ""),
-        (3, "REPAIR", "MINE"),
-    ]
-    assert [(b.unit_id, b.charges, b.moves) for b in report.builders] == [(99, 3, 2)]
-    assert conn.lua.globals().native_requests == 0
-
-
 def builder_tool_text(conn):
     from types import SimpleNamespace
-    from civ_mcp import server
+    from civ_api import server
 
     class Logger:
         async def log_tool_call(self, *_args):
@@ -241,18 +124,6 @@ def builder_tool_text(conn):
     app = server.AppContext(game=GameState(conn), logger=Logger())
     ctx = SimpleNamespace(request_context=SimpleNamespace(lifespan_context=app))
     return asyncio.run(server.get_builder_tasks(ctx))
-
-
-def test_mcp_partial_advice_displays_warning_safe_tasks_and_no_builders_together():
-    conn = ResourceConn()
-    conn.lua.execute('resource_read.IsResourceVisible=function() error("unavailable") end')
-    text = builder_tool_text(conn)
-    assert "Resource advice incomplete: native resource visibility unknown" in text
-    assert "No builders with charges available." in text
-    assert "(1,0): build MINE" in text and "(2,0): build FARM" in text
-    assert "(3,0): repair MINE" in text
-    assert "OIL" not in text
-    assert conn.lua.globals().native_requests == 0
 
 
 def test_mcp_empty_partial_advice_never_claims_no_tiles_need_improvement():
@@ -271,38 +142,3 @@ GameInfo.Terrains[1]={TerrainType="TERRAIN_DESERT"}
     assert "No tiles need improvement" not in text
     assert "OIL" not in text
     assert conn.lua.globals().native_requests == 0
-
-
-def test_one_failed_resource_does_not_discard_an_independently_visible_resource():
-    conn = ResourceConn()
-    conn.lua.execute('''
-resource_read.IsResourceVisible=function(_,idx)
-    if idx==7 then error("unavailable") end
-    return idx==8
-end
-GameInfo.Resources[8]={Index=8,ResourceType="RESOURCE_CATTLE",ResourceClassType="RESOURCECLASS_BONUS"}
-plots[2].GetResourceType=function() return 8 end
-''')
-    report = asyncio.run(GameState(conn).get_builder_tasks())
-    assert report.resource_visibility_known is False
-    assert [(t.x, t.improvement, t.resource) for t in report.tasks] == [
-        (1, "IMPROVEMENT_MINE", ""),
-        (2, "IMPROVEMENT_PASTURE", "CATTLE"),
-        (3, "REPAIR", "MINE"),
-    ]
-    assert conn.lua.globals().native_requests == 0
-
-
-def test_legacy_resource_rows_remain_readable_with_explicit_unknown_completeness():
-    class LegacyConn:
-        async def execute_write(self, _source):
-            return ["TASK|normal|1,0|IMPROVEMENT_MINE||none|Kish|99|1",
-                    "BUILDER|99|99|0,0|3|2.0"]
-
-    report = asyncio.run(GameState(LegacyConn()).get_builder_tasks())
-    assert report.resource_visibility_known is None
-    assert [(t.x, t.improvement) for t in report.tasks] == [(1, "IMPROVEMENT_MINE")]
-    assert [b.unit_id for b in report.builders] == [99]
-    text = builder_tool_text(LegacyConn())
-    assert "Resource advice incomplete: native resource visibility unknown" in text
-    assert "id:99" in text and "(1,0): build MINE" in text

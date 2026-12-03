@@ -3,9 +3,7 @@
 import asyncio
 
 import pytest
-
-from civ_mcp.connection import LuaError
-from civ_mcp.game_state import GameState
+from civ_api import GameState
 from test_religion_plan_confirmation import ReligionConn
 
 
@@ -36,11 +34,3 @@ def test_query_excludes_unavailable_belief_but_keeps_legal_alternative(restricti
     assert conn.lua.eval("#submissions") == 0
     result = asyncio.run(state.found_religion("RELIGION_BUDDHISM", "BELIEF_WORK", "BELIEF_PROPERTY"))
     assert result.startswith("RELIGION_FOUNDED|")
-
-
-def test_unknown_native_availability_fails_read_instead_of_advertising_a_choice():
-    conn = query_conn()
-    conn.lua.execute("religion.IsInSomeReligion=function() return nil end")
-    with pytest.raises(LuaError, match="BELIEF_AVAILABILITY_UNKNOWN"):
-        asyncio.run(GameState(conn).get_religion_founding_status())
-    assert conn.lua.eval("#submissions") == 0

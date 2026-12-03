@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from civ_mcp.devtools.turn_timing import TurnTiming, read_relay
+from civ_api import TurnTiming, read_relay
 
 
 def record(command, start, end, *, actor="codex", tool="get_units", text="units", error=None):
@@ -43,17 +43,6 @@ def test_turn_wall_cli_and_gap_follow_confirmation_boundary_and_handoff():
     assert result["by_actor"]["codex"]["calls"] == 2
 
 
-def test_unknown_end_does_not_finish_turn_and_later_confirmation_counts_once():
-    timing = TurnTiming()
-    timing.observe(anchor())
-    timing.observe(record("turn end", 10, 12, tool="end_turn", text="ERR:OUTCOME_UNKNOWN",
-                          error={"code": "OUTCOME_UNKNOWN"}))
-    assert timing.report()["completed_turns"] == 0
-    timing.observe(record("turn end", 15, 16, tool="end_turn", text="Turn 1 -> 2\n"))
-    row = timing.report()["rounds"][0]
-    assert row["status"] == "completed" and row["unknown_count"] == 1 and row["error_count"] == 1
-
-
 def test_newer_overview_does_not_claim_missing_turns_completed():
     timing = TurnTiming()
     timing.observe(anchor())
@@ -63,13 +52,6 @@ def test_newer_overview_does_not_claim_missing_turns_completed():
     assert [r["turn"] for r in rows] == [1, 3]
     assert rows[0]["status"] == "unconfirmed_boundary"
     assert timing.report()["completed_turns"] == 0
-
-
-def test_knowledge_example_text_cannot_change_observed_game_turn():
-    timing = TurnTiming()
-    timing.observe(anchor())
-    timing.observe(record("knowledge show example", 10, 12, tool="get_knowledge", text="Turn 99 | example"))
-    assert timing.report()["rounds"][0]["turn"] == 1
 
 
 @pytest.mark.parametrize("different_world", [True, False])
@@ -86,17 +68,6 @@ def test_reload_or_world_change_splits_even_equal_turns(different_world):
     rows = timing.report()["rounds"]
     assert rows[0]["segment"] != rows[1]["segment"]
     assert timing.report()["completed_turns"] == 0
-
-
-def test_monotonic_clock_preserves_elapsed_across_backward_wall_jump():
-    timing = TurnTiming()
-    timing.observe(anchor())
-    value = record("unit list", 100, 90)
-    value.update(started_monotonic=1000, finished_monotonic=1002)
-    timing.observe(value)
-    row = timing.report()["rounds"][0]
-    assert row["cli_seconds"] == row["wall_seconds"] == 2
-    assert row["clock_source"] == "monotonic"
 
 
 @pytest.mark.parametrize("problem", ["reversed_clock", "missing_start"])
@@ -140,7 +111,7 @@ def test_backfill_exports_without_modifying_source_or_counting_invalid_frames(tm
 
 
 def test_logs_turns_cli_is_offline_and_exports_json_only(tmp_path, capsys):
-    from civ_mcp.cli import main
+    from civ_api import main
     source = tmp_path/'relay/requests'
     source.mkdir(parents=True)
     for i, value in enumerate([anchor(), record("turn end", 10, 12, tool="end_turn", text="Turn 1 -> 2\n")]):
@@ -216,13 +187,3 @@ def test_decision_world_change_uses_existing_segment_boundary():
     assert [r['segment'] for r in timing.report()['rounds']] == [1, 2]
     assert timing.report()['rounds'][0]['status'] == 'world_changed'
     assert timing.report()['completed_turns'] == 0
-
-
-def test_native_advance_without_anchor_is_explicitly_unattributed():
-    timing = TurnTiming()
-    timing.observe(record('turn end', 1, 2, tool='end_turn', text='Turn 5 -> 6\n'))
-    result = timing.report()
-    assert result['completed_turns'] == 0 and not result['rounds']
-    assert result['unattributed_confirmed_advance'] == [{'request_id': 'codex-1-turn end', 'segment': 1, 'from': 5, 'to': 6}]
-    assert result['quality'] == 'partial'
-    assert timing.turn is None

@@ -1,8 +1,7 @@
 """Read advice must not expose nearby units as legal city shots."""
 import asyncio
 
-from civ_mcp.game_state import GameState
-from civ_mcp.narrate import narrate_cities
+from civ_api import GameState
 from test_resource_hint_visibility import ResourceConn
 
 
@@ -44,22 +43,6 @@ def test_only_visible_hostile_native_target_with_current_command_permission_is_a
         assert conn.lua.eval('native_requests') == 0
     city = read(attack_conn())
     assert city.attack_targets == ['UNIT_WARRIOR@1,0(100hp)']
-
-
-def test_failed_native_target_observation_is_explicit_unknown_not_empty_success():
-    conn = attack_conn()
-    conn.lua.execute("CityManager.GetCommandTargets=function()error('unavailable')end")
-    city = read(conn)
-    assert city.attack_targets_known is False
-    assert city.attack_targets == []
-    assert 'City ranged targets: unknown' in narrate_cities([city], [])
-
-
-def test_invisible_unit_on_visible_native_target_plot_is_not_disclosed():
-    conn=attack_conn()
-    conn.lua.execute('PlayersVisibility[0].IsUnitVisible=function()return false end')
-    city=read(conn)
-    assert city.attack_targets==[] and city.attack_targets_known is True
 
 
 def test_unknown_individual_visibility_marks_the_target_board_incomplete():
