@@ -9,7 +9,7 @@ civ6-agent-cli 让 AI Agent 在本机操作 Steam 版《文明 VI：风云变幻
 把下面的指令复制到 Codex、Claude Code 或 DeepSeek Harness。
 
 ```text
-请按 AGENTS.md 在本机启动 civ6-agent-cli（https://github.com/Harryleft/auto-civ6）。已有对局就读取当前局面，未开局就从仓库找到并加载我选的默认存档。
+请按 AGENTS.md 在本机启动 civ6-agent-cli（https://github.com/Harryleft/civ6-agent-cli）。已有对局就读取当前局面，未开局就从仓库找到并加载我选的默认存档。
 ---
 - 盘古大陆（极小，不朽），苏美尔／吉尔伽美什，第 1 回合 · [`benchmark_turn_1`](fixtures/saves/benchmark_turn_1.Civ6Save)
 - 四叶草（极小，神级），苏美尔／吉尔伽美什，第 1 回合 · [`benchmark_gold_tun_1`](fixtures/saves/benchmark_gold_tun_1.Civ6Save)
