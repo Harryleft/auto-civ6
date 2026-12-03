@@ -114,10 +114,11 @@ def test_field_read_tracks_rebuilt_package_and_preserves_lookup_boundaries(tmp_p
         standard.setattr(asyncio, 'create_subprocess_exec', unexpected_child)
         directory = read('*')
     full = cli(root, 'show', 'TECH_WRITING', '--level', 'rule')
-    assert directory['fields'] == sorted(full['rule'])
+    sections = {**full['rule'], 'relations': full['relations']}
+    assert directory['fields'] == sorted(sections)
     assert directory['applicability']['current_session_verified'] is False
     assert read('missing')['status'] == 'error'
-    for field, value in full['rule'].items():
+    for field, value in sections.items():
         response = read(field)
         assert response['value'] == value
         assert response['limitations'] == full['rule']['limitations']

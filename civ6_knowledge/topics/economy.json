@@ -252,6 +252,38 @@
       "limitations": [
         "这里只用粮仓和水磨解释字段；其他建筑的区域、唯一性、资源和文明专属条件应展开对应实体卡。"
       ]
+    },
+    {
+      "id": "MECHANIC_ECONOMY_ERA_DEDICATION",
+      "names": {
+        "zh_Hans_CN": "时代得分与着力点",
+        "en_US": "Era score and dedications"
+      },
+      "summary": "进入新时代时，用 era dedications 读取本局可选着力点、加成和所需选择数量。",
+      "conditions": [
+        "时代得分门槛有基础值和调整项。核对本局时代、年龄和实际门槛。",
+        "使用 era dedications 调出的原生索引和效果文字作决定。选择后回读当前待办和已选效果。"
+      ],
+      "source_selectors": [
+        {
+          "table": "GlobalParameters",
+          "key": "Name",
+          "value": "DARK_AGE_SCORE_BASE_THRESHOLD"
+        },
+        {
+          "table": "GlobalParameters",
+          "key": "Name",
+          "value": "THRESHOLD_SHIFT_PER_PAST_DARK_AGE"
+        }
+      ],
+      "related": [],
+      "current_facts_needed": [
+        "era dedications 返回的当前时代、年龄、还需选择的数量和候选效果",
+        "用 era choose INDEX 明确选择当前候选后回读"
+      ],
+      "limitations": [
+        "所引规则行描述时代门槛。快照未采集完整的着力点选项表，各项资格及描述由本局原生查询提供。"
+      ]
     }
   ]
 }

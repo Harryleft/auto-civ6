@@ -15,7 +15,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from build import TOPIC_NAMES
+from build import ADDITIONAL_PRIMARY, ENTITY_RECORDS, TOPIC_NAMES
 
 PRIMARY_TABLES = ('Technologies', 'Civics', 'Districts', 'Resolutions', 'ProposalTypes', 'VotingBlockers')
 TABLES = PRIMARY_TABLES + (
@@ -27,7 +27,9 @@ TABLES = PRIMARY_TABLES + (
     'ResolutionEffects', 'CivilizationTraits', 'LeaderTraits',
     'CivilopediaPages', 'CivilopediaPageChapterParagraphs', 'GlobalParameters',
 )
-TABLES = tuple(dict.fromkeys(TABLES + (
+TABLES = tuple(dict.fromkeys(TABLES + tuple(ADDITIONAL_PRIMARY) + tuple(
+    table for related in ENTITY_RECORDS.values() for table in related
+) + (
     'Civilizations', 'Leaders', 'CivilizationLeaders', 'Traits', 'TraitModifiers', 'BuildingReplaces', 'ImprovementModifiers',
     'Happinesses', 'PolicyModifiers',
     'Yields',

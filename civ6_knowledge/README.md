@@ -19,6 +19,12 @@
 
 ```text
 knowledge read CIVILIZATION_SUMERIA traits
+knowledge search 漫天繁星 --limit 1
+knowledge search 克拉拉·舒曼 --limit 1
+knowledge read GOVERNOR_PROMOTION_REINFORCED_INFRASTRUCTURE related_records
+knowledge read WC_EMERGENCY_CITY_STATE relations
+knowledge read IMPROVEMENT_FARM related_records
+knowledge read PROJECT_LAUNCH_EXOPLANET_EXPEDITION facts
 knowledge read TECH_WRITING prerequisites
 knowledge search 写作 --topic technologies --limit 5
 knowledge show TECH_WRITING --level brief
@@ -26,7 +32,7 @@ knowledge show TECH_WRITING --level brief
 
 `knowledge read ID` 列出该卡实际提供的字段，附当前局面待核对项和完整卡指纹。`knowledge read ID FIELD` 原样返回该字段的全部值；字段不存在时返回可用字段名。一个判断涉及多组条件时，用 `knowledge show ID --level brief` 读取完整规则。
 
-搜索不支持整句语义或全文检索。结果包含总数和截断标记；零命中可换用名称、英文或 ID，不能据此判定规则不存在。`summary` 主要用于确认身份；规划与条件判断先读 `brief`，需要逐行展开时读 `rule`，来源冲突时读 `evidence`。
+搜索时优先使用游戏名称或 ID，完全匹配的条目排在前面，同级按 ID 排序。对于“科研同盟”这样的已收录别称，字面搜索无结果时返回游戏里的“研究同盟”。结果附总数和截断标记。零命中时可换用游戏名称、英文或 ID。`summary` 用于确认身份，`brief` 提供规划所需的完整规则，`evidence` 用于核对来源。
 
 `brief` 保留完整规则卡，通过来源表分组、父级 ID 和公共字段减少重复。`common_facts`、`common_record` 适用于组内每一行，`by` 字段由分组键提供；行格式为 `[原序号, 来源行, 覆盖字段, 可选记录元数据]`。条件、负值、反向需求、重复记录及未应用边界均保留，不求值、不排序候选、不截断；`Table#row` 对应完整视图的来源表与行。`encoding.card_sha256` 标识完整卡，`profile.sha256` 标识完整资料环境；`evidence` 可展开完整 profile。静态适用边界在精简视图中仍为未验证。
 
@@ -55,9 +61,9 @@ python3 query.py show TECH_WRITING --level evidence
 | 科研路线、尤里卡与科技解锁 | [科技](topics/technologies.md) | `technologies` |
 | 区域容量、落位与相邻收益 | [区域建设](topics/districts.md) | `districts` |
 | 议题、阶段与投票资格 | [世界议会](topics/congress.md) | `congress` |
-| 产出、人口、住房、宜居度与生产 | [经济与成长](topics/economy.md) | `economy` |
+| 产出、人口、住房、政体、生产与地块改良 | [经济与成长](topics/economy.md) | `economy` |
 | 资源供应、供电、灾害与海平面 | [资源、电力与气候](topics/resources.md) | `resources` |
-| 路径、攻击、攻城、晋升与编队 | [战斗与移动](topics/combat.md) | `combat` |
+| 道路、路径、攻击、攻城、晋升与编队 | [战斗与移动](topics/combat.md) | `combat` |
 | 关系、联盟、城邦、商路与交易 | [外交与贸易](topics/diplomacy.md) | `diplomacy` |
 | 胜利条件、项目、信条与传播 | [胜利与宗教](topics/victory.md) | `victory` |
 

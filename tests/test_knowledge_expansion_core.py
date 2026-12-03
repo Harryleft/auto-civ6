@@ -46,3 +46,35 @@ def test_curated_mechanism_and_source_facts_are_disclosed_separately(tmp_path):
     assert result.returncode == 0 and search['total'] == 2
     assert all('rule' not in c for c in search['results'])
     assert run(output / 'query.py', 'validate')[1]['status'] == 'valid'
+
+
+def test_snapshot_named_entities_have_queryable_cards(committed_knowledge_root):
+    root = committed_knowledge_root
+    tables = json.loads((root / 'sources/snapshot.json').read_bytes())['tables']
+    cards = {
+        card['id']: card
+        for path in (root / 'rules').glob('*.json')
+        for card in json.loads(path.read_bytes())['cards']
+    }
+    # Civilopedia pages are navigation records, with section-scoped page IDs.
+    named = {table for table, rows in tables.items() if table != 'CivilopediaPages'
+             and any(str(row.get('Name', '')).startswith('LOC_') for row in rows)}
+    named.update(('CommemorationTypes', 'UnitCommands', 'UnitOperations',
+                  'GreatWorkSlotTypes', 'DiplomaticVisibilitySources', 'ProposalBlockers'))
+    primary_rows = {(card['source_refs'][0]['table'], card['source_refs'][0]['row']): card
+                    for card in cards.values() if card['summary']['entity_type'] in named}
+    for table in named:
+        for index, row in enumerate(tables[table]):
+            assert primary_rows[table, index]['rule']['facts'] == row, (table, index)
+    for term, ident in [('科研同盟', 'ALLIANCE_RESEARCH'), ('梁', 'GOVERNOR_THE_BUILDER'), ('漫天繁星', 'COMMEMORATION_AERONAUTICAL'),
+                        ('克拉拉·舒曼', 'GREAT_PERSON_INDIVIDUAL_CLARA_SCHUMANN')]:
+        result, payload = run(root / 'query.py', 'search', term, '--limit', '1')
+        assert result.returncode == 0 and payload['results'][0]['id'] == ident
+    records = cards['IMPROVEMENT_FARM']['rule']['related_records']
+    discussion = cards['WC_EMERGENCY_CITY_STATE']
+    assert any(r['target'] == 'EMERGENCY_CAPTURE_CITY_STATE' and r['coverage'] == 'internal'
+               for r in discussion['relations'])
+    result, payload = run(root / 'query.py', 'search', '城邦紧急状况', '--topic', 'congress', '--limit', '5')
+    assert result.returncode == 0 and 'EMERGENCY_CAPTURE_CITY_STATE' in [r['id'] for r in payload['results']]
+    assert any(r['facts'].get('UnitType') == 'UNIT_BUILDER' and
+               r['source_ref']['table'] == 'Improvement_ValidBuildUnits' for r in records)

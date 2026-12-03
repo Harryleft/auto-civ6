@@ -25,3 +25,16 @@ def test_building_comparison_preserves_yield_cost_maintenance_and_river_conditio
     assert (mill['Cost'], mill['Maintenance'], mill['RequiresAdjacentRiver']) == (80, 0, 1)
     granary = query(committed_knowledge_root, 'show', 'BUILDING_GRANARY', '--level', 'rule')
     assert (granary['rule']['facts']['Cost'], granary['rule']['facts']['PrereqTech']) == (65, 'TECH_POTTERY')
+
+
+def test_common_rules_resolve_from_names_and_preserve_source_rows(committed_knowledge_root):
+    root = committed_knowledge_root
+    matches = query(root, 'search', '农场', '--topic', 'economy')
+    assert 'IMPROVEMENT_FARM' in {entry['id'] for entry in matches['results']}
+    farm = query(root, 'show', 'IMPROVEMENT_FARM', '--level', 'rule')
+    assert any(record['facts'].get('ResourceType') == 'RESOURCE_WHEAT'
+               for record in farm['rule']['related_records'])
+    laser = query(root, 'show', 'PROJECT_TERRESTRIAL_LASER', '--level', 'rule')
+    assert {'TECH_OFFWORLD_MISSION', 'DISTRICT_SPACEPORT'} <= {
+        item['id'] for item in laser['rule']['prerequisites']
+    }

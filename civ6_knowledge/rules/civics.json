@@ -1321,7 +1321,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 2,
             "table": "Governments"
@@ -2659,7 +2659,7 @@
           "type": "enables_research"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 39,
             "table": "Improvements"
@@ -3675,7 +3675,7 @@
           "type": "prerequisite"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 3,
             "table": "Governments"
@@ -4033,7 +4033,7 @@
           "type": "enables_research"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 40,
             "table": "Improvements"
@@ -5654,7 +5654,7 @@
           "type": "prerequisite"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 5,
             "table": "Governments"
@@ -6415,7 +6415,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 8,
             "table": "Governments"
@@ -8580,7 +8580,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 7,
             "table": "Governments"
@@ -9495,7 +9495,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 30,
             "table": "Improvements"
@@ -10363,7 +10363,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 38,
             "table": "Improvements"
@@ -11553,7 +11553,7 @@
       },
       "relations": [
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 20,
             "table": "Projects"
@@ -12481,7 +12481,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 36,
             "table": "Improvements"
@@ -17559,7 +17559,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 22,
             "table": "Improvements"
@@ -20544,7 +20544,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 0,
             "table": "Governments"
@@ -20553,7 +20553,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 1,
             "table": "Governments"
@@ -20562,7 +20562,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 9,
             "table": "Governments"
@@ -21060,7 +21060,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 25,
             "table": "Improvements"
@@ -22546,7 +22546,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 11,
             "table": "Governments"
@@ -25026,7 +25026,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 4,
             "table": "Governments"
@@ -25416,7 +25416,7 @@
           "type": "prerequisite"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 10,
             "table": "Governments"
@@ -26867,7 +26867,7 @@
           "type": "unlocks"
         },
         {
-          "coverage": "external",
+          "coverage": "internal",
           "source_ref": {
             "row": 6,
             "table": "Governments"

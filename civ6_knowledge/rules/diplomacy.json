@@ -8486,6 +8486,3124 @@
       "topic": "diplomacy"
     },
     {
+      "id": "DIPLO_STATE_ALLIED",
+      "names": {
+        "en_US": "Allied",
+        "zh_Hans_CN": "结盟"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 50,
+          "Name": "LOC_DIPLO_STATE_ALLIED_NAME",
+          "RelationshipLevel": 100,
+          "StateType": "DIPLO_STATE_ALLIED"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "Allied",
+            "zh_Hans_CN": "结盟"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [
+          {
+            "facts": {
+              "AiAllowed": 0,
+              "Cost": -25,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_FRIENDSHIP",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 35
+            },
+            "source_ref": {
+              "row": 2,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": -10,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": "DIPLO_STATE_ALLIED",
+              "Worth": -10
+            },
+            "source_ref": {
+              "row": 11,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": -10,
+              "DiplomaticActionType": "DIPLOACTION_DIPLOMATIC_DELEGATION",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 40
+            },
+            "source_ref": {
+              "row": 12,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": -10,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_DIG_ARTIFACTS",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 14,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": -10,
+              "DiplomaticActionType": "DIPLOACTION_RESIDENT_EMBASSY",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 75
+            },
+            "source_ref": {
+              "row": 16,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": -30,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_SPY",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 19,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": -5,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_CONVERT",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 21,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": -50,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_SETTLE_TOO_NEAR",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 23,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_JOINT_WAR",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 50,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_OPEN_BORDERS",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 66,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_PROPOSE_TRADE",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 70,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_THIRD_PARTY_WAR",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 75,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_CULTURAL",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 1,
+              "TransitionToState": null,
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 93,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_CULTURAL",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": "DIPLO_STATE_ALLIED",
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 94,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_ECONOMIC",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 1,
+              "TransitionToState": null,
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 95,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_ECONOMIC",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": "DIPLO_STATE_ALLIED",
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 96,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_MILITARY",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 1,
+              "TransitionToState": null,
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 97,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_MILITARY",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": "DIPLO_STATE_ALLIED",
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 98,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_RELIGIOUS",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 1,
+              "TransitionToState": null,
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 99,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_RELIGIOUS",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": "DIPLO_STATE_ALLIED",
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 100,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_RESEARCH",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 1,
+              "TransitionToState": null,
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 101,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_RESEARCH",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": "DIPLO_STATE_ALLIED",
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 102,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_RENEW_ALLIANCE",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 1,
+              "TransitionToState": null,
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 104,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 70,
+              "DiplomaticActionType": "DIPLOACTION_REQUEST_ASSISTANCE",
+              "StateType": "DIPLO_STATE_ALLIED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": -50
+            },
+            "source_ref": {
+              "row": 105,
+              "table": "DiplomaticStateActions"
+            }
+          }
+        ],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 17,
+          "table": "DiplomaticStates"
+        },
+        {
+          "row": 2,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 11,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 12,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 14,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 16,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 19,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 21,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 23,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 50,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 66,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 70,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 75,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 93,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 94,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 95,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 96,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 97,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 98,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 99,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 100,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 101,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 102,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 104,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 105,
+          "table": "DiplomaticStateActions"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_AWARE",
+      "names": {
+        "en_US": "We know who they are",
+        "zh_Hans_CN": "我们知道他们是谁"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 0,
+          "Name": "LOC_DIPLO_STATE_AWARE_NAME",
+          "RelationshipLevel": 0,
+          "StateType": "DIPLO_STATE_AWARE"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "We know who they are",
+            "zh_Hans_CN": "我们知道他们是谁"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 3,
+          "table": "DiplomaticStates"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_DECLARED_FRIEND",
+      "names": {
+        "en_US": "Declared Friend",
+        "zh_Hans_CN": "宣布友好"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 25,
+          "Name": "LOC_DIPLO_STATE_DECLARED_FRIEND_NAME",
+          "RelationshipLevel": 83,
+          "StateType": "DIPLO_STATE_DECLARED_FRIEND"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "Declared Friend",
+            "zh_Hans_CN": "宣布友好"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [
+          {
+            "facts": {
+              "AiAllowed": 0,
+              "Cost": -15,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_FRIENDSHIP",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 0,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": -10,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": "DIPLO_STATE_ALLIED",
+              "Worth": -10
+            },
+            "source_ref": {
+              "row": 11,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": -10,
+              "DiplomaticActionType": "DIPLOACTION_DIPLOMATIC_DELEGATION",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 40
+            },
+            "source_ref": {
+              "row": 13,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": -10,
+              "DiplomaticActionType": "DIPLOACTION_RESIDENT_EMBASSY",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 75
+            },
+            "source_ref": {
+              "row": 17,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": -30,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_SETTLE_TOO_NEAR",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 18,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": -30,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_SPY",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 20,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": -5,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_DIG_ARTIFACTS",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 22,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_JOINT_WAR",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 51,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_CONVERT",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 55,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_OPEN_BORDERS",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 20
+            },
+            "source_ref": {
+              "row": 67,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_PROPOSE_TRADE",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 71,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_THIRD_PARTY_WAR",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 76,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_CULTURAL",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": "DIPLO_STATE_ALLIED",
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 94,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_ECONOMIC",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": "DIPLO_STATE_ALLIED",
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 96,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_MILITARY",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": "DIPLO_STATE_ALLIED",
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 98,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_RELIGIOUS",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": "DIPLO_STATE_ALLIED",
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 100,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_ALLIANCE_RESEARCH",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": "DIPLO_STATE_ALLIED",
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 102,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 80,
+              "DiplomaticActionType": "DIPLOACTION_REQUEST_ASSISTANCE",
+              "StateType": "DIPLO_STATE_DECLARED_FRIEND",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": -70
+            },
+            "source_ref": {
+              "row": 107,
+              "table": "DiplomaticStateActions"
+            }
+          }
+        ],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 15,
+          "table": "DiplomaticStates"
+        },
+        {
+          "row": 0,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 11,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 13,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 17,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 18,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 20,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 22,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 51,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 55,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 67,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 71,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 76,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 94,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 96,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 98,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 100,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 102,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 107,
+          "table": "DiplomaticStateActions"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_DENOUNCED",
+      "names": {
+        "en_US": "Denounced",
+        "zh_Hans_CN": "谴责"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": -75,
+          "Name": "LOC_DIPLO_STATE_DENOUNCED_NAME",
+          "RelationshipLevel": 16,
+          "StateType": "DIPLO_STATE_DENOUNCED"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "Denounced",
+            "zh_Hans_CN": "谴责"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_COLONIAL_WAR",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 24,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_FORMAL_WAR",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 25,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_GOLDEN_AGE_WAR",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 26,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_HOLY_WAR",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 27,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_IDEOLOGICAL_WAR",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 28,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_LIBERATION_WAR",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 29,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_PROTECTORATE_WAR",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 30,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_RECONQUEST_WAR",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 31,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_SURPRISE_WAR",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 32,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_TERRITORIAL_WAR",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 36,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_WAR_OF_RETRIBUTION",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 40,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DEMAND_TRIBUTE",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 30
+            },
+            "source_ref": {
+              "row": 41,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DENOUNCE",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": "DIPLO_STATE_DENOUNCED",
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 43,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 100,
+              "DiplomaticActionType": "DIPLOACTION_PROPOSE_TRADE",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": -50
+            },
+            "source_ref": {
+              "row": 83,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 20,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_CONVERT",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 86,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 20,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_DIG_ARTIFACTS",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 87,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 20,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_SPY",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 88,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 50,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_SETTLE_TOO_NEAR",
+              "StateType": "DIPLO_STATE_DENOUNCED",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 103,
+              "table": "DiplomaticStateActions"
+            }
+          }
+        ],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 2,
+          "table": "DiplomaticStates"
+        },
+        {
+          "row": 24,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 25,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 26,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 27,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 28,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 29,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 30,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 31,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 32,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 36,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 40,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 41,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 43,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 83,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 86,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 87,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 88,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 103,
+          "table": "DiplomaticStateActions"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_FREE_CITIES_NEUTRAL",
+      "names": {
+        "en_US": "DIPLO_STATE_FREE_CITIES_NEUTRAL",
+        "zh_Hans_CN": "DIPLO_STATE_FREE_CITIES_NEUTRAL"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 0,
+          "Name": "LOC_EMPTY",
+          "RelationshipLevel": 0,
+          "StateType": "DIPLO_STATE_FREE_CITIES_NEUTRAL"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "LOC_EMPTY",
+            "zh_Hans_CN": "LOC_EMPTY"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 14,
+          "table": "DiplomaticStates"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {
+          "en_US": "identifier",
+          "zh_Hans_CN": "identifier"
+        }
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_FRIENDLY",
+      "names": {
+        "en_US": "Friendly",
+        "zh_Hans_CN": "友好的"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 25,
+          "Name": "LOC_DIPLO_STATE_FRIENDLY_NAME",
+          "RelationshipLevel": 66,
+          "StateType": "DIPLO_STATE_FRIENDLY"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "Friendly",
+            "zh_Hans_CN": "友好的"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [
+          {
+            "facts": {
+              "AiAllowed": 0,
+              "Cost": -15,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_FRIENDSHIP",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 15
+            },
+            "source_ref": {
+              "row": 1,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 0,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DEMAND_TRIBUTE",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 3,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 0,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DENOUNCE",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 5,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": -10,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_SETTLE_TOO_NEAR",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 15,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_SURPRISE_WAR",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 33,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_JOINT_WAR",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 52,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_CONVERT",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 56,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_DIG_ARTIFACTS",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 58,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_SPY",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 61,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_OPEN_BORDERS",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 10
+            },
+            "source_ref": {
+              "row": 68,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_PROPOSE_TRADE",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 72,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_THIRD_PARTY_WAR",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 77,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 10,
+              "DiplomaticActionType": "DIPLOACTION_RESIDENT_EMBASSY",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 50
+            },
+            "source_ref": {
+              "row": 82,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 5,
+              "DiplomaticActionType": "DIPLOACTION_DIPLOMATIC_DELEGATION",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 89,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 90,
+              "DiplomaticActionType": "DIPLOACTION_REQUEST_ASSISTANCE",
+              "StateType": "DIPLO_STATE_FRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": -90
+            },
+            "source_ref": {
+              "row": 108,
+              "table": "DiplomaticStateActions"
+            }
+          }
+        ],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 16,
+          "table": "DiplomaticStates"
+        },
+        {
+          "row": 1,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 3,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 5,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 15,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 33,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 52,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 56,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 58,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 61,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 68,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 72,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 77,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 82,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 89,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 108,
+          "table": "DiplomaticStateActions"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_INFLUENTIAL",
+      "names": {
+        "en_US": "Some Influence",
+        "zh_Hans_CN": "一些影响"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 0,
+          "Name": "LOC_DIPLO_STATE_INFLUENTIAL_NAME",
+          "RelationshipLevel": 0,
+          "StateType": "DIPLO_STATE_INFLUENTIAL"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "Some Influence",
+            "zh_Hans_CN": "一些影响"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_WAR_MINOR_CIV",
+              "StateType": "DIPLO_STATE_INFLUENTIAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 37,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_GIFT_UNIT",
+              "StateType": "DIPLO_STATE_INFLUENTIAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 44,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_GRANT_INFLUENCE_TOKEN",
+              "StateType": "DIPLO_STATE_INFLUENTIAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 46,
+              "table": "DiplomaticStateActions"
+            }
+          }
+        ],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 4,
+          "table": "DiplomaticStates"
+        },
+        {
+          "row": 37,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 44,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 46,
+          "table": "DiplomaticStateActions"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_MAX_INFLUENCE",
+      "names": {
+        "en_US": "Max Influence",
+        "zh_Hans_CN": "最大影响"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 0,
+          "Name": "LOC_DIPLO_STATE_MAX_INFLUENCE_NAME",
+          "RelationshipLevel": 0,
+          "StateType": "DIPLO_STATE_MAX_INFLUENCE"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "Max Influence",
+            "zh_Hans_CN": "最大影响"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_WAR_MINOR_CIV",
+              "StateType": "DIPLO_STATE_MAX_INFLUENCE",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 38,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_GIFT_UNIT",
+              "StateType": "DIPLO_STATE_MAX_INFLUENCE",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 45,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_GRANT_INFLUENCE_TOKEN",
+              "StateType": "DIPLO_STATE_MAX_INFLUENCE",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 47,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_MILITARY_REQUEST",
+              "StateType": "DIPLO_STATE_MAX_INFLUENCE",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 65,
+              "table": "DiplomaticStateActions"
+            }
+          }
+        ],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 5,
+          "table": "DiplomaticStates"
+        },
+        {
+          "row": 38,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 45,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 47,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 65,
+          "table": "DiplomaticStateActions"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_MINOR_MINOR",
+      "names": {
+        "en_US": "I've seen you",
+        "zh_Hans_CN": "我见过您"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 0,
+          "Name": "LOC_DIPLO_STATE_MINOR_MINOR_NAME",
+          "RelationshipLevel": 0,
+          "StateType": "DIPLO_STATE_MINOR_MINOR"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "I've seen you",
+            "zh_Hans_CN": "我见过您"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 6,
+          "table": "DiplomaticStates"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_MINOR_MINOR_WAR",
+      "names": {
+        "en_US": "Minor civilizations at war",
+        "zh_Hans_CN": "战争中小的文明国家"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 0,
+          "Name": "LOC_DIPLO_STATE_MINOR_MINOR_WAR_NAME",
+          "RelationshipLevel": 0,
+          "StateType": "DIPLO_STATE_MINOR_MINOR_WAR"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "Minor civilizations at war",
+            "zh_Hans_CN": "战争中小的文明国家"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 7,
+          "table": "DiplomaticStates"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_NEUTRAL",
+      "names": {
+        "en_US": "Neutral",
+        "zh_Hans_CN": "中立"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 0,
+          "Name": "LOC_DIPLO_STATE_NEUTRAL_NAME",
+          "RelationshipLevel": 50,
+          "StateType": "DIPLO_STATE_NEUTRAL"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "Neutral",
+            "zh_Hans_CN": "中立"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [
+          {
+            "facts": {
+              "AiAllowed": 0,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DEMAND_TRIBUTE",
+              "StateType": "DIPLO_STATE_NEUTRAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 4,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 0,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DENOUNCE",
+              "StateType": "DIPLO_STATE_NEUTRAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 6,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 0,
+              "Cost": 10,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_FRIENDSHIP",
+              "StateType": "DIPLO_STATE_NEUTRAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": -10
+            },
+            "source_ref": {
+              "row": 7,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 0,
+              "Cost": 10,
+              "DiplomaticActionType": "DIPLOACTION_OPEN_BORDERS",
+              "StateType": "DIPLO_STATE_NEUTRAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 8,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_SURPRISE_WAR",
+              "StateType": "DIPLO_STATE_NEUTRAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 34,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_JOINT_WAR",
+              "StateType": "DIPLO_STATE_NEUTRAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 53,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_CONVERT",
+              "StateType": "DIPLO_STATE_NEUTRAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 57,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_DIG_ARTIFACTS",
+              "StateType": "DIPLO_STATE_NEUTRAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 59,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_SETTLE_TOO_NEAR",
+              "StateType": "DIPLO_STATE_NEUTRAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 60,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_SPY",
+              "StateType": "DIPLO_STATE_NEUTRAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 62,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_PROPOSE_TRADE",
+              "StateType": "DIPLO_STATE_NEUTRAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 73,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_THIRD_PARTY_WAR",
+              "StateType": "DIPLO_STATE_NEUTRAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 78,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 10,
+              "DiplomaticActionType": "DIPLOACTION_DIPLOMATIC_DELEGATION",
+              "StateType": "DIPLO_STATE_NEUTRAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 15
+            },
+            "source_ref": {
+              "row": 80,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 15,
+              "DiplomaticActionType": "DIPLOACTION_RESIDENT_EMBASSY",
+              "StateType": "DIPLO_STATE_NEUTRAL",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 25
+            },
+            "source_ref": {
+              "row": 85,
+              "table": "DiplomaticStateActions"
+            }
+          }
+        ],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 8,
+          "table": "DiplomaticStates"
+        },
+        {
+          "row": 4,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 6,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 7,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 8,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 34,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 53,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 57,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 59,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 60,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 62,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 73,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 78,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 80,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 85,
+          "table": "DiplomaticStateActions"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_NO_INFLUENCE",
+      "names": {
+        "en_US": "Without Influence",
+        "zh_Hans_CN": "没有影响"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 0,
+          "Name": "LOC_DIPLO_STATE_NO_INFLUENCE_NAME",
+          "RelationshipLevel": 0,
+          "StateType": "DIPLO_STATE_NO_INFLUENCE"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "Without Influence",
+            "zh_Hans_CN": "没有影响"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_WAR_MINOR_CIV",
+              "StateType": "DIPLO_STATE_NO_INFLUENCE",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 39,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_GRANT_INFLUENCE_TOKEN",
+              "StateType": "DIPLO_STATE_NO_INFLUENCE",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 48,
+              "table": "DiplomaticStateActions"
+            }
+          }
+        ],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 9,
+          "table": "DiplomaticStates"
+        },
+        {
+          "row": 39,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 48,
+          "table": "DiplomaticStateActions"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_PATRON",
+      "names": {
+        "en_US": "They have some influence",
+        "zh_Hans_CN": "他们产生了一些影响"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 0,
+          "Name": "LOC_DIPLO_STATE_PATRON_NAME",
+          "RelationshipLevel": 0,
+          "StateType": "DIPLO_STATE_PATRON"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "They have some influence",
+            "zh_Hans_CN": "他们产生了一些影响"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 10,
+          "table": "DiplomaticStates"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_PROTECTOR",
+      "names": {
+        "en_US": "They are our protectors",
+        "zh_Hans_CN": "他们是我们的保护者"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 0,
+          "Name": "LOC_DIPLO_STATE_PROTECTOR_NAME",
+          "RelationshipLevel": 0,
+          "StateType": "DIPLO_STATE_PROTECTOR"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "They are our protectors",
+            "zh_Hans_CN": "他们是我们的保护者"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 11,
+          "table": "DiplomaticStates"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_UNFRIENDLY",
+      "names": {
+        "en_US": "Unfriendly",
+        "zh_Hans_CN": "不友好的"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": -25,
+          "Name": "LOC_DIPLO_STATE_UNFRIENDLY_NAME",
+          "RelationshipLevel": 33,
+          "StateType": "DIPLO_STATE_UNFRIENDLY"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "Unfriendly",
+            "zh_Hans_CN": "不友好的"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [
+          {
+            "facts": {
+              "AiAllowed": 0,
+              "Cost": 10,
+              "DiplomaticActionType": "DIPLOACTION_OPEN_BORDERS",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 9,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 0,
+              "Cost": 40,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_FRIENDSHIP",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": -40
+            },
+            "source_ref": {
+              "row": 10,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DECLARE_SURPRISE_WAR",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 35,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DEMAND_TRIBUTE",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 5
+            },
+            "source_ref": {
+              "row": 42,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_DENOUNCE",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": "DIPLO_STATE_DENOUNCED",
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 43,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_JOINT_WAR",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 54,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_PROPOSE_TRADE",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 74,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_THIRD_PARTY_WAR",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 79,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 10,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_SETTLE_TOO_NEAR",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 81,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 100,
+              "DiplomaticActionType": "DIPLOACTION_RESIDENT_EMBASSY",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 84,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 5,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_CONVERT",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 90,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 5,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_DIG_ARTIFACTS",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 91,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 5,
+              "DiplomaticActionType": "DIPLOACTION_KEEP_PROMISE_DONT_SPY",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 92,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 75,
+              "DiplomaticActionType": "DIPLOACTION_DIPLOMATIC_DELEGATION",
+              "StateType": "DIPLO_STATE_UNFRIENDLY",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 106,
+              "table": "DiplomaticStateActions"
+            }
+          }
+        ],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 1,
+          "table": "DiplomaticStates"
+        },
+        {
+          "row": 9,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 10,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 35,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 42,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 43,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 54,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 74,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 79,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 81,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 84,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 90,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 91,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 92,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 106,
+          "table": "DiplomaticStateActions"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_WAR",
+      "names": {
+        "en_US": "At War",
+        "zh_Hans_CN": "交战"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": -100,
+          "Name": "LOC_DIPLO_STATE_WAR_NAME",
+          "RelationshipLevel": 0,
+          "StateType": "DIPLO_STATE_WAR"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "At War",
+            "zh_Hans_CN": "交战"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_MAKE_PEACE",
+              "StateType": "DIPLO_STATE_WAR",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 63,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_PROPOSE_PEACE_DEAL",
+              "StateType": "DIPLO_STATE_WAR",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 69,
+              "table": "DiplomaticStateActions"
+            }
+          }
+        ],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 0,
+          "table": "DiplomaticStates"
+        },
+        {
+          "row": 63,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 69,
+          "table": "DiplomaticStateActions"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_WAR_WITH_MAJOR",
+      "names": {
+        "en_US": "At war",
+        "zh_Hans_CN": "交战"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 0,
+          "Name": "LOC_DIPLO_STATE_WAR_WITH_MAJOR_NAME",
+          "RelationshipLevel": 0,
+          "StateType": "DIPLO_STATE_WAR_WITH_MAJOR"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "At war",
+            "zh_Hans_CN": "交战"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 12,
+          "table": "DiplomaticStates"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "DIPLO_STATE_WAR_WITH_MINOR",
+      "names": {
+        "en_US": "At war",
+        "zh_Hans_CN": "交战"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "DiplomaticYieldBonus": 0,
+          "Name": "LOC_DIPLO_STATE_WAR_WITH_MINOR_NAME",
+          "RelationshipLevel": 0,
+          "StateType": "DIPLO_STATE_WAR_WITH_MINOR"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "Name": {
+            "en_US": "At war",
+            "zh_Hans_CN": "交战"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_GRANT_INFLUENCE_TOKEN",
+              "StateType": "DIPLO_STATE_WAR_WITH_MINOR",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 49,
+              "table": "DiplomaticStateActions"
+            }
+          },
+          {
+            "facts": {
+              "AiAllowed": 1,
+              "Cost": 0,
+              "DiplomaticActionType": "DIPLOACTION_MAKE_PEACE",
+              "StateType": "DIPLO_STATE_WAR_WITH_MINOR",
+              "TeamOnly": 0,
+              "TransitionToState": null,
+              "Worth": 0
+            },
+            "source_ref": {
+              "row": 64,
+              "table": "DiplomaticStateActions"
+            }
+          }
+        ],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 13,
+          "table": "DiplomaticStates"
+        },
+        {
+          "row": 49,
+          "table": "DiplomaticStateActions"
+        },
+        {
+          "row": 64,
+          "table": "DiplomaticStateActions"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "",
+        "entity_type": "DiplomaticStates",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
       "curation_ref": {
         "file": "topics/diplomacy.json",
         "id": "MECHANIC_DIPLOMACY_ACTIONS"
@@ -9969,6 +13087,542 @@
         "applicability": "curated_interpretation; current_session_and_action_unverified",
         "description": "商人执行商路，双边交易另行谈判；商路收益由目的地区域、路线及其他修正组成，国内与国际列不同。",
         "entity_type": "CuratedMechanism",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "SOURCE_ALLY",
+      "names": {
+        "en_US": "Alliance in place",
+        "zh_Hans_CN": "就地联盟"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "ActionDescription": "LOC_VIZSOURCE_ACTION_ALLY",
+          "Ally": 1,
+          "Delegate": 0,
+          "Description": "LOC_VIZSOURCE_ALLY",
+          "FromCitizen": 0,
+          "GossipString": "LOC_GOSSIP_SOURCE_ALLY",
+          "GreatPersonIndividualType": null,
+          "LevelRequired": 0,
+          "PrereqTech": null,
+          "Spy": 0,
+          "Trader": 0,
+          "TraitType": null,
+          "VisibilitySourceType": "SOURCE_ALLY"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "ActionDescription": {
+            "en_US": "Become allies (requires Civil Service).",
+            "zh_Hans_CN": "成为盟友（研究行政部门）。"
+          },
+          "Description": {
+            "en_US": "Alliance in place",
+            "zh_Hans_CN": "就地联盟"
+          },
+          "GossipString": {
+            "en_US": "An allied friend reports that",
+            "zh_Hans_CN": "盟友报告"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 0,
+          "table": "DiplomaticVisibilitySources"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "就地联盟",
+        "entity_type": "DiplomaticVisibilitySources",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "SOURCE_DELEGATE",
+      "names": {
+        "en_US": "Delegate or Embassy sent",
+        "zh_Hans_CN": "已派遣代表或大使"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "ActionDescription": "LOC_VIZSOURCE_ACTION_DELEGATE",
+          "Ally": 0,
+          "Delegate": 1,
+          "Description": "LOC_VIZSOURCE_DELEGATE",
+          "FromCitizen": 1,
+          "GossipString": "LOC_GOSSIP_SOURCE_DELEGATE",
+          "GreatPersonIndividualType": null,
+          "LevelRequired": 0,
+          "PrereqTech": null,
+          "Spy": 0,
+          "Trader": 0,
+          "TraitType": null,
+          "VisibilitySourceType": "SOURCE_DELEGATE"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "ActionDescription": {
+            "en_US": "Send a delegation or establish an embassy.",
+            "zh_Hans_CN": "派遣代表团或建立大使馆。"
+          },
+          "Description": {
+            "en_US": "Delegate or Embassy sent",
+            "zh_Hans_CN": "已派遣代表或大使"
+          },
+          "GossipString": {
+            "en_US": "Your delegate, {1_Name}, learned that",
+            "zh_Hans_CN": "您的代表，{1_Name}，得知"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 1,
+          "table": "DiplomaticVisibilitySources"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "已派遣代表或大使",
+        "entity_type": "DiplomaticVisibilitySources",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "SOURCE_GREAT_PERSON_JOURNALISM",
+      "names": {
+        "en_US": "Mary Katherine Goddard's Great Merchant effect",
+        "zh_Hans_CN": "玛丽·凯瑟琳·戈达德的大商人影响力"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "ActionDescription": "LOC_VIZSOURCE_ACTION_GREAT_PERSON_JOURNALISM",
+          "Ally": 0,
+          "Delegate": 0,
+          "Description": "LOC_VIZSOURCE_GREAT_PERSON_JOURNALISM",
+          "FromCitizen": 1,
+          "GossipString": "LOC_GOSSIP_SOURCE_GREAT_PERSON_JOURNALISM",
+          "GreatPersonIndividualType": "GREAT_PERSON_INDIVIDUAL_MARY_KATHERINE_GODDARD",
+          "LevelRequired": 0,
+          "PrereqTech": null,
+          "Spy": 0,
+          "Trader": 0,
+          "TraitType": null,
+          "VisibilitySourceType": "SOURCE_GREAT_PERSON_JOURNALISM"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "ActionDescription": {
+            "en_US": "Use Mary Katherine Goddard's Great Merchant ability.",
+            "zh_Hans_CN": "使用玛丽·凯瑟琳·戈达德的大商人能力。"
+          },
+          "Description": {
+            "en_US": "Mary Katherine Goddard's Great Merchant effect",
+            "zh_Hans_CN": "玛丽·凯瑟琳·戈达德的大商人影响力"
+          },
+          "GossipString": {
+            "en_US": "Your intrepid reporter, {1_Name}, discovered that",
+            "zh_Hans_CN": "您勇敢的记者，{1_Name}，发现了"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 2,
+          "table": "DiplomaticVisibilitySources"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "玛丽·凯瑟琳·戈达德的大商人影响力",
+        "entity_type": "DiplomaticVisibilitySources",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "SOURCE_HIGHLEVEL_SPY",
+      "names": {
+        "en_US": "Spy is Secret Agent or better",
+        "zh_Hans_CN": "间谍等级应为特务或之上"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "ActionDescription": "LOC_VIZSOURCE_ACTION_HIGHLEVEL_SPY",
+          "Ally": 0,
+          "Delegate": 0,
+          "Description": "LOC_VIZSOURCE_HIGHLEVEL_SPY",
+          "FromCitizen": 1,
+          "GossipString": "LOC_GOSSIP_SOURCE_HIGHLEVEL_SPY",
+          "GreatPersonIndividualType": null,
+          "LevelRequired": 3,
+          "PrereqTech": null,
+          "Spy": 1,
+          "Trader": 0,
+          "TraitType": null,
+          "VisibilitySourceType": "SOURCE_HIGHLEVEL_SPY"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "ActionDescription": {
+            "en_US": "   (extra visibility if Secret Agent or Master Spy)",
+            "zh_Hans_CN": "（若为特务或王牌间谍，则获得额外能见度）"
+          },
+          "Description": {
+            "en_US": "Spy is Secret Agent or better",
+            "zh_Hans_CN": "间谍等级应为特务或之上"
+          },
+          "GossipString": {
+            "en_US": "Your Spy, {1_Name}, found documents revealing that",
+            "zh_Hans_CN": "您的间谍{1_Name}找到的相关文件揭示了"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 3,
+          "table": "DiplomaticVisibilitySources"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "间谍等级应为特务或之上",
+        "entity_type": "DiplomaticVisibilitySources",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "SOURCE_SPY",
+      "names": {
+        "en_US": "Spy in place",
+        "zh_Hans_CN": "就地侦察"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "ActionDescription": "LOC_VIZSOURCE_ACTION_SPY",
+          "Ally": 0,
+          "Delegate": 0,
+          "Description": "LOC_VIZSOURCE_SPY",
+          "FromCitizen": 1,
+          "GossipString": "LOC_GOSSIP_SOURCE_SPY",
+          "GreatPersonIndividualType": null,
+          "LevelRequired": 0,
+          "PrereqTech": null,
+          "Spy": 1,
+          "Trader": 0,
+          "TraitType": null,
+          "VisibilitySourceType": "SOURCE_SPY"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "ActionDescription": {
+            "en_US": "Send a Spy on a Listening Post mission.",
+            "zh_Hans_CN": "派遣一名间谍执行情报站的任务。"
+          },
+          "Description": {
+            "en_US": "Spy in place",
+            "zh_Hans_CN": "就地侦察"
+          },
+          "GossipString": {
+            "en_US": "Your Spy, {1_Name}, uncovered news that",
+            "zh_Hans_CN": "您的间谍，{1_Name}，发现了"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 4,
+          "table": "DiplomaticVisibilitySources"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "就地侦察",
+        "entity_type": "DiplomaticVisibilitySources",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "SOURCE_TECH",
+      "names": {
+        "en_US": "Printing technology researched",
+        "zh_Hans_CN": "研究了印刷术"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "ActionDescription": "LOC_VIZSOURCE_ACTION_TECH",
+          "Ally": 0,
+          "Delegate": 0,
+          "Description": "LOC_VIZSOURCE_TECH",
+          "FromCitizen": 0,
+          "GossipString": "LOC_GOSSIP_SOURCE_TECH",
+          "GreatPersonIndividualType": null,
+          "LevelRequired": 0,
+          "PrereqTech": "TECH_PRINTING",
+          "Spy": 0,
+          "Trader": 0,
+          "TraitType": null,
+          "VisibilitySourceType": "SOURCE_TECH"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "ActionDescription": {
+            "en_US": "Research the Printing technology.",
+            "zh_Hans_CN": "研究印刷术。"
+          },
+          "Description": {
+            "en_US": "Printing technology researched",
+            "zh_Hans_CN": "研究了印刷术"
+          },
+          "GossipString": {
+            "en_US": "A recent news article revealed that",
+            "zh_Hans_CN": "最近一篇新闻报道揭露了"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 5,
+          "table": "DiplomaticVisibilitySources"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "研究了印刷术",
+        "entity_type": "DiplomaticVisibilitySources",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "SOURCE_TRADER",
+      "names": {
+        "en_US": "Trade Route established",
+        "zh_Hans_CN": "建立了贸易路线"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "ActionDescription": "LOC_VIZSOURCE_ACTION_TRADER",
+          "Ally": 0,
+          "Delegate": 0,
+          "Description": "LOC_VIZSOURCE_TRADER",
+          "FromCitizen": 1,
+          "GossipString": "LOC_GOSSIP_SOURCE_TRADER",
+          "GreatPersonIndividualType": null,
+          "LevelRequired": 0,
+          "PrereqTech": null,
+          "Spy": 0,
+          "Trader": 1,
+          "TraitType": null,
+          "VisibilitySourceType": "SOURCE_TRADER"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "ActionDescription": {
+            "en_US": "Establish a Trade Route.",
+            "zh_Hans_CN": "建立一条贸易路线。"
+          },
+          "Description": {
+            "en_US": "Trade Route established",
+            "zh_Hans_CN": "建立了贸易路线"
+          },
+          "GossipString": {
+            "en_US": "Your trader, {1_Name}, overheard that",
+            "zh_Hans_CN": "您的商人，{1_Name}，偷听到"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 6,
+          "table": "DiplomaticVisibilitySources"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "建立了贸易路线",
+        "entity_type": "DiplomaticVisibilitySources",
+        "name_fallbacks": {}
+      },
+      "topic": "diplomacy"
+    },
+    {
+      "id": "SOURCE_TRAIT",
+      "names": {
+        "en_US": "Catherine's Flying Squadron",
+        "zh_Hans_CN": "凯瑟琳的机动舰队"
+      },
+      "relations": [],
+      "rule": {
+        "adjacencies": [],
+        "boosts": [],
+        "conditions": [],
+        "current_facts_needed": [
+          "本局对象与可见状态",
+          "实际费用、修正与合法候选",
+          "活动规则及条件是否满足"
+        ],
+        "facts": {
+          "ActionDescription": "LOC_VIZSOURCE_ACTION_TRAIT",
+          "Ally": 0,
+          "Delegate": 0,
+          "Description": "LOC_VIZSOURCE_TRAIT",
+          "FromCitizen": 1,
+          "GossipString": "LOC_GOSSIP_SOURCE_TRAIT",
+          "GreatPersonIndividualType": null,
+          "LevelRequired": 0,
+          "PrereqTech": null,
+          "Spy": 0,
+          "Trader": 0,
+          "TraitType": "FLYING_SQUADRON_TRAIT",
+          "VisibilitySourceType": "SOURCE_TRAIT"
+        },
+        "limitations": [
+          "原始基础成本不是本局有效成本；前置与解锁不构成完整合法性判断。",
+          "模组、模式、随机规则树与当前对局未核对；缺少记录不证明条件不存在。"
+        ],
+        "localized_fields": {
+          "ActionDescription": {
+            "en_US": "Play as Catherine de Medici.",
+            "zh_Hans_CN": "使用凯瑟琳·德·美第奇。"
+          },
+          "Description": {
+            "en_US": "Catherine's Flying Squadron",
+            "zh_Hans_CN": "凯瑟琳的机动舰队"
+          },
+          "GossipString": {
+            "en_US": "Your lady-in-waiting, {1_Name}, heard at the court ball that",
+            "zh_Hans_CN": "您的侍女，{1_Name}，在宫廷舞会上听说"
+          }
+        },
+        "prerequisites": [],
+        "related_records": [],
+        "unlocks": []
+      },
+      "source_refs": [
+        {
+          "row": 7,
+          "table": "DiplomaticVisibilitySources"
+        }
+      ],
+      "summary": {
+        "applicability": "version_snapshot_only; current_session_and_action_unverified",
+        "description": "凯瑟琳的机动舰队",
+        "entity_type": "DiplomaticVisibilitySources",
         "name_fallbacks": {}
       },
       "topic": "diplomacy"
