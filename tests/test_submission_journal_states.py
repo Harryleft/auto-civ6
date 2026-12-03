@@ -2,6 +2,7 @@
 import asyncio
 import json
 import sqlite3
+from contextlib import closing
 from unittest.mock import AsyncMock, patch
 
 from hypothesis import given, settings, strategies as st
@@ -117,7 +118,7 @@ def test_transition_sequences_keep_original_until_discard_or_ack(steps):
                     else:
                         with pytest.raises(ValueError):
                             attempt()
-                with sqlite3.connect(journal.path) as check:
+                with closing(sqlite3.connect(journal.path)) as check:
                     row = check.execute("SELECT state FROM pending WHERE id=?", (number,)).fetchone()
                 assert row == ((state,) if state else None)
         finally:
@@ -230,7 +231,7 @@ def test_only_unknown_originals_retire_and_survive_ack(initial, restart_before, 
                 journal.close()
                 journal.claim()
             assert journal.acknowledge(current)
-            with sqlite3.connect(journal.path) as db:
+            with closing(sqlite3.connect(journal.path)) as db:
                 assert db.execute("SELECT id, state, retirement_reason FROM pending").fetchall() == [
                     (original, "retired", reason)]
                 assert json.loads(db.execute("SELECT receipt FROM retirement WHERE id=?", (current,)).fetchone()[0])["requests"] == prior
