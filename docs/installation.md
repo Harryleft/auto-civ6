@@ -1,6 +1,6 @@
 # 安装与连接
 
-首次安装、收敛客户端入口或排查启动问题时读取。可直接交给 AI 的安装提示词见 [README](../README.md#安装与启动)；已有对局的保存、重启和换档见[保存与恢复](agent-recovery.md)。
+首次安装、收敛客户端入口或排查启动问题时读取。可直接交给 AI 的安装提示词见 [README](../README.md#快速开始)；已有对局的保存、重启和换档见[保存与恢复](agent-recovery.md)。
 
 ## 依赖与客户端
 
@@ -9,8 +9,8 @@ AI 的唯一操作入口为[项目 CLI](cli.md)：安装依赖后运行 `uv run 
 需要 Python 3.12+、[uv](https://docs.astral.sh/uv/) 和 Steam 版《文明 VI：风云变幻》。已有项目目录时直接复用；首次下载和安装依赖：
 
 ```sh
-git clone https://github.com/Harryleft/auto-civ6.git
-cd auto-civ6
+git clone https://github.com/Harryleft/civ6-agent-harness.git
+cd civ6-agent-harness
 uv sync --locked
 ```
 
