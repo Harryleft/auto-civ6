@@ -4,10 +4,18 @@ import asyncio
 import pytest
 from lupa.lua51 import LuaRuntime
 
-from civ_api import GameState
+from civ_api import GameState, game_launcher
 
 
 pytestmark = pytest.mark.usefixtures('fast_action_confirmation')
+
+
+@pytest.fixture(autouse=True)
+def no_crash_dialogs(monkeypatch):
+    async def no_os_dialogs():
+        return []
+
+    monkeypatch.setattr(game_launcher, 'dismiss_crash_dialogs', no_os_dialogs)
 
 
 class MovementConn:
@@ -78,7 +86,11 @@ end
         if 'ACTION_' not in code:
             # This fixture exercises movement witnesses, so explicitly certify
             # an empty popup scope. A lost popup reply correctly blocks moves.
-            return ["INFORMATION_POPUPS|DONE"] if "INFORMATION_POPUPS" in code else []
+            if "INFORMATION_POPUPS" in code:
+                return ["INFORMATION_POPUPS|DONE"]
+            if "DISMISSED|" in code:
+                return []
+            raise AssertionError("移动夹具收到未支持的 Lua 请求")
         if 'ACTION_IDENTITY|' in code and self.lose_observation:
             self.lose_observation = False
             raise ConnectionError("lost observation")
@@ -125,6 +137,7 @@ end
         assert conn.lua.globals().__civmcpMoveSegment.closed is True
     else:
         assert 'OUTCOME_UNKNOWN' in result
+        assert not state.popup_pending
         assert state.pending_action_summary is not None
         assert 'OUTCOME_UNKNOWN' in asyncio.run(server.unit_action(ctx, **args))
     assert conn.lua.globals().submissions == 1
