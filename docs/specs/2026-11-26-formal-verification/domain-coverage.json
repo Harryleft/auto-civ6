@@ -21,5 +21,5 @@
   "unit_actions": ["activate", "alert", "attack", "automate", "build_route", "cancel_move", "condemn_heretic", "delete", "excavate", "fortify", "found_city", "heal", "improve", "launch_inquisition", "move", "pillage", "rebase", "religious_attack", "remove_feature", "remove_heresy", "remove_improvement", "repair", "sacrifice_charges", "skip", "sleep", "spread_religion", "teleport", "trade_route"],
   "city_actions": ["attack", "keep", "liberate_founder", "liberate_previous", "raze", "reject"],
   "hotseat_only": ["begin_hotseat_turn", "end_hotseat_turn", "hotseat_actions"],
-  "auxiliary_scripts": ["civ6_cli_relay.py", "codex_hooks.py", "hotseat_agent.py", "hotseat_client.py", "hotseat_endurance.py", "hotseat_probe.py", "hotseat_tuner_patch.py", "install_saves.py", "jev_builder_advice.py", "parse_save.py", "runtime_lint.py", "split_game_log.py", "test_connection.py", "test_game_state.py", "test_queries.py", "verify_hotseat_tuner_patch.py"]
+  "auxiliary_scripts": ["civ6_cli_relay.py", "codex_hooks.py", "hotseat_agent.py", "hotseat_client.py", "hotseat_endurance.py", "hotseat_probe.py", "hotseat_tuner_patch.py", "install_saves.py", "parse_save.py", "runtime_lint.py", "split_game_log.py", "test_connection.py", "test_game_state.py", "test_queries.py", "verify_hotseat_tuner_patch.py"]
 }
