@@ -1,15 +1,15 @@
-# civ6-agent-cli
+# Civ6 Agent Harness
 
 ## 项目介绍
 
-civ6-agent-cli 让 AI Agent 在本机操作 Steam 版《文明 VI：风云变幻》。Agent 用 `civ6` CLI 读取城市、单位、外交和胜利进度，结合当前局面制定策略、执行动作并核对结果。游戏引擎负责规则，运行层负责单次提交、结果确认和检查点恢复。
+Civ6 Agent Harness 是一个让 AI Agent 在本机自主游玩 Steam 版《文明 VI：风云变幻》的运行框架。Agent 通过 `civ6` CLI 查看城市、单位、外交关系和胜利进度，查询游戏规则，逐回合制定策略并执行动作。游戏引擎负责判定动作是否合法，框架负责单次提交、结果确认和检查点恢复。
 
 ## 快速开始
 
 把下面的指令复制到 Codex、Claude Code 或 DeepSeek Harness。
 
 ```text
-请按 AGENTS.md 在本机启动 civ6-agent-cli（https://github.com/Harryleft/civ6-agent-cli）。已有对局就读取当前局面，未开局就从仓库找到并加载我选的默认存档。
+请按 AGENTS.md 在本机启动 civ6-agent-harness（https://github.com/Harryleft/civ6-agent-harness）。已有对局就读取当前局面，未开局就从仓库找到并加载我选的默认存档。
 ---
 - 盘古大陆（极小，不朽），苏美尔／吉尔伽美什，第 1 回合 · [`benchmark_turn_1`](fixtures/saves/benchmark_turn_1.Civ6Save)
 - 四叶草（极小，神级），苏美尔／吉尔伽美什，第 1 回合 · [`benchmark_gold_tun_1`](fixtures/saves/benchmark_gold_tun_1.Civ6Save)
