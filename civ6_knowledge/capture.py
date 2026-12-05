@@ -15,98 +15,18 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from build import ADDITIONAL_PRIMARY, ENTITY_RECORDS, TOPIC_NAMES
+from build import ADDITIONAL_PRIMARY, ENTITY_RECORDS, OPTIONAL_TABLES, REFERENCE_TABLES, TOPIC_PRIMARY
+from reader import CORE_RELATIONSHIPS, PRIMARY, TOPIC_NAMES
 
-PRIMARY_TABLES = ('Technologies', 'Civics', 'Districts', 'Resolutions', 'ProposalTypes', 'VotingBlockers')
-TABLES = PRIMARY_TABLES + (
-    'TechnologyPrereqs', 'CivicPrereqs', 'Boosts', 'Districts_XP2',
-    'District_Adjacencies', 'Adjacency_YieldChanges', 'District_RequiredFeatures',
-    'District_ValidTerrains', 'DistrictReplaces', 'District_CitizenYieldChanges',
-    'Buildings', 'Units', 'Improvements', 'Projects', 'Policies', 'Governments',
-    'Resources', 'Routes', 'GovernmentSlots', 'Government_SlotCounts',
-    'ResolutionEffects', 'CivilizationTraits', 'LeaderTraits',
-    'CivilopediaPages', 'CivilopediaPageChapterParagraphs', 'GlobalParameters',
-)
-TABLES = tuple(dict.fromkeys(TABLES + tuple(ADDITIONAL_PRIMARY) + tuple(
-    table for related in ENTITY_RECORDS.values() for table in related
-) + (
-    'Civilizations', 'Leaders', 'CivilizationLeaders', 'Traits', 'TraitModifiers', 'BuildingReplaces', 'ImprovementModifiers',
-    'Happinesses', 'PolicyModifiers',
-    'Yields',
-    'BuildingModifiers',
-    'Building_YieldChanges',
-    'Building_CitizenYieldChanges',
-    'BuildingPrereqs',
-    'Building_ValidTerrains',
-    'Building_RequiredFeatures',
-    'Building_ResourceCosts',
-    'Building_YieldChangesBonusWithPower',
-    'Buildings_XP2',
-    'Improvement_YieldChanges',
-    'Improvement_ValidResources',
-    'Resource_Consumption',
-    'Resource_YieldChanges',
-    'Resource_Harvests',
-    'Resource_ValidTerrains',
-    'Resource_ValidFeatures',
-    'Features_XP2',
-    'Feature_Floodplains',
-    'RandomEvents',
-    'RandomEvent_Damages',
-    'RandomEvent_Yields',
-    'RandomEvent_Terrains',
-    'RandomEvent_Features',
-    'RandomEvent_Frequencies',
-    'RandomEvent_PillagedBuildings',
-    'RandomEvent_PillagedDistricts',
-    'RandomEvent_PillagedImprovements',
-    'RandomEvent_DamagedUnits',
-    'Units_XP2',
-    'UnitPromotions',
-    'UnitPromotionPrereqs',
-    'UnitUpgrades',
-    'Unit_BuildingPrereqs',
-    'UnitReplaces',
-    'UnitAbilities',
-    'UnitAbilityModifiers',
-    'UnitPromotionModifiers',
-    'TypeTags',
-    'Tags',
-    'Terrains',
-    'Terrain_YieldChanges',
-    'Features',
-    'Feature_YieldChanges',
-    'Feature_UnitMovements',
-    'DiplomaticActions',
-    'Alliances',
-    'AllianceEffects',
-    'DiplomaticStates',
-    'DiplomaticStateActions',
-    'DiplomaticActions_XP1',
-    'DiplomaticActions_XP2',
-    'DiplomaticVisibilitySources',
-    'DiplomaticVisibilitySources_XP1',
-    'District_TradeRouteYields',
-    'Resource_TradeRouteYields',
-    'Victories',
-    'Religions',
-    'Beliefs',
-    'BeliefClasses',
-    'BeliefModifiers',
-    'Projects_XP1',
-    'Projects_XP2',
-    'Project_YieldConversions',
-    'Project_ResourceCosts',
-    'Modifiers',
-    'ModifierArguments',
-    'DynamicModifiers',
-    'Requirements',
-    'RequirementArguments',
-    'RequirementSets',
-    'RequirementSetRequirements',
-    'GameSpeeds',
-    'GameSpeed_Turns',
+PRIMARY_TABLES = tuple(PRIMARY)
+# Supporting tables used by the knowledge package outside the entity registries.
+EXTRA_TABLES = ('BuildingReplaces', 'CivilizationLeaders', 'Tags',
+                'District_TradeRouteYields', 'Resource_TradeRouteYields')
+TABLES = tuple(sorted(set(PRIMARY_TABLES).union(
+    CORE_RELATIONSHIPS, OPTIONAL_TABLES, ADDITIONAL_PRIMARY, EXTRA_TABLES,
+    *TOPIC_PRIMARY.values(), *ENTITY_RECORDS.values(), *REFERENCE_TABLES.values(),
 )))
+
 # Small native excerpts explain conditions that database fields alone cannot express.
 CODE_RANGES = (
     ('technology-live-prerequisites', 'Assets/Base/Assets/UI/Civilopedia/CivilopediaPage_Technology.lua', 32, 62),

@@ -1,20 +1,5 @@
 """Diplomacy public CLI checks use the committed snapshot, not a game install."""
-import json
-from pathlib import Path
-import subprocess
-import sys
-
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def query(root, *args):
-    result = subprocess.run([
-        sys.executable, str(ROOT / 'civ6_knowledge/query.py'),
-        '--root', str(root), *args,
-    ], capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout + result.stderr
-    return json.loads(result.stdout)
+from test_knowledge_queries import cli as query
 
 
 def test_route_guide_exposes_domestic_international_distinction_without_loading_evidence_in_summary(committed_knowledge_root):
