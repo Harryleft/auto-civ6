@@ -10,4 +10,4 @@
 | 游戏状态 | 独立快照为 `ready`，苏美尔／吉尔伽美什，种子 719665280，玩家 0，第 1 回合。恢复前后单位和城市快照一致。无未决请求或待签收回执。CLI 正常退出，游戏保留在恢复后的现场。 |
 | 既有文件 | 测试前已有的 826 个保存目录文件、759 个检查点目录文件（含轮次标记）、11 个基准目录文件、5035 个对局资料文件和 8315 个历史验收文件，逐文件 SHA-256 比对通过。 |
 
-[CLI 原始记录](../evidence/positive-recover-234420/cli/debug.jsonl) · [恢复回执](../evidence/positive-recover-234420/recovery-receipt.json) · [恢复前](../evidence/positive-recover-234420/before-recover.json) · [进程退出时](../evidence/positive-recover-234420/during-recover.json) · [恢复后](../evidence/positive-recover-234420/after-recover.json) · [文件比对](../evidence/positive-recover-234420/preservation.json)
+本地证据保存在 `../evidence/positive-recover-234420/`，包括 CLI 原始记录、恢复回执、恢复前、进程退出时、恢复后、文件比对。

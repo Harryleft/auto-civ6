@@ -12,4 +12,4 @@
 
 逐文件比较 SHA-256，原保存目录 826 个文件、758 个既有检查点登记、11 个基准目录文件、4,175 个既有对局资料文件及 8,315 个本机历史验收文件均完整。活动轮次标记单独保留了操作前后的内容。
 
-[CLI 原始事件](../evidence/cli/debug.jsonl) · [重开回执](../evidence/restart-receipt.json) · [拒绝前](../evidence/before-recover.json) · [拒绝后](../evidence/after-recover.json) · [进程退出时](../evidence/during-restart.json) · [最终进程与轮次](../evidence/after.json) · [文件核对](../evidence/preservation.json)
+本地证据保存在 `../evidence/`，包括 CLI 原始事件、重开回执、拒绝前、拒绝后、进程退出时、最终进程与轮次、文件核对。
