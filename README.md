@@ -1,5 +1,7 @@
 # Civ6 Agent Harness
 
+**简体中文** · [English](README.en.md)
+
 [![Deity · 4 Wins](https://img.shields.io/badge/Deity-4_Wins-B88628)](#已跑过的-ai-对局)
 [![Platform · macOS | Windows](https://img.shields.io/badge/Platform-macOS_%7C_Windows-43546A)](docs/installation.md#游戏配置)
 [![Python · 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB)](pyproject.toml)
@@ -47,9 +49,3 @@ https://github.com/Harryleft/civ6-agent-harness
 | [外交胜利](games/2026-11-28-qin-mountains/runs/2026-12-01-live/reports/victory.md) | 367 | 神级 | 中国 · 秦始皇 | 泰拉，小型，六山封城 | GPT 6.2-sol |
 | [科技胜利](games/benchmark-sumeria-719665280/runs/2026-10-18-t233/README.md) | 233 | 不朽 | 苏美尔 · 吉尔伽美什 | 盘古大陆，极小 | GPT 6.1-sol |
 | [科技胜利（双宇航中心）](games/benchmark-sumeria-719665280/runs/2026-11-30-refactor-live/reports/victory.md) | 222 | 不朽 | 苏美尔 · 吉尔伽美什 | 盘古大陆，极小 | GPT 6.2-sol |
-
-## AI 是怎么玩的？
-
-每回合，AI 用 `civ6` 命令查看地图、城市和对手的动向，遇到拿不准的规则就查知识库。它自己决定下一步，交给游戏执行，再看结果是否符合预期。中途退出了，也能读档接着玩。
-
-[游戏操作指南](docs/agent-playbook.md) · [命令手册](docs/cli.md) · [技术架构](docs/architecture.md) · [开发与验证](docs/development.md)
