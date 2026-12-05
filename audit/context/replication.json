@@ -1,0 +1,5 @@
+{
+  "reason": "In the initial run the client discarded compound JSON reads. Spending the budget on malformed requests measures the client and creates a floor. Preserve and score all initial runs. Repeat without changing the task, rubric, test cases, text snapshots, worker/judge models or the two-point median rule.",
+  "interface": "Native list/read tools with batched calls. Seven exploration turns followed by a mandatory plain-source final submission (the worker can finish earlier). Limit returns to 12,000 characters per file per call, support offsets. Give the remaining exploration budget up front. No prior transcripts or code, tools on the final turn, shells, hooks, hidden probes, shared state or grading feedback. Never resample on score. A probe group or missing module earns zero under the original rubric.",
+  "replicates": "Three new isolated checkouts for each condition. Independently shuffle anonymous IDs before judging. Keep both scorecards; apply the preregistered threshold to the functioning replication. If it also produces no usable artifacts report no empirical selection."
+}

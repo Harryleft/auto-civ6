@@ -17,4 +17,4 @@
 
 本机原始证据根目录为 `~/.civ6-mcp/acceptance/20261018-turn-terminal121/live/`：`1246-get_victory_progress.json`、`1686-set_city_production.json`、`1690-unit_action.json`、`1692-get_victory_progress.json`、`2000-get_victory_progress.json`、`2089-get_victory_progress.json`、`2152-get_victory_progress.json`、`2244-get_victory_progress.json`。本页只做历史离线分析，没有新增实机验证。
 
-复盘方法见[对局复盘与因果归因](../../../../../docs/replay-analysis.md)。
+复盘方法见[对局复盘与因果归因](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/replay-analysis.md)。

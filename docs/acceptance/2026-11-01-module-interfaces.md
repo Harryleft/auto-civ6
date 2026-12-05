@@ -1,6 +1,6 @@
 # 模块接口收敛验收
 
-五项[设计建议](../specs/2026-11-01-module-interfaces.md)全部实施。基线为 `f8da63024702ebdba0dce6a381381a1c61829070`，受测代码为其上的本轮修改；实机证据 `context.json` 保存当时源码指纹。命名 CLI、原文本结果、原生资格与确认规则保持兼容。
+五项[设计建议](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-11-01-module-interfaces.md)全部实施。基线为 `f8da63024702ebdba0dce6a381381a1c61829070`，受测代码为其上的本轮修改；实机证据 `context.json` 保存当时源码指纹。命名 CLI、原文本结果、原生资格与确认规则保持兼容。
 
 | 范围 | 完成结果 |
 | --- | --- |

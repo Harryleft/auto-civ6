@@ -27,4 +27,4 @@
 | CLI 接口约定 | [组合、dry-run、分层帮助与错误修正](2026-10-24-cli-contract.md) |
 | 前台调试会话 | [同一 MCP 进程、pending 查看、显式调用与退出](2026-10-24-foreground-debug.md) |
 
-这里的通过记录只适用于对应受测版本；当前任务按[开发与验证](../development.md#离线验证)选择必要检查。
+这里的通过记录只适用于对应受测版本；当前任务按[开发与验证](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/development.md#离线验证)选择必要检查。

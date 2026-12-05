@@ -22,6 +22,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python scripts/runtime_lint.py
+      - run: python audit/context/verify_evaluation.py
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
       - run: uv run --locked pytest -q

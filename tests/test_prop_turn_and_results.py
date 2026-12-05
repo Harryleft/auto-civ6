@@ -11,9 +11,10 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock, patch
 
-from hypothesis import given, settings, strategies as st
+from hypothesis import example, given, settings, strategies as st
 import pytest
 
+from fake_tuner import FakeWriter
 from civ_api import tuner_client
 from civ_api import GameConnection, LuaError
 from civ_api import TurnStatus, _TURN_REFUSAL_REASONS, _native_turn_refusal
@@ -206,50 +207,38 @@ def test_command_disposition_never_claims_submitted_on_readonly_or_refusal(reado
         max_size=12,
     )
 )
+@example(entries=[(0, "InGame"), (1, "InGame")])
+@example(entries=[(1, "GameCore_Tuner"), (0, "GameCore_Tuner")])
+@example(entries=[(0, "GameCore_Tuner"), (0, "FrontEnd")])
+@example(entries=[(0, "InGame"), (0, "InGame"), (1, "FrontEnd"), (2, "FrontEnd")])
 @settings(max_examples=100, deadline=None)
 def test_firetuner_context_discovery_rejects_index_collisions_before_send(entries):
-    """Conflicting names for any Lua context index raise ConnectionError and clear state with 0 sends."""
-    raw_states = []
-    seen: dict[int, str] = {}
-    has_conflict = False
-    first_gc = None
-    first_ig = None
-    for idx, name in entries:
-        raw_states.extend([str(idx), name])
-        if idx in seen and seen[idx] != name:
-            has_conflict = True
-        elif not has_conflict:
-            seen[idx] = name
-            if name == "GameCore_Tuner" and first_gc is None:
-                first_gc = idx
-            if name == "InGame" and first_ig is None:
-                first_ig = idx
-
-    conn = GameConnection()
-
-    class DummyWriter:
-        def is_closing(self):
-            return False
-
-        def close(self):
-            pass
-
-        async def wait_closed(self):
-            pass
+    """A context index has one name, and each primary game context has at most one index."""
+    states = dict(entries)
+    raw_states = [value for index, name in entries for value in (str(index), name)]
+    primary_indices = {primary: {i for i, name in entries if name == primary}
+                       for primary in ("GameCore_Tuner", "InGame")}
+    reasons = []
+    if len(set(entries)) != len(states):
+        reasons.append("conflicting Lua context names")
+    reasons.extend(f"ambiguous {name} context" for name, indices in primary_indices.items() if len(indices) > 1)
+    conn, writer = GameConnection(), FakeWriter()
 
     async def scenario():
-        with patch.object(tuner_client, "connect", AsyncMock(return_value=(object(), DummyWriter()))), \
+        with patch.object(tuner_client, "connect", AsyncMock(return_value=(object(), writer))), \
              patch.object(tuner_client, "handshake", AsyncMock(return_value=("Civ6", raw_states))):
-            if has_conflict:
-                with pytest.raises(ConnectionError, match="conflicting Lua context names"):
+            if reasons:
+                with pytest.raises(ConnectionError, match="|".join(reasons)):
                     await conn.connect()
-                assert conn.send_attempts == 0
+                assert writer.closed and not conn.is_connected
+                assert conn.lua_states == {}
+                assert conn.gamecore_index is None and conn.ingame_index is None
             else:
                 await conn.connect()
-                assert conn.lua_states == seen
-                assert conn.gamecore_index == first_gc
-                assert conn.ingame_index == first_ig
-                assert conn.send_attempts == 0
+                assert conn.is_connected and conn.lua_states == states
+                assert conn.gamecore_index == next(iter(primary_indices["GameCore_Tuner"]), None)
+                assert conn.ingame_index == next(iter(primary_indices["InGame"]), None)
+            assert conn.send_attempts == 0 and writer.sent == b""
 
     asyncio.run(scenario())
 

@@ -2,3 +2,8 @@
 civ6_knowledge/** text eol=lf
 # 胜利复现的原生截图必须按二进制保存，避免全目录文本规则转换换行。
 games/2026-10-19-gold/runs/2026-10-20-windows-full-game-01/reports/2026-10-21-victory-reproduction/*.jpg binary
+
+# Reproduce the byte hashes of preregistered evaluation inputs on every checkout.
+audit/context/*.json text eol=lf
+audit/context/*.py text eol=lf
+audit/context/*.txt text eol=lf

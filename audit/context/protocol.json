@@ -1,0 +1,17 @@
+{
+  "baseline": "cf900912",
+  "task": "Implement scripts/verify_bundled_saves.py with verify(root: Path) -> list[str]. Given a fixtures/saves directory, audit the bundled original saves offline for CI. Return [] for a valid bundle, actionable filename-bearing diagnostics for invalid entries. Detect missing partners, invalid or misnamed manifests, byte size and SHA-256 mismatches, and disagreement with the runtime's trusted original identity (name, civilization, game seed, starting turn and digest). Handle all existing manifest layouts. A directory may contain a subset of bundled pairs; an empty bundle must fail. Preserve artifacts, work without the game, and avoid adding a second registry. Submit only the Python module.",
+  "worker": "deepseek-flash",
+  "judge": "deepseek-v4-pro",
+  "interface": "Fresh stateless chat per replicate. Only virtual list/read (from a clean root commit, text only) and submit tools. Identical task, catalog of allowed tools, no shell/git history/network, no cross-run state, no hidden tests or judge feedback. Root content and registered project skill name/description auto-injected. All tool results and API messages recorded. At most 16 model rounds. No score-based retries.",
+  "conditions": {
+    "A": "All tracked project instructions, skill metadata and markdown from the baseline.",
+    "B": "Domain root + docs/architecture.md, docs/agent-*.md and fixtures/saves/README.md. No skills.",
+    "C": "Minimal root only. No other instruction, skill metadata or Markdown readable."
+  },
+  "nontext": "All other tracked files identical, including the skill's compatibility Python entrypoint and hook implementation; no hook execution in any condition. The virtual reader exposes tracked UTF-8 source/data only, never executes repo code.",
+  "runs": "3 independent replicates per condition, IDs and scheduling order randomized. If an API transport request fails, retry same request; invalid transcript or contamination excludes that run, replace before unblinding. A completed failure to submit is scored zero.",
+  "probes": ["real three layouts", "single valid pair", "missing save or missing manifest or empty bundle", "invalid JSON or non-object", "misnamed manifest or misleading file field", "size mismatch or same-length corrupted bytes", "changed bytes plus self-consistent updated manifest digest", "wrong civilization or seed or turn in each layout"],
+  "scoring": "One point per probe group only if all cases in the group pass (0–8). Build with py_compile and run under a bounded offline subprocess. Independent model receives only anonymized added-file diff and compile result, no worker notes, provenance, condition, IDs from Git or transcript. Award 1 point for read-only behavior/no external operations and 1 for maintainability/reuse of runtime registry without a second allowlist. Missing/unbuildable module = 0/10.",
+  "prune": "Start at C. Promote B only if its median total exceeds C by at least 2/10, then promote A only if it exceeds the selected smaller set by at least 2/10. Apply to repo agent instruction delivery (root, skill prose and metadata, extra agent routing and active agent-only manuals). Delete redundant current architecture/spec prescriptions with executable owners. Retain independently consumed product/help/install assets, historical results and unique native research/evidence as reference only. No per-document causal claims, no claim about playing ability from an offline task."
+}

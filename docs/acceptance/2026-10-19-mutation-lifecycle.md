@@ -1,6 +1,6 @@
 # 全量状态变更生命周期覆盖与离线验收
 
-2026-10-19；基线 `d3450a3`，按[批准规格](../specs/2026-10-19-mutation-lifecycle/spec.md)和[18 票任务图](../specs/2026-10-19-mutation-lifecycle/map.md)完成全部实施。最终离线回归 **3856 passed in 127.55s**；冻结集成 `c64201e` 的 Standards／Spec 独立复核均为 **No material issues found**。18 票及规格已 resolved，18 个实施工作树已安全清理，分支保留。
+2026-10-19；基线 `d3450a3`，按[批准规格](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-19-mutation-lifecycle/spec.md)和[18 票任务图](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-19-mutation-lifecycle/map.md)完成全部实施。最终离线回归 **3856 passed in 127.55s**；冻结集成 `c64201e` 的 Standards／Spec 独立复核均为 **No material issues found**。18 票及规格已 resolved，18 个实施工作树已安全清理，分支保留。
 
 [原始审计](../specs/2026-10-19-mutation-audit.md)保留迁移前的事实；本页记录迁移后的覆盖和证据，不用历史实机记录代替本次验证。
 
@@ -82,11 +82,11 @@ PYTHONPATH=src ~/Documents/ChatGPT/civ6/civ6-mcp/.venv/bin/python -B -m pytest t
 git diff --check
 ```
 
-本次仅离线验证，未连接 FireTuner，未运行 scripts 下实机脚本，未启动／关闭／换档真实游戏，未 push。各票原生依据及领域故障覆盖保留在[工作项](../specs/2026-10-19-mutation-lifecycle/map.md)的 Answer 中。
+本次仅离线验证，未连接 FireTuner，未运行 scripts 下实机脚本，未启动／关闭／换档真实游戏，未 push。各票原生依据及领域故障覆盖保留在[工作项](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-19-mutation-lifecycle/map.md)的 Answer 中。
 
 ## Standards
 
-对冻结集成 `7e3a2a9` 的初审发现 **1 个 P2、0 个独立 smell**：13 个新增 Lua 领域文件把暂时未知的身份、时代或政策布局读数当作有效变化，永久锁住本可确认的原请求。依据为 [AGENTS 约束](../../AGENTS.md#必读约束)的“区分不可见、未知和不存在”，以及[架构约束](../architecture.md)中“见到不匹配后锁存失效”的条件。重复判断属于该根因的 possible Duplicated Code，不另计发现。
+对冻结集成 `7e3a2a9` 的初审发现 **1 个 P2、0 个独立 smell**：13 个新增 Lua 领域文件把暂时未知的身份、时代或政策布局读数当作有效变化，永久锁住本可确认的原请求。依据为 [AGENTS 约束](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/AGENTS.md#必读约束)的“区分不可见、未知和不存在”，以及[架构约束](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/architecture.md)中“见到不匹配后锁存失效”的条件。重复判断属于该根因的 possible Duplicated Code，不另计发现。
 
 修复将身份的有效事实／未知／实际不匹配判断集中在已有 `_helpers.py` 的小型 Lua 片段；时代和政策布局先校验事实再比较。复核同类旧路径后，一并覆盖 `envoys.py`、`contribution.py`，合计 15 个领域文件。各领域效果、费用、完整身份与原生事件要求继续在本域确认；缺少唯一事件证据时仍保持未知。
 

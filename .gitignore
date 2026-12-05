@@ -9,7 +9,7 @@ wheels/
 # Virtual environments
 .venv
 
-# Personal agent and editor settings. Share only the project hook and verifier.
+# Personal agent and editor settings. Only the project hook is discovered automatically.
 .claude/
 /.gemini/
 /.mcp.json
@@ -17,9 +17,6 @@ wheels/
 /.vscode/
 /.codex/*
 !/.codex/hooks.json
-!/.codex/skills/
-/.codex/skills/*
-!/.codex/skills/verify-civ6/
 
 # Machine-local credentials and MCP overrides
 .env

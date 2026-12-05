@@ -2,7 +2,7 @@
 
 已修复外部换世界后误确认旧 `end_turn` 的 P2 风险。仅离线验证，保留原始基准、现有存档与 T101 验收；未操作游戏、未 push。
 
-规格与依赖见[世界身份绑定规格](../specs/2026-10-18-end-turn-world-scope.md)和[工作项](../specs/2026-10-18-end-turn-world-scope-tickets.md)。基点 `2f66909`，实现 `42ea0b2`，取消窗口修复 `a263d12`；最终受测与双轴复查版本 `25bbc1fa6687fc12881593734927f9344ce1198e`。
+规格与依赖见[世界身份绑定规格](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-18-end-turn-world-scope.md)和[工作项](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-18-end-turn-world-scope-tickets.md)。基点 `2f66909`，实现 `42ea0b2`，取消窗口修复 `a263d12`；最终受测与双轴复查版本 `25bbc1fa6687fc12881593734927f9344ce1198e`。
 
 ## 行为变化
 

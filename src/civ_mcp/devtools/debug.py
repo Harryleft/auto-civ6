@@ -19,7 +19,7 @@ STATES = {"overview": "get_game_overview", "units": "get_units", "cities": "get_
 _PENDING_OWNERS = {"action", "turn", "diplomacy", "congress", "save", "replacement", "popup"}
 _HOTSEAT_TOOLS = {"begin_hotseat_turn", "end_hotseat_turn", "hotseat_actions"}
 HELP = {
-    "overview": {"description": "Choose a named command topic; help TOPIC COMMAND or TOPIC COMMAND --help reads its local arguments/boundaries. docs/cli.md is the short guide index. tools/call are protocol diagnostics only.", "topics": ["tools", "pending", "state", *GROUPS, "verify", "timing", "call", "quit"], "usage": "help [TOPIC [COMMAND]]", "output": "One JSON object per line; prompts use stderr."},
+    "overview": {"description": "Choose a named command topic; help TOPIC COMMAND or TOPIC COMMAND --help reads its local arguments/boundaries. tools/call are protocol diagnostics only.", "topics": ["tools", "pending", "state", *GROUPS, "verify", "timing", "call", "quit"], "usage": "help [TOPIC [COMMAND]]", "output": "One JSON object per line; prompts use stderr."},
     "tools": {"usage": "tools [NAME]", "description": "Protocol diagnostics: list internal names, or inspect one tool's inputSchema and annotations. Normal gameplay uses named commands.", "examples": ["tools", "tools get_runtime_status"]},
     "pending": {"usage": "pending [--probe JOURNAL_ID | --ack RECEIPT_ID]", "description": "Read live and recovered requests. Acknowledge an exact stored result without game I/O."},
     "state": {"usage": "state overview|units|cities|turn|snapshot|decision", "aliases": STATES, "description": "Query current game state through MCP. These queries are unavailable in --offline mode."},

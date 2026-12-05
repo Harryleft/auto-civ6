@@ -210,10 +210,16 @@ class CheckpointSource:
     @classmethod
     def from_record(cls, data: dict) -> CheckpointSource: return cls((data["civilization"], data["seed"], data["turn"]), data["sha256"], data["run_id"])
 
+def registered_original(stem: str) -> CheckpointSource | None:
+    """Expected identity of an exact registered stem. Does not inspect a save file."""
+    entry = _BASELINES.get(stem)
+    return CheckpointSource(entry[1], entry[0], None) if entry is not None else None
+
 def verified_checkpoint(name: str, *, allow_baseline: bool = True) -> CheckpointSource | None:
     name = _stem(name)
     try:
-        if (b := _BASELINES.get(name)) is not None: return CheckpointSource(b[1], b[0], None) if allow_baseline and _digest(name) == b[0] else None
+        if (original := registered_original(name)) is not None:
+            return original if allow_baseline and _digest(name) == original.sha256 else None
         return CheckpointSource.from_record(data) if (data := _verified_record(name)) is not None else None
     except (OSError, ValueError, KeyError, TypeError): return None
 

@@ -34,17 +34,17 @@ _GW = "can_change_at_all is a general switch; can_change_now and each can_select
 _RC = "Normal restores use confirmed registered checkpoints from the current run; preserve the original baseline and retained saves. Save verification results separately before restoring. After confirmed loading read state overview, unit list, city list, then pending; check transport_unknown too before dependent writes or exit. Do not end another turn just to clear a restored queue."
 
 SHORT_HELP = {
-    ("city", "list"): f"{_CF} {_EC} Guide: docs/cli/cities.md.", ("empire", "cities"): f"{_CF} {_EC} Guide: docs/cli/cities.md.",
-    ("unit", "list"): f"{_EC} Guide: docs/cli/units.md.", ("unit", "move"): f"{_EC} Guide: docs/cli/units.md; docs/agent-recovery.md.",
-    ("map", "area"): "Yields are GameCore_Tuner Plot:GetYield, retaining native decimals and negative values. InGame city workforce is a different context; causes of integer differences, modifier completeness and native data age are unverified. Within a yield block F/P zeros are explicit and omitted G/S/C/Fa=0; no yield block=unknown. Guide: docs/cli/map-knowledge.md.",
-    ("government", "list"): f"{_GW} Guide: docs/cli/government.md.", ("government", "change"): f"{_GW} Guide: docs/cli/government.md.",
-    ("unit", "combat-preview"): "Native dynamic strength/damage estimate for physical melee/ranged/bombard only; theology and AIR are unsupported. Runtime preflight may refuse before CanStartOperation: refusal is not proof the engine forbids combat. Missing data stays unknown; estimates do not guarantee actual damage or survival. No attack or pending confirmation is submitted. For a read-only comparison check public HP/MP/positions, resources, queues and pending before/after; hidden state/RNG is not proven unchanged. Guide: docs/cli/units.md.",
-    ("save", "reload"): f"Responsive active-game reload returns through the menu; it discards unsaved changes. {_RC} Guide: docs/cli/turns-saves.md; docs/agent-recovery.md.",
-    ("save", "load"): f"Menu-only load does not leave an active game. Explicit --source-run/--sha256 is the authorized historical-test exception and creates a new run. {_RC} Guide: docs/cli/turns-saves.md; docs/agent-recovery.md.",
-    ("save", "menu-load"): f"Menu-only confirmed-checkpoint load. {_RC} Guide: docs/cli/turns-saves.md; docs/agent-recovery.md.",
-    ("save", "load-index"): f"Index must identify a confirmed checkpoint in the latest save listing. {_RC} Guide: docs/cli/turns-saves.md; docs/agent-recovery.md.",
-    ("game", "restart-run"): "Defaults to a static preview. Use --execute only with explicit current-task authorization to abandon the old run. The new run starts after verified loading; old effects remain unknown. Guide: docs/agent-recovery.md.",
-    ("game", "recover"): f"Only explicit authorized fault recovery restarts the game; a slow turn alone is not authorization. {_RC} Guide: docs/agent-recovery.md.",
+    ("city", "list"): f"{_CF} {_EC}", ("empire", "cities"): f"{_CF} {_EC}",
+    ("unit", "list"): _EC, ("unit", "move"): _EC,
+    ("map", "area"): "Yields are GameCore_Tuner Plot:GetYield, retaining native decimals and negative values. InGame city workforce is a different context; causes of integer differences, modifier completeness and native data age are unverified. Within a yield block F/P zeros are explicit and omitted G/S/C/Fa=0; no yield block=unknown.",
+    ("government", "list"): _GW, ("government", "change"): _GW,
+    ("unit", "combat-preview"): "Native dynamic strength/damage estimate for physical melee/ranged/bombard only; theology and AIR are unsupported. Runtime preflight may refuse before CanStartOperation: refusal is not proof the engine forbids combat. Missing data stays unknown; estimates do not guarantee actual damage or survival. No attack or pending confirmation is submitted. For a read-only comparison check public HP/MP/positions, resources, queues and pending before/after; hidden state/RNG is not proven unchanged.",
+    ("save", "reload"): f"Responsive active-game reload returns through the menu; it discards unsaved changes. {_RC}",
+    ("save", "load"): f"Menu-only load does not leave an active game. Explicit --source-run/--sha256 is the authorized historical-test exception and creates a new run. {_RC}",
+    ("save", "menu-load"): f"Menu-only confirmed-checkpoint load. {_RC}",
+    ("save", "load-index"): f"Index must identify a confirmed checkpoint in the latest save listing. {_RC}",
+    ("game", "restart-run"): "Defaults to a static preview. Use --execute only with explicit current-task authorization to abandon the old run. The new run starts after verified loading; old effects remain unknown.",
+    ("game", "recover"): f"Only explicit authorized fault recovery restarts the game; a slow turn alone is not authorization. {_RC}",
 }
 
 
@@ -187,7 +187,7 @@ def domain_parser(group: str):
         def print_help(self, file=None): raise HelpRequested(self.help_document())
         def error(self, message): raise CommandError("INVALID_DEBUG_ARGUMENT", message, hint=f"In this debug session run {self.prog} --help, then correct the reported argument.")
 
-    root = SessionParser(prog=group, description=GROUPS[group], epilog="Foreground session command; retains the same MCP process. Use help TOPIC COMMAND or TOPIC COMMAND --help; docs/cli.md is the short guide index.")
+    root = SessionParser(prog=group, description=GROUPS[group], epilog="Foreground session command; retains the same MCP process. Use help TOPIC COMMAND or TOPIC COMMAND --help.")
     sub = root.add_subparsers(required=True)
 
     def add_specs(target, specs):

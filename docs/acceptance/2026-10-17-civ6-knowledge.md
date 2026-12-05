@@ -1,6 +1,6 @@
 # 本机版本世界知识离线验收
 
-规格：[本机世界知识](../specs/2026-10-17-civ6-knowledge.md)；[工作项](../specs/2026-10-17-civ6-knowledge-tickets.md)。基点 `4c16f8f`，集成分支 `codex/architecture-deepening`，最终代码／资料验证 tip `3ed674f`。本轮仅离线采集与验证，不连接 FireTuner、不启动／加载／推进游戏，不写存档、不 push；main 保持 `ce1e843`。
+规格：[本机世界知识](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-17-civ6-knowledge.md)；[工作项](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-17-civ6-knowledge-tickets.md)。基点 `4c16f8f`，集成分支 `codex/architecture-deepening`，最终代码／资料验证 tip `3ed674f`。本轮仅离线采集与验证，不连接 FireTuner、不启动／加载／推进游戏，不写存档、不 push；main 保持 `ce1e843`。
 
 ## 交付范围
 

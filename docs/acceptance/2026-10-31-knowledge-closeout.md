@@ -6,10 +6,10 @@
 
 ## 结果与影响
 
-- [README](../../README.md) 和[会话说明](../cli/debug.md) 对齐具体命令帮助，避免已知命令时仍读取完整目录；[顶层说明](../cli/overview.md) 明确自身范围及 offline 边界。
-- 将政体总开关、当前窗口、逐目标资格、拒绝原因和保留当前的 ACK 集中到[政体说明](../cli/government.md#政体)，原[新增领域页](../cli/domains.md) 改为指向该处。保留旧标题锚点，没有删除原有条件；金币充足不能替代换政窗口，原生资格不能替代 Runtime 门禁。
-- [存档说明](../cli/turns-saves.md) 明确先保存复验结果、再恢复原现场的顺序。恢复后的实体读取、pending 和未知传输检查仍保留。
-- [开发指南](../development.md#实机验收)、[架构](../architecture.md) 和项目验证配方撤下旧固定策略驱动的现役运行示例，统一使用模型在持续 CLI 会话中决策。旧脚本只改历史标识，执行行为没有改变，仍需最终处置。
+- [README](../../README.md) 和[会话说明](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/cli/debug.md) 对齐具体命令帮助，避免已知命令时仍读取完整目录；[顶层说明](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/cli/overview.md) 明确自身范围及 offline 边界。
+- 将政体总开关、当前窗口、逐目标资格、拒绝原因和保留当前的 ACK 集中到[政体说明](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/cli/government.md#政体)，原[新增领域页](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/cli/domains.md) 改为指向该处。保留旧标题锚点，没有删除原有条件；金币充足不能替代换政窗口，原生资格不能替代 Runtime 门禁。
+- [存档说明](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/cli/turns-saves.md) 明确先保存复验结果、再恢复原现场的顺序。恢复后的实体读取、pending 和未知传输检查仍保留。
+- [开发指南](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/development.md#实机验收)、[架构](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/architecture.md) 和项目验证配方撤下旧固定策略驱动的现役运行示例，统一使用模型在持续 CLI 会话中决策。旧脚本只改历史标识，执行行为没有改变，仍需最终处置。
 - `tests/test_short_help.py` 原本没有登记到 `civ6 test debug`；现已加入 `src/civ_mcp/devtools/testing.py`，后续领域验证会覆盖这批字段与边界检查。
 
 ## 六面核对

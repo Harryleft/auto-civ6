@@ -19,6 +19,9 @@ inspect = runpy.run_path(str(LINT))["inspect_source"]
     ("from civ_mcp.server import mcp as app\n@app.tool()\nasync def tool(): pass", "CIV603"),
     ("from mcp.server.fastmcp import FastMCP\nother = FastMCP('second runtime')", "CIV603"),
     ("from asyncio import run as start\nstart(main())", "CIV604"),
+    ("import mcp.client.stdio as wire\nwire.stdio_client(params)", "CIV605"),
+    ("from mcp import ClientSession as Session\nSession(reader, writer)", "CIV605"),
+    ("from civ_mcp.server import mcp as server\nserver._tool_manager.call_tool(name, {})", "CIV605"),
 ])
 def test_common_bypasses_have_a_line_number_and_remedy(source, code):
     issue, = inspect("scripts/new_controller.py", source.encode())
@@ -34,6 +37,22 @@ if __name__ == "__main__":
     start(main(None))
 """
     assert inspect("scripts/diagnostic.py", source) == []
+
+
+@pytest.mark.parametrize("path,owner,call", [
+    ("scripts/hotseat_client.py", "main", "mcp.ClientSession(read, write)"),
+    ("scripts/hotseat_agent.py", "begin_hotseat_turn", "server.mcp._tool_manager.call_tool(name, {})"),
+    ("scripts/hotseat_agent.py", "hotseat_actions", "server.mcp._tool_manager.call_tool(name, {})"),
+])
+def test_hotseat_exceptions_apply_only_to_the_existing_entry(path, owner, call):
+    source = f"import mcp\nfrom civ_mcp import server\nasync def {owner}():\n    {call}\n"
+    assert inspect(path, source.encode()) == []
+    assert "CIV605" in inspect(path, source.replace(f"def {owner}", "def another").encode())[0]
+
+
+@pytest.mark.parametrize("path", ["src/civ_mcp/devtools/knowledge.py", "tests/test_knowledge_stdio.py"])
+def test_runtime_and_offline_stdio_verifier_can_start_an_mcp_client(path):
+    assert inspect(path, b"from mcp.client.stdio import stdio_client\nasync def verify():\n    stdio_client(params)") == []
 
 
 def test_pre_commit_reads_the_index_and_rejects_staged_shortcuts(tmp_path):

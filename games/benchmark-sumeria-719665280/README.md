@@ -9,4 +9,4 @@
 | 2026-10-18 决策验证与 T233 主线 | 轮次 `f6f887b18a7b4c3b8af3571c70d9a509`；已收录 T21→41 起的阶段报告，最终 T233 本方科技胜利 | [胜利轮次](runs/2026-10-18-t233/README.md) |
 | 2026-11-30 实机回归 | 从同一基准的 T1 重新开局。T195 发射系外行星探测器，T222 本方科技胜利 | [双宇航中心战报与终局回执](runs/2026-11-30-refactor-live/reports/victory.md) |
 
-当前恢复规则见[保存与恢复](../../docs/agent-recovery.md)。
+当前恢复规则见[保存与恢复](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/agent-recovery.md)。

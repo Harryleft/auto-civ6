@@ -1,6 +1,6 @@
 # 模块接口重构独立审查
 
-审查对象为 `f8da63024702ebdba0dce6a381381a1c61829070...36b484a92f68cdfc7663a9932c92ed7400c25c67`。依据为 [模块接口规格](../specs/2026-11-01-module-interfaces.md)、AGENTS、开发与验证及架构说明。两个独立审查代理分别检查规范和规格，主代理复现问题、整合修复与实机验收。
+审查对象为 `f8da63024702ebdba0dce6a381381a1c61829070...36b484a92f68cdfc7663a9932c92ed7400c25c67`。依据为 [模块接口规格](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-11-01-module-interfaces.md)、AGENTS、开发与验证及架构说明。两个独立审查代理分别检查规范和规格，主代理复现问题、整合修复与实机验收。
 
 ## Standards
 

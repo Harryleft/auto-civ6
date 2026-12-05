@@ -1,6 +1,6 @@
 # 前台 debug 会话离线验收
 
-2026-10-24 在 macOS、Python 3.12.13、MCP SDK 1.26.0 下验证 `civ6 debug`。本次只运行离线路径与引擎替身，没有连接 FireTuner、启动或操作真实游戏。用法与退出规则见[调试 CLI](../cli.md#前台-debug-会话)。
+2026-10-24 在 macOS、Python 3.12.13、MCP SDK 1.26.0 下验证 `civ6 debug`。本次只运行离线路径与引擎替身，没有连接 FireTuner、启动或操作真实游戏。用法与退出规则见[调试 CLI](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/cli.md#前台-debug-会话)。
 
 ## 行为与依据
 

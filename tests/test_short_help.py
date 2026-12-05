@@ -3,7 +3,7 @@
 import pytest
 
 from civ_api import HelpRequested, parse_command
-from test_debug_cli import MOVE, run_fake
+from test_debug_cli import run_fake
 
 
 def help_for(command):
@@ -24,8 +24,17 @@ def help_for(command):
 def test_short_help_exposes_fact_and_refusal_contracts(command, required):
     doc = help_for(command)
     assert all(fragment in doc["notes"] for fragment in required)
-    assert "Guide: docs/" in doc["notes"]
     assert len(doc["notes"].encode()) < 1400
+
+
+def test_group_advertises_a_working_command_help_without_game_io(tmp_path):
+    status, state, events, engine, _ = run_fake(tmp_path, "help\nhelp city\ncity list --help\nquit\n")
+    overview, group, command = [e for e in events if e["event"] == "help"]
+    assert "city" in overview["topics"]
+    advertised = next(sub for sub in group["subcommands"] if sub["name"] == "list")
+    assert advertised["help_command"] == "city list --help"
+    assert command["command"] == "city list" and command["kind"] == "help"
+    assert status == "PASS" and state["tool_calls"] == engine["submissions"] == 0
 
 
 def test_help_rejects_action_arguments_and_broken_quotes_without_sending(tmp_path):

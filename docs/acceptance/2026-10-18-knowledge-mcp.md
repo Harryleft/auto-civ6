@@ -19,7 +19,7 @@
 
 非源码安装须通过 `CIV6_KNOWLEDGE_DIR` 指定完整独立知识目录；工具不会下载、采集或重建资料。
 
-规格与工作项：[规格](../specs/2026-10-18-knowledge-mcp.md)、[工作项](../specs/2026-10-18-knowledge-mcp-tickets.md)。离线原始证据：`~/.civ6-mcp/acceptance/20261018-knowledge-mcp/`，包括 `adapter/checks.json`、`adapter/tested-tree.json`、`adapter/public-mcp-validation.json`、`docs/documentation-validation.json`、`merger-k1.json`、`review-standards.md`、`review-spec.md` 与 `protection-final.json`。
+规格与工作项：[规格](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-18-knowledge-mcp.md)、[工作项](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-18-knowledge-mcp-tickets.md)。离线原始证据：`~/.civ6-mcp/acceptance/20261018-knowledge-mcp/`，包括 `adapter/checks.json`、`adapter/tested-tree.json`、`adapter/public-mcp-validation.json`、`docs/documentation-validation.json`、`merger-k1.json`、`review-standards.md`、`review-spec.md` 与 `protection-final.json`。
 
 ## main 合并与当前会话验证
 

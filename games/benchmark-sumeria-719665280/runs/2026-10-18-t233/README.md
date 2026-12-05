@@ -16,4 +16,4 @@
 
 查看[第 233 回合科技胜利截图](team-sharing/t233-victory.png)。
 
-完整原始证据仍位于 `~/.civ6-mcp/acceptance/20261018-turn-terminal121/`，前期各阶段位置见对应原报告。后续恢复继续遵守[同轮已确认检查点规则](../../../../docs/agent-recovery.md#检查点与测试轮次)，本次整理不改变任何存档或证据。返回[对局轮次索引](../../README.md)。
+完整原始证据仍位于 `~/.civ6-mcp/acceptance/20261018-turn-terminal121/`，前期各阶段位置见对应原报告。后续恢复继续遵守[同轮已确认检查点规则](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/agent-recovery.md#检查点与测试轮次)，本次整理不改变任何存档或证据。返回[对局轮次索引](../../README.md)。

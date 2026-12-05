@@ -6,7 +6,7 @@
 
 | 范围 | 改动 |
 | --- | --- |
-| 扩张 | [获胜决策](../agent-strategy.md)要求开局即比较选址、护卫、人口、生产／购买和收益期限；阶段城数按本局条件调整 |
+| 扩张 | [获胜决策](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/agent-strategy.md)要求开局即比较选址、护卫、人口、生产／购买和收益期限；阶段城数按本局条件调整 |
 | 胜利路线 | 主路线、备选、下一瓶颈、扩张动作、领先者风险与下一行动保留为紧凑当前计划；科研、市政、生产和议会围绕完成窗口取舍 |
 | 入口 | AGENTS、游戏操作与文档导航链接同一策略指南；规则继续按需查独立知识目录 |
 | 原生事实 | 太空项目与 PrereqTech 依据本机定义；原生项目完成计数、实际队列和即时 CanProduce 分开；正成本与胜利积分不再推断可建／完成 |
@@ -31,4 +31,4 @@ S2 `42f21ff` → `9867da9`；S1 `8308a5e` → `bb40f7e`；S5 `97d5cc3` → `a9c2
 
 用户后续要求继续时，再从原始地图建立新轮次，以原生胜利验证扩张、路线与预警响应；普通恢复优先菜单，故障恢复和检查点边界按既有指南执行。本轮不自动开始该步骤。
 
-证据目录 `~/.civ6-mcp/acceptance/20261018-win-strategy/`：`preflight.json`、`entrypoints-research.md`、`sumeria-opening-reference.md`、`strategy-docs/`、`strategy-facts-fix/`、`review-fix/`、初审及复核 `review-*.md`、`preservation-offline.json`。规格与依赖见[规格](../specs/2026-10-18-win-strategy.md)和[工作项](../specs/2026-10-18-win-strategy-tickets.md)。
+证据目录 `~/.civ6-mcp/acceptance/20261018-win-strategy/`：`preflight.json`、`entrypoints-research.md`、`sumeria-opening-reference.md`、`strategy-docs/`、`strategy-facts-fix/`、`review-fix/`、初审及复核 `review-*.md`、`preservation-offline.json`。规格与依赖见[规格](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-18-win-strategy.md)和[工作项](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-18-win-strategy-tickets.md)。

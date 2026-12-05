@@ -1,5 +1,5 @@
 {
-  "description": "Civ6 offline workflow context and changed-file quality checks",
+  "description": "Civ6 changed-file quality checks",
   "hooks": {
     "SessionStart": [
       {
@@ -10,7 +10,7 @@
             "command": "root=\"$(git rev-parse --show-toplevel)\" && \"$root/.venv/bin/python\" \"$root/scripts/codex_hooks.py\"",
             "commandWindows": "powershell -NoProfile -Command \"$r = (git rev-parse --show-toplevel); & (Join-Path $r '.venv/Scripts/python.exe') (Join-Path $r 'scripts/codex_hooks.py')\"",
             "timeout": 20,
-            "statusMessage": "Loading Civ6 workflow and change baseline"
+            "statusMessage": "Recording Civ6 change baseline"
           }
         ]
       }

@@ -19,6 +19,9 @@ CONNECTION_OWNERS = {
 }
 TUNER_CALLS = {"connect", "handshake", "execute_lua", "send_message", "recv_message",
                "recv_message_timeout", "drain_messages", "interactive_repl"}
+MCP_CLIENT_CALLS = {"mcp.ClientSession", "mcp.client.session.ClientSession", "mcp.client.stdio.stdio_client"}
+HOTSEAT_DISPATCH = {("scripts/hotseat_agent.py", "begin_hotseat_turn"),
+                    ("scripts/hotseat_agent.py", "hotseat_actions")}
 
 
 def applies(path: str) -> bool:
@@ -93,6 +96,10 @@ class RuntimeRules(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call):
         name = self.qualified(node.func)
         owner = ".".join(self.scope)
+        if self.path.startswith("scripts/"):
+            if (name in MCP_CLIENT_CALLS and (self.path, owner) != ("scripts/hotseat_client.py", "main")
+                    or name == "civ_mcp.server.mcp._tool_manager.call_tool" and (self.path, owner) not in HOTSEAT_DISPATCH):
+                self.violation(node, "CIV605", "Use the named civ6 CLI instead of opening an MCP client or dispatching internal tools.")
         if name == "civ_mcp.connection.GameConnection" and (self.path, owner) not in CONNECTION_OWNERS:
             self.violation(node, "CIV601", "Reuse the existing Runtime connection; use the named civ6 CLI from scripts.")
         if name.startswith("civ_mcp.tuner_client.") and name.rsplit(".", 1)[-1] in TUNER_CALLS:

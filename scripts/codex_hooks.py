@@ -163,14 +163,7 @@ def handle(event: dict) -> dict:
         # Resume/compaction must not erase the original baseline or previous check receipt.
         if state is None:
             save(path, baseline())
-        branch = git("branch", "--show-current").stdout.decode().strip() or "detached HEAD"
-        return {"hookSpecificOutput": {"hookEventName": kind, "additionalContext": (
-            f"Civ6 workspace ({branch}). Read AGENTS.md and route by task: development uses "
-            "docs/development.md and docs/cli.md; game work uses the referenced playbooks. "
-            "Stop hook checks changed-file syntax, runtime boundaries and whitespace. "
-            "Choose affected tests and report actual evidence. Game operations require task authorization "
-            "and the CLI; preserve pending and model per-turn strategy decisions."
-        )}}
+        return {}
     if state is None:
         save(path, baseline())
         return {"systemMessage": "Civ6 hook: SessionStart baseline missing; initialized now. Quality check NOT_RUN."}

@@ -1,6 +1,6 @@
 # 来约两项 P2 离线修复验收
 
-两项暂缓 P2 已修复。基点 `43ed6c6`；[规格](../specs/2026-10-19-incoming-p2-boundaries.md)与[工作项](../specs/2026-10-19-incoming-p2-boundaries-tickets.md)先行，实施提交 `e75b399`、`63fd02c`，独立集成至 `5ad7a68` 后合入 main。只做离线验证，没有连接游戏、推进回合或 push。
+两项暂缓 P2 已修复。基点 `43ed6c6`；[规格](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-19-incoming-p2-boundaries.md)与[工作项](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-19-incoming-p2-boundaries-tickets.md)先行，实施提交 `e75b399`、`63fd02c`，独立集成至 `5ad7a68` 后合入 main。只做离线验证，没有连接游戏、推进回合或 push。
 
 ## 修复与回归
 

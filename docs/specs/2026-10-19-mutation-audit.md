@@ -8,10 +8,6 @@
 
 核心缺口是操作生命周期覆盖不全：已有 `ActionLifecycle`、`TurnProgress`、`DiplomacyProgress`，但不少入口直接发原生命令，再把发送回执当成完成，或在有界回读失败后仅返回一条文本。下一次调用没有原意图可核对。通信层不重发不能阻止上层再次发出同一消费操作。
 
-沿用现有 module 和 interface：GameState 准备领域意图，ActionLifecycle 保存一份未决动作，领域 Lua 提交并读取动作特有证据，MCP 串行调度。只将提交、取消、未知保留的共性放入已有所有者；不引入通用事务引擎、事件总线或动作注册框架。这样的 depth 将错误时序收在现有 module 中；领域证据的 locality 保留在对应 Lua 文件。测试 seam 是 MCP／GameState 与原生引擎 adapter，复用现有 Lua 5.1 执行测试带来 leverage。
-
-一个动作必须回答：原意图是什么、何时可能已提交、什么事实能确认完成、什么事实能证明零提交、结果未知时由谁阻止重复提交。`execute_read`／`execute_write` 只是 GameCore／InGame 上下文选择，不能用来判断有无副作用。
-
 ## 状态口径
 
 | 标记 | 含义 |
@@ -122,30 +118,7 @@
 - `scripts/integration_turns.py` 使用 stdio MCP；`scripts/test_game_state.py` 直接使用 GameState，因此不天然拥有 MCP 全局调度保障。`test_connection.py`、`test_queries.py` 会连实机但当前读取示例没有业务变更。这些脚本不属于本次离线测试。
 - 宣战后的 `_cleanup_war_diplomacy` 是后台延迟变更；其他 observer 仅记录事件。原生游戏自身的自动回合／事件效果不是另一个 MCP 提交入口，但必须作为确认时的竞争来源考虑。
 
-## 使者试点契约
-
-`send_envoy(player_id)` 的 interface 不变。提交前读取当前世界；紧贴原生命令再次检查世界、回合、玩家、城邦身份、已相遇、资格、可用使者及 GameCore 空闲。Python 在进入可能提交的 await 前保存 pending。Lua 在同一块内保存请求 token、双方计数、玩家和目标城邦身份，然后仅调用一次标准 GIVE_INFLUENCE_TOKEN。
-
-确认必须同时具备：匹配的原生记录、原生命令正常返回、世界／回合／玩家一致、目标身份一致、GameCore 空闲、可用使者恰好减少一枚、目标收到的使者增加。目标增量可大于一，保留原生政策和文明加成。不猜测 InfluenceGiven 的事件参数，也不以单侧资源下降确认目标。
-
-丢回应、超时、取消、原生异常、证据不全都保留 pending。同目标重入只核对原请求；不同目标和其他 MCP 变更先确认原请求；静态／游戏查询以及显式 popup／restart 恢复路径沿既有规则工作。观察到世界不匹配后锁存失效，即使回到原身份也不释放。确认完成后，下一次独立调用才代表新使者。
-
-范围更新（2026-10-19，用户明确）：单一 MCP 控制游戏，人工或第三方并发操作不纳入设计和验收。使者采用请求记录与双侧状态变化确认；额外消费导致计数不符仍保持未知。MCP 服务进程重启后的意图持久化另属运行边界，不在本轮改造中扩展。
 
 原生来源：本机安装包 `Assets/Base/Assets/UI/PartialScreens/CityStates.lua` 的 `OnConfirmPlacement`（748–759 行）使用 PARAM_PLAYER_ONE＋GIVE_INFLUENCE_TOKEN，界面通过 GetTokensToGive／GetTokensReceived、CanGiveInfluence／CanReceiveInfluence／CanGiveTokensToPlayer 判断和展示；未从刷新回调推断事件参数。
 
-## 分批工作项与验收门槛
-
-| 顺序 | 工作项 | 完成条件／状态 |
-| --- | --- | --- |
-| 1 | 全量入口与隐藏副作用清单；使者试点 | 本文清单与代码已完成；Lua 5.1 故障注入、MCP 门禁和相关回归见[验收记录](../acceptance/2026-10-19-envoy-lifecycle.md)；实机未验证 |
-| 2 | 消费与不可逆动作：purchase_item／tile、总督头衔、伟人招募／赞助、升级／删除、占城决定；save 取消缺口 | 待实施。每个动作分别绑定原对象，证明两侧效果；save 沿既有生命周期修复，不复制普通动作模块 |
-| 3 | 目标状态与单位动作：科研／市政、政策／政体、总督指派、readiness、建造／维修、商路／间谍 | 待实施。删除根据一次旧读数而自动换通道重试的路径；期望状态已满足时可明确返回 no-op |
-| 4 | 多步骤协议：宗教创建、外交关系、议会；后台宣战清理；直接 GameState 门禁 | 待实施。保留部分进度和原会话／世界，禁止整段重发；最后消除入口绕行，逐项回归已有 owner |
-| 5 | 实机与运行边界 | 待实机验证。从 `benchmark_turn_1` 建立独立测试轮次，达成有使者且已相遇城邦条件后验证一次消费与原生加成；保留存档和证据。不将离线通过等同实机通过 |
-
-后续每项以“原生回读能证明什么”决定 implementation，不能把使者计数比较复制到所有动作。已有所有者继续保留，逐项迁移；不因清单数量而先造统一抽象。
-
-## 后续正式规格
-
-用户已要求按 to-spec → to-tickets → implement-spec 推进。正式[规格](2026-10-19-mutation-lifecycle/spec.md)和[逐票依赖图](2026-10-19-mutation-lifecycle/map.md)接续本次审计；后续实施状态以逐票记录为准。
+[改造后的全量验收](../acceptance/2026-10-19-mutation-lifecycle.md)记录了后续结果。

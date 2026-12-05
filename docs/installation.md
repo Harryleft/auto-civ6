@@ -1,6 +1,6 @@
 # 安装与连接
 
-首次安装、收敛客户端入口或排查启动问题时读取。可直接交给 AI 的安装提示词见 [README](../README.md#快速开始)；已有对局的保存、重启和换档见[保存与恢复](agent-recovery.md)。
+首次安装、收敛客户端入口或排查启动问题时读取。可直接交给 AI 的安装提示词见 [README](../README.md#快速开始)。
 
 ## 依赖与客户端
 
@@ -18,7 +18,7 @@ Codex、Claude Code、Pi 的启动方式相同：在项目目录执行 `uv run -
 
 从旧配置升级时，只移除 `civ6`，保留其他服务：Codex 使用 `codex mcp remove civ6`；Claude Code 检查本地项目配置 `.mcp.json` 及其 user/local 注册，移除对应项和项目自动批准项；Pi 若通过扩展配置过直接服务，同样只移除 `civ6`。仓库默认不分发 `.mcp.json` 和 `.gemini/settings.json`。
 
-已有聊天缓存的工具可能保留到客户端重载或新会话；先处理旧所有者的 pending，再关闭旧控制会话并重载客户端。配置删除不会确认或迁移原请求。代码更新也不会热替换正在运行的 CLI；无未决时正常退出，再显式启动当前版本。底层 `civ-mcp` 命令保留给 CLI、隔离测试和内部协议开发，开发边界见[开发与验证](development.md#cli-接口约定)。
+已有聊天缓存的工具可能保留到客户端重载或新会话；先处理旧所有者的 pending，再关闭旧控制会话并重载客户端。配置删除不会确认或迁移原请求。代码更新也不会热替换正在运行的 CLI；无未决时正常退出，再显式启动当前版本。底层 `civ-mcp` 命令保留给 CLI、隔离测试和内部协议开发。
 
 ## 游戏配置
 
@@ -29,7 +29,7 @@ Codex、Claude Code、Pi 的启动方式相同：在项目目录执行 `uv run -
 | `AppOptions.txt` | `EnableTuner 1` | 启用 FireTuner |
 | `UserOptions.txt` | `AutoEndTurn 0` | 由模型显式结束回合 |
 
-配置变更需要重启游戏才能生效。已有对局先按[保存与恢复](agent-recovery.md)核对未决状态并保全现场，再选择显式重启入口。
+配置变更需要重启游戏才能生效。已有对局先在原 CLI 会话检查 `pending`。结果未知时保留现场。
 
 ### macOS
 

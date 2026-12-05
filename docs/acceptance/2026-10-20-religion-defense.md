@@ -2,7 +2,7 @@
 
 后续状态：2026-10-20已按用户新增授权完成原局检查点实机验收及原生接口补修。下文保留首次离线交付时的范围、待办与审查历史；实机验收覆盖清除城心绑定和原生战斗见证。
 
-2026-10-20；对应[规格与四项工作单](../specs/2026-10-20-religion-defense/spec.md)。本次补齐只读观测、原生清除异教和神学攻击入口，使用公开 MCP／GameState → 现有 ActionLifecycle → 实际生成的 Lua 5.1 → 原生 API adapter 验证。没有连接 FireTuner，没有启动、重启、加载或推进游戏；原局 T141 终局和存档保持原状。
+2026-10-20；对应[规格与四项工作单](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-20-religion-defense/spec.md)。本次补齐只读观测、原生清除异教和神学攻击入口，使用公开 MCP／GameState → 现有 ActionLifecycle → 实际生成的 Lua 5.1 → 原生 API adapter 验证。没有连接 FireTuner，没有启动、重启、加载或推进游戏；原局 T141 终局和存档保持原状。
 
 ## 验证范围
 
@@ -58,7 +58,7 @@ Spec 的 P1 可经公开 GameState 与实际 Lua 复现：神学攻击提交后�
 | 未完成与恢复 | 在单次提交后的延迟或可控丢回应下查询宗教防御，确认 pending 不被查询释放，保存和推进仍受保护；同意图仅确认原请求，原生提交计数不增。不得通过真实网络断开或服务重启制造新的未授权恢复范围。 |
 | 议会资格变化 | 核对当前 active resolutions 和会议剩余原始值，分别记录当前谴责资格与可读权限来源。来源／宗教／效果无法唯一确定时应保持 unknown，不引用历史回顾补猜。 |
 
-未决结果按照[保存与恢复](../agent-recovery.md#结果未知)处理。上述清单不授权新游戏、重放、直接改数值、合成原生事件或有利结果回档。
+未决结果按照[保存与恢复](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/agent-recovery.md#结果未知)处理。上述清单不授权新游戏、重放、直接改数值、合成原生事件或有利结果回档。
 
 ## 最终独立审查
 

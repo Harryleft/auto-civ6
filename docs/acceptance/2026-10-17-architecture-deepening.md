@@ -1,6 +1,6 @@
 # 四项架构深化离线验收
 
-规格：[四项架构深化](../specs/2026-10-17-architecture-deepening.md)；[工作项](../specs/2026-10-17-architecture-deepening-tickets.md)。固定基点 `ce1e843`，集成分支 `codex/architecture-deepening`。本次只做离线验证，没有连接游戏、加载或覆盖存档、推进回合及 push；main 保持原基点。
+规格：[四项架构深化](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-17-architecture-deepening.md)；[工作项](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-17-architecture-deepening-tickets.md)。固定基点 `ce1e843`，集成分支 `codex/architecture-deepening`。本次只做离线验证，没有连接游戏、加载或覆盖存档、推进回合及 push；main 保持原基点。
 
 | 工作项 | 最终职责 | 实现／合入 |
 | --- | --- | --- |

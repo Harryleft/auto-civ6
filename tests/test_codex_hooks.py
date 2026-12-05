@@ -48,8 +48,9 @@ def report(root):
 
 
 def test_untracked_file_is_checked_without_executing_it(repo):
-    hook(repo, "SessionStart")
+    assert hook(repo, "SessionStart") == {}
     (repo / "tests" / "test_new.py").write_text("raise RuntimeError('must not execute')  \n", encoding="utf-8")
+    assert hook(repo, "SessionStart", source="resume") == {}
     output = hook(repo, "Stop")
     assert output["decision"] == "block"
     data = report(repo)

@@ -11,7 +11,7 @@
 | 决策流程 | 开局理解能力，按公开身份查询对手；稳定定义按需复核，动态事实及时查询，路线／意图／窗口随证据修正；删减固定场景响应 |
 | MCP | 工具总数仍为 80；内存协议验证新主题、三层、无游戏和未决查询，既有门禁不变 |
 
-开局与判断见[获胜决策](../agent-strategy.md)，查询契约见[知识入口](../../civ6_knowledge/README.md#mcp-查询)，主题导览见[文明与领袖](../../civ6_knowledge/topics/civilizations.md)。策略与工具只提供决策依据，未内置文明胜利配方、自动规划、缓存、后台观测或反思门禁。
+开局与判断见[获胜决策](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/agent-strategy.md)，查询契约见[知识入口](../../civ6_knowledge/README.md#mcp-查询)，主题导览见[文明与领袖](../../civ6_knowledge/topics/civilizations.md)。策略与工具只提供决策依据，未内置文明胜利配方、自动规划、缓存、后台观测或反思门禁。
 
 ## 验证与审查
 
@@ -59,6 +59,6 @@
 
 实施阶段只读本机缓存和安装文件，以隔离 SQLite 副本处理 WAL；没有连接真实游戏、FireTuner 或执行游戏工具，没有保存／加载／推进回合。该阶段在 `codex/civilization-knowledge` 完成，main 当时保持 `2b19881`；后续合并与客户端重载结果见上节。实机决策和原生身份 API 适用性仍未实测。
 
-规格与工作项：[规格](../specs/2026-10-18-civilization-knowledge.md)、[工作项](../specs/2026-10-18-civilization-knowledge-tickets.md)。证据目录：`~/.civ6-mcp/acceptance/20261018-civilization-knowledge/`；旧实现与审查证据保留，修复另存，不覆盖初轮结果。
+规格与工作项：[规格](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-18-civilization-knowledge.md)、[工作项](https://github.com/Harryleft/civ6-agent-harness/blob/cf90091222488eaec0eaf8246446d62005717c01/docs/specs/2026-10-18-civilization-knowledge-tickets.md)。证据目录：`~/.civ6-mcp/acceptance/20261018-civilization-knowledge/`；旧实现与审查证据保留，修复另存，不覆盖初轮结果。
 
 关键证据：`final-offline-verification.json`、`source-and-protection-final.json`、`data/source-report.json`、`data/mcp-formal-samples.json`、`review-fix/babylon-proof.json`、`review-{standards,spec}[-after-fix].md` 与 `merger-C*.json`。
