@@ -1,6 +1,6 @@
 # 交易确认请求身份验收
 
-[规格](../changes/2026-10-19-trade-request-identity.md)与[工作项](../changes/2026-10-19-trade-request-identity-tickets.md)。实施731b787，独立合入047a391，分支codex/native-pillage；未合main、未push。
+规格与工作项（本地归档）。实施731b787，独立合入047a391，分支codex/native-pillage；未合main、未push。
 
 T207向巴西试价时，run_trade仍持有旧瑞典交易的清理阶段，返回旧ACCEPTED与清理结果；1799–1802核对无会话、金币未减少、未获得化妆品。旧尝试在1798正常退役，1803之后才实际提出巴西报价，1805成交及1807资源回读独立确认。
 

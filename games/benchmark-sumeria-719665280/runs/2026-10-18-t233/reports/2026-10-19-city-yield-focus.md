@@ -1,6 +1,6 @@
 # 城市产出偏好验收
 
-实现 `109d0c7`，集成 `137c446`，分支 `codex/native-pillage`，未 push。[规格](../changes/2026-10-19-city-yield-focus.md)与[工作项](../changes/2026-10-19-city-yield-focus-tickets.md)。
+实现 `109d0c7`，集成 `137c446`，分支 `codex/native-pillage`，未 push。规格与工作项（本地归档）。
 
 官方 CityPanel 使用 FLAGS=0 偏好、FLAGS=1 忽略，并以 DATA0=1／0 设置／清除。旧实现标志相反且缺少 DATA0，提交后未确认。修复采用显式目标状态、原生完成回执与完整 Citizens 回读；重复同一目标零提交，未知结果保留动作门禁。
 

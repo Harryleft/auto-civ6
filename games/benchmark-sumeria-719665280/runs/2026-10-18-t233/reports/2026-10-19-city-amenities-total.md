@@ -1,6 +1,6 @@
 # 城市宜居度总量验收
 
-[规格](../changes/2026-10-19-city-amenities-total.md)与[工作项](../changes/2026-10-19-city-amenities-total-tickets.md)。实施eea45ac、944fe72，独立合入7d17f71；分支codex/native-pillage，未合main、未push。
+规格与工作项（本地归档）。实施eea45ac、944fe72，独立合入7d17f71；分支codex/native-pillage，未合main、未push。
 
 旧城市查询将需求加到原生总量上。原版CitySupport.lua526–539定义总量为GetAmenities，净值为GetAmenities减GetAmenitiesNeeded。现直接读取总量，删除错误加法及无用需求读取；模型、解析、展示字段及纯读契约不变。
 

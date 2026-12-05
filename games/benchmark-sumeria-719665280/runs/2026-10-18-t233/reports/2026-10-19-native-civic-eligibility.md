@@ -1,6 +1,6 @@
 # 原生科研与市政资格验收
 
-[规格](../changes/2026-10-19-native-civic-eligibility.md)与[工作项](../changes/2026-10-19-native-civic-eligibility-tickets.md)。集成 dfa7aff，实施50467f0，分支 codex/native-pillage；未合 main、未 push。
+规格与工作项（本地归档）。集成 dfa7aff，实施50467f0，分支 codex/native-pillage；未合 main、未 push。
 
 T195 静态 CivicPrereqs 把原生 CanProgress=false 的未来市政列为可选。查询现改用精确布尔原生资格；科技与市政 UI 选择和既有 GameCore 回退均在实际写入前重查完成状态、当前目标和资格。false、缺失、异常、非布尔均不写入，同一未完成目标仅确认。未新增回退或进度改写。
 

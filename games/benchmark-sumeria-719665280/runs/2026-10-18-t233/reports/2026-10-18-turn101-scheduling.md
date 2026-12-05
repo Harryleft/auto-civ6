@@ -2,7 +2,7 @@
 
 已从本轮 `benchmark_queries_20261018_t81_verified` 净推进 20 回合至 T101，保留 T91、T101 与 T101 verified 存档。最终菜单恢复的十类状态一致，未决门禁为空。沿用 `codex/decision-repair-turn41`，未合并 main、未 push。
 
-规格与范围见[调度规格](../changes/2026-10-18-turn101-scheduling.md)和[工作项](../changes/2026-10-18-turn101-scheduling-tickets.md)。实机受测源码为 `75afd3197a99fc38b95ac320249fd4a2ffe64916`；最终验收提交仅补文档。
+规格与范围见调度规格和工作项（本地归档）。实机受测源码为 `75afd3197a99fc38b95ac320249fd4a2ffe64916`；最终验收提交仅补文档。
 
 ## 原因与修复
 

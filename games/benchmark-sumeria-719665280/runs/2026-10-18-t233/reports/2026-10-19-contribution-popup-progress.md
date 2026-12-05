@@ -1,6 +1,6 @@
 # 贡献未决与信息弹窗验收
 
-[规格](../changes/2026-10-19-contribution-popup-progress.md)与[工作项](../changes/2026-10-19-contribution-popup-progress-tickets.md)。实施6cb488b，独立合入55f692b，codex/native-pillage；未合main、未push。
+规格与工作项（本地归档）。实施6cb488b，独立合入55f692b，codex/native-pillage；未合main、未push。
 
 T231 ProjectBuiltPopup引用当前引擎事件，关闭时才释放。贡献2179只提交一次，已有返回回执但没有命令／劳动力事件；2183显式dismiss_popup又被贡献的全局依赖门禁拦截。原版PopupManager的ReferenceCurrentEvent／ReleaseEventID及现场证据说明事件处理暂停。没有证据支持旧弹窗清空新生产队列。
 

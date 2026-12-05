@@ -1,6 +1,6 @@
 # 间谍撤离身份与确认验收
 
-实现 `3ab5a3b`、补充修复 `3627d48`，最终集成 `4c6876a`；分支 `codex/native-pillage`，未 push。[规格](../changes/2026-10-19-spy-escape-identity.md)与[工作项](../changes/2026-10-19-spy-escape-identity-tickets.md)。
+实现 `3ab5a3b`、补充修复 `3627d48`，最终集成 `4c6876a`；分支 `codex/native-pillage`，未 push。规格与工作项（本地归档）。
 
 T148 原生待撤离 ID 为 2949124，旧 MCP 截为索引 4，导致合法撤离被拒。修复完整身份后，首次实机选择使间谍立即阵亡，旧确认又因单位不再存在而永久 UNKNOWN。最终确认要求本次返回回执、原世界与完整实体，以及真实门禁解除；单位消失时，还必须有提交前安装的精确 `UnitRemovedFromMap` 见证。离图不等于成功逃生，缺失无证据仍保留未决。
 

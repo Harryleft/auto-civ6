@@ -2,7 +2,7 @@
 
 四项主修复已实施，补修市政读取上下文、已完成移动分段确认和政策资金保护。最终离线 **1,719 passed**（90.68 秒），双轴审查无实质发现；本轮第 21→41 回合净推进 **20 回合**，保留损失、存档和原始证据，未 push。
 
-集成分支 `codex/decision-repair-turn41`；最终受测源码 `0a582ae`。规格与依赖见[规格](../changes/2026-10-18-decision-repair-turn41.md)和[工作项](../changes/2026-10-18-decision-repair-turn41-tickets.md)。
+集成分支 `codex/decision-repair-turn41`；最终受测源码 `0a582ae`。规格与依赖见规格和工作项（本地归档）。
 
 ## 修复及验证
 

@@ -2,7 +2,7 @@
 
 三类修复完成，最终离线 **1,750 passed**（94.97 秒），Standards／Spec 独立审查均无实质发现。从同轮已验证 T41 存档续推到 T61，净 **20 回合**，停在 T61；三份新过程／结果档及旧成果保留，未 push。
 
-集成分支 `codex/decision-repair-turn41`，受测源码 `53abaa2`，审查基点 `04c2ee7`。范围见[规格](../changes/2026-10-18-turn61-readiness.md)与[工作项](../changes/2026-10-18-turn61-readiness-tickets.md)。
+集成分支 `codex/decision-repair-turn41`，受测源码 `53abaa2`，审查基点 `04c2ee7`。范围见规格与工作项（本地归档）。
 
 ## 修复与证据
 

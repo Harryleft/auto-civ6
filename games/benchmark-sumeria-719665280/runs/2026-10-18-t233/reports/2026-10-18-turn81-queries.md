@@ -2,7 +2,7 @@
 
 三项修复完成，离线 **1,805 passed**（91.13 秒），Standards／Spec 复查均无实质发现。从同轮 T61 净推进 **20 回合至 T81**，保留两份结果档；第二次菜单恢复十类状态一致。期间发生移动未知和长时间推进待确认，经显式恢复完成验收，新增问题未记作已修复。
 
-分支 `codex/decision-repair-turn41`，受测源码 `05eaf0a`，审查基点 `0f2d41f`；[规格](../changes/2026-10-18-turn81-queries.md)、[工作项](../changes/2026-10-18-turn81-queries-tickets.md)。未合并 main、未 push。
+分支 `codex/decision-repair-turn41`，受测源码 `05eaf0a`，审查基点 `0f2d41f`；规格、工作项（本地归档）。未合并 main、未 push。
 
 ## 修复与覆盖
 

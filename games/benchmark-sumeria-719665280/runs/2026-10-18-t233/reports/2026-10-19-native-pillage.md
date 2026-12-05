@@ -1,6 +1,6 @@
 # 原生掠夺验收
 
-实现 `b007c3f`，集成 `46b4cd3`，分支 `codex/native-pillage`，未 push。[规格](../changes/2026-10-18-native-pillage.md)与[工作项](../changes/2026-10-18-native-pillage-tickets.md)。
+实现 `b007c3f`，集成 `46b4cd3`，分支 `codex/native-pillage`，未 push。规格与工作项（本地归档）。
 
 `unit_action(action="pillage")` 只处理单位当前格的一层原生掠夺，不替模型移动或选择目标。提交前核对战争资格、世界、完整单位身份、位置及目标；损坏回读才确认 PILLAGED。未知、取消及丢回应保留单次门禁，不追加掠夺。
 

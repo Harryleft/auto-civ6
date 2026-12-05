@@ -67,7 +67,7 @@ quit
 
 ## 证据与保全
 
-机器可读结果见[修复摘要](2026-10-27-windows11-cli-fixes.json)。本机原始证据在 `.scratch/windows11-fix-20261027/`：
+机器可读结果见修复摘要（本地归档）。本机原始证据在 `.scratch/windows11-fix-20261027/`：
 
 - `win11-fix-20261027/summary.json`、`results.json`：12 组检查全部 PASS；含命令、退出码与耗时。
 - `civ6/<run_id>/pytest.json`、`win11-fix-20261027/windows-cli-junit.xml`：4 个领域和 8 个定向文件的实际执行结果。

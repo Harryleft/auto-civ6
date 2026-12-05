@@ -1,6 +1,6 @@
 # 皇家学会贡献验收
 
-最终集成 `a68e720`，分支 `codex/native-pillage`；未合并 main、未 push。[规格](../changes/2026-10-19-royal-society-contribution.md)与[工作项](../changes/2026-10-19-royal-society-contribution-tickets.md)。本轮仍从 T121 同一世界继续，以原生胜负为终点。
+最终集成 `a68e720`，分支 `codex/native-pillage`；未合并 main、未 push。规格与工作项（本地归档）。本轮仍从 T121 同一世界继续，以原生胜负为终点。
 
 旧实现会在第一次请求后立即读取劳动力，未变化便重复请求并回退 Immediate。修复改为一次标准 `RequestCommand`，由 ActionLifecycle 保留未决门禁，绑定完整单位、城市、区域、项目、世界、回合及 token，核对原生消费与项目效果。审查另发现无 `unit_id` 的购地能越过门禁，以及外部移除可被误判为全部消费，两项均已补回归。
 

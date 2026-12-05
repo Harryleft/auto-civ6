@@ -1,12 +1,12 @@
 # 工程验收索引
 
-本目录保留项目能力的离线验证、覆盖口径和独立审查依据。单局实机的回合、决策、存档、耗时、恢复和终局记录，按对局及轮次保存在 [games/](../../games/README.md)。混合了代码验证与实机过程的原报告整体归档，提交号、测试结果及限制保持原记录，可从对应轮次的 `reports/` 查阅。
+本目录收录离线验证结论、覆盖口径和独立审查记录。原始答卷、评分明细和测试数据表保存在本地。单局实机的回合、决策、存档、耗时、恢复和终局记录，按对局及轮次保存在 [games/](../../games/README.md)。混合了代码验证与实机过程的原报告整体归档，提交号、测试结果及限制保持原记录，可从对应轮次的 `reports/` 查阅。
 
 | 主题 | 记录 |
 | --- | --- |
 | 模块接口独立审查 | [两项问题修复、517 项定向验证与双轴复审](2026-11-01-module-interfaces-review.md) |
 | 模块接口收敛 | [五项设计实施、6772 项离线通过及独立安装验证](2026-11-01-module-interfaces.md) |
-| CLI 唯一入口 | [取消直接注册、完整命名覆盖、开发边界及热座适配](2026-10-25-cli-only.md)、[JSON 明细](2026-10-25-cli-only.json) |
+| CLI 唯一入口 | [取消直接注册、完整命名覆盖、开发边界及热座适配](2026-10-25-cli-only.md) |
 | 状态变更生命周期 | [全量覆盖与双轴审查](2026-10-19-mutation-lifecycle.md)、[使者试点](2026-10-19-envoy-lifecycle.md) |
 | 状态归属与确认边界 | [架构深化](2026-10-17-architecture-deepening.md)、[回合世界身份](2026-10-18-end-turn-world-scope.md)、[来约零提交与失效锁存](2026-10-19-incoming-p2-boundaries.md) |
 | 知识与决策输入 | [版本知识](2026-10-17-civ6-knowledge.md)、[主题扩展](2026-10-17-knowledge-expansion.md)、[知识 MCP](2026-10-18-knowledge-mcp.md)、[文明特性](2026-10-18-civilization-knowledge.md)、[获胜策略](2026-10-18-win-strategy.md) |
@@ -16,7 +16,7 @@
 | 宗教防御 | [离线观测、清除异教与神学攻击](2026-10-20-religion-defense.md) |
 | CI 测试替身 | [未决调度同步](2026-10-18-ci-pending-dispatch.md) |
 | Windows 兼容 | [编码、路径、进程与分批离线验证](2026-10-20-windows-compatibility.md) |
-| Windows 11 当前 CLI | [c63c814 修复复验：697 通过、0 失败、3 跳过，中文安装及 Ctrl+C 通过](2026-10-27-windows11-cli-fixes.md)、[修复摘要](2026-10-27-windows11-cli-fixes.json)、[19afac9 首轮失败对照](2026-10-27-windows11-cli.md) |
+| Windows 11 当前 CLI | [c63c814 修复复验：697 通过、0 失败、3 跳过，中文安装及 Ctrl+C 通过](2026-10-27-windows11-cli-fixes.md)、[19afac9 首轮失败对照](2026-10-27-windows11-cli.md) |
 | Windows 稳定性续查 | [旧 MCP 超时与会话清理联动退出](2026-10-20-windows-stability-followup.md) |
 | Windows 完整对局复核 | [问题、修复、测试及遗留项汇总](2026-10-21-windows-full-game-review.md)、[第 243 回合原生外交胜利](../../games/2026-10-19-gold/runs/2026-10-20-windows-full-game-01/reports/final.md) |
 | 测试效益与耗时 | [全量分类、慢测试及临时提速实验](2026-10-20-test-efficiency-audit.md)、[替身修复与全量耗时对比](2026-10-20-test-efficiency-optimization.md) |

@@ -13,7 +13,7 @@
 | T104 无路径移动队列不能取消 | 护卫目标被己方骑士占据，原生队列仍在，但路径步为空；取消入口把路径未知等同于队列身份未知。现将两者分开：队列归属、目标、位置、核心空闲和严格原生取消资格均确认后，允许单次取消；推进前的未知路径保护继续保留。 | `live/064、067、069`：取消拒绝、空路径及结束零提交；`073–075`：`MOVE_CANCELLED`、位置不变、显式驻防、队列消失。之后正常推进。 |
 | T117 议会 B 决议被展示成 A | 原生 `Winner` 不是 A/B 序号，旧展示自行映射。现读取原生 `ChosenLabel`，只接受 A/B，缺失或非法返回 UNKNOWN，不再用 Winner 推断。 | `303、306` 读取议题；`307` 明确投 B 天主教 4 票、B 生产力 3 票，共 54 favor；`313` 原生均为 `Winner=0, ChosenLabel=B`。外交胜利点实际 3→5；修复后的 `331、447` 正确展示两项 B。 |
 
-对应[取消规格](../changes/2026-10-18-cancel-unpathable-queue.md)、[工作项](../changes/2026-10-18-cancel-unpathable-queue-tickets.md)，以及[议会标签规格](../changes/2026-10-18-congress-outcome-label.md)、[工作项](../changes/2026-10-18-congress-outcome-label-tickets.md)。
+对应取消规格、工作项，以及议会标签规格、工作项（本地归档）。
 
 另修复远程 CI 的测试替身字段遗漏，见 [CI 验收](../../../../../docs/acceptance/2026-10-18-ci-pending-dispatch.md)。这不是游戏运行时故障；修复尚未推送，远程结果仍对应旧提交。
 

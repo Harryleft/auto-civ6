@@ -9,8 +9,17 @@ wheels/
 # Virtual environments
 .venv
 
-# Claude Code user settings
+# Personal agent and editor settings. Share only the project hook and verifier.
 .claude/
+/.gemini/
+/.mcp.json
+/.idea/
+/.vscode/
+/.codex/*
+!/.codex/hooks.json
+!/.codex/skills/
+/.codex/skills/*
+!/.codex/skills/verify-civ6/
 
 # Machine-local credentials and MCP overrides
 .env
@@ -18,7 +27,6 @@ wheels/
 !.env.example
 !.env.sample
 .mcp.local.json
-/.codex/config.toml
 
 # OS files
 .DS_Store
@@ -46,17 +54,27 @@ docs/paper/
 # Save files
 /saves/
 
-# Per-game raw evidence stays local; reports and manifests can be tracked.
+# Local working files. Keep published reports and terminal evidence.
 /games/**/evidence/
-
-# 用户要求归档此轮完整过程，仅开放下列两份已检查的原始证据。
-!/games/2026-10-19-gold/runs/2026-10-20-windows-full-game-01/evidence/
-/games/2026-10-19-gold/runs/2026-10-20-windows-full-game-01/evidence/*
-!/games/2026-10-19-gold/runs/2026-10-20-windows-full-game-01/evidence/mcp-calls.jsonl
-!/games/2026-10-19-gold/runs/2026-10-20-windows-full-game-01/evidence/t022-blocker-manifest.json
+/games/**/changes/
+/games/**/checkpoints/
+/games/**/chronicle/
+/games/**/team-sharing/*
+!/games/benchmark-sumeria-719665280/runs/2026-10-18-t233/team-sharing/t233-victory.png
+/games/**/reports/ooda/
+/games/**/reports/ooda-review.md
+/games/**/reports/progress.md
+/games/2026-10-19-gold/runs/2026-10-20-windows-full-game-01/reports/t[0-9]*.md
+/fixtures/archive/
+/materials/
+/docs/acceptance/**/*.csv
+/docs/acceptance/**/*.json
+/docs/acceptance/**/participant-prompt.txt
+/docs/acceptance/**/case-scores.md
+/docs/acceptance/**/cases.md
 
 # CivBench eval artifacts
-evals/saves/*.Civ6Save  # benchmark saves are tracked
+evals/saves/*.Civ6Save
 evals/.resume_context.md
 eval-logs/
 .vercel
@@ -74,4 +92,3 @@ docs/analysis/
 
 # Independent Git repositories keep their own history and working trees.
 /civ6-mcp/
-/materials/harness-sharing/2026-10-19/demo/

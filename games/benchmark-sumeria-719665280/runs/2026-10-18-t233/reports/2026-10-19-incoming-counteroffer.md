@@ -1,6 +1,6 @@
 # 来约试价与反提案验收
 
-集成 `edf8d3f`，分支 `codex/native-pillage`，未 push。[规格](../changes/2026-10-18-incoming-counteroffer.md)与[工作项](../changes/2026-10-18-incoming-counteroffer-tickets.md)。
+集成 `edf8d3f`，分支 `codex/native-pillage`，未 push。规格与工作项（本地归档）。
 
 用户要求有限试价后再决定成交。旧查询把手改后已遭拒绝的瑞典来约仍当作可接受报价；现有主动交易入口也不能修改当前来约。新 `negotiate_incoming_trade` 使用本机官方 DiplomacyDealView 的 INSPECT／EQUALIZE 路径，调整已存在的金币项，读取可接受资格与当前条款；不另开会话、不成交。最终接受仍是明确的独立动作。
 

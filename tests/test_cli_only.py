@@ -76,7 +76,10 @@ def test_every_base_mcp_tool_has_a_named_cli_entry():
 
 
 def test_project_default_does_not_register_a_direct_civ6_server():
-    assert 'civ6' not in json.loads((ROOT/'.mcp.json').read_text()).get('mcpServers',{})
+    for config in (ROOT / '.mcp.json', ROOT / '.gemini' / 'settings.json'):
+        if config.exists():
+            servers = json.loads(config.read_text(encoding='utf-8')).get('mcpServers', {})
+            assert 'civ6' not in servers, config
 
 
 @pytest.mark.parametrize('line', ['trade respond 1','trade respond 1 --accept', 'trade respond 1 --accept --reject','trade negotiate 1',
