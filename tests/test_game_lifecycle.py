@@ -375,6 +375,11 @@ def frontend_ok(idx, lua):
 
 
 class TestFrontendFact:
+    def test_ambiguous_menu_cannot_start_load(self):
+        conn = FakeConn(lua_states={1: "MainMenu", 2: "MainMenu"})
+        result = run(gl.load_save_from_frontend_result(conn, "test"))
+        assert result.status == "not_submitted"
+        assert conn.state_calls == []
 
     def test_persistent_discovery_refusal_expires_inside_shared_budget(self):
         conn = FakeConn(lua_states={24: "MainMenu"})
@@ -613,15 +618,16 @@ def test_save_whose_digest_changes_stays_unconfirmed(monkeypatch):
     assert sum("Network.SaveGame(gf)" in code for code in conn.writes) == 1
 
 
-def test_missing_popup_state_refreshes_once_without_guessing_indexes():
-    conn = FakeConn(on_write=lambda lua: [
+@pytest.mark.parametrize("states", [{}, {4: "NaturalDisasterPopup", 5: "NaturalDisasterPopup"}])
+def test_missing_or_ambiguous_popup_state_never_guesses_indexes(states):
+    conn = FakeConn(lua_states=states, on_write=lambda lua: [
         "EXCL_VISIBLE", "STILL_VISIBLE|NaturalDisasterPopup",
         "INFORMATION_POPUPS|VISIBLE|NaturalDisasterPopup", "INFORMATION_POPUPS|DONE",
     ] if "EXCL_VISIBLE" in lua or "STILL_VISIBLE" in lua or "INFORMATION_POPUPS" in lua else [])
     result = run(gl.dismiss_popup(conn))
     assert "outcome unknown" in result
     assert "NaturalDisasterPopup" in result
-    assert conn.discoveries == 1
+    assert conn.discoveries == (0 if states else 1)
     assert conn.state_calls == []
 
 

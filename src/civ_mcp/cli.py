@@ -15,6 +15,10 @@ from civ_mcp.devtools.testing import DOMAINS, run_tests
 class Parser(argparse.ArgumentParser):
     machine_help = False
 
+    def __init__(self, *args, **kwargs):
+        # An abbreviated --execute or --developer must never authorize a transition.
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
     def help_document(self) -> dict:
         options, subcommands = [], []
         for action in self._actions:

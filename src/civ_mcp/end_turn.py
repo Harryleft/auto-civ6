@@ -13,7 +13,7 @@ from civ_mcp.lua._helpers import native_integer
 from civ_mcp.lua.congress import build_congress_phase_query, parse_congress_phase
 from civ_mcp.lua.notifications import LUA_TURN_WORLD, build_turn_reopened_query, observe_end_turn_blocking
 from civ_mcp.lua.turn_readiness import build_turn_readiness_query
-from civ_mcp.pending import ObserverTiming, WorldIdentity, latch_scope_invalidation, world_conflict, world_identity
+from civ_mcp.pending import ObserverTiming, WorldIdentity, latch_scope_invalidation, scope_conflicts, world_conflict, world_identity
 from civ_mcp.results import ResultText
 from civ_mcp.submission import complete_submission, enter_submission, observe_submission
 
@@ -111,7 +111,9 @@ class TurnStatus:
                 self.has_sent_turn_complete, self.can_end_turn, self.can_unready_turn, self.interface_mode,
                 self.local_readiness.reason if self.local_readiness else None)
 
-def _observe_world(lines: list[str], status: TurnStatus, world_observer) -> tuple[WorldIdentity, int]:
+def _observe_world(lines: list[str], status: TurnStatus, world_observer, row_observer) -> tuple[WorldIdentity, int]:
+    if row_observer is not None:
+        row_observer(lines)
     status.world_observations.extend(_world_evidence(lines))
     if world_observer is not None: world_observer(status.world_observations)
     return _world_observation(lines)
@@ -119,12 +121,13 @@ def _observe_world(lines: list[str], status: TurnStatus, world_observer) -> tupl
 def _turn_query(body: str) -> str:
     return f'{LUA_TURN_WORLD}{_LUA_FACT}local worldBefore = turnWorld()\n{body}\nprintTurnWorld(worldBefore)\nprint("{lq.SENTINEL}")\n'
 
-async def read_turn_status(gs: TurnContext, *, world_observer: Callable[[list[WorldIdentity]], None] | None = None) -> TurnStatus:
+async def read_turn_status(gs: TurnContext, *, world_observer: Callable[[list[WorldIdentity]], None] | None = None,
+                           row_observer: Callable[[list[str]], None] | None = None) -> TurnStatus:
     status = TurnStatus()
     try:
         lines = await gs.conn.execute_read(_turn_query(
             'local p = Players[Game.GetLocalPlayer()]\nprint("TURN_STATE|"..tostring(Game.GetCurrentGameTurn()).."|"..fact(function() return p:IsTurnActive() end).."|"..fact(function() return p:IsTurnActiveComplete() end))'))
-        core_world, core_turn = _observe_world(lines, status, world_observer)
+        core_world, core_turn = _observe_world(lines, status, world_observer, row_observer)
         if len(rows := tagged_parts(lines, "TURN_STATE|")) != 1 or len(rows[0]) != 4: raise ValueError("Malformed native turn state")
         _, turn, active, complete = rows[0]
         if (obs_turn := int(turn)) < 0 or obs_turn != core_turn: raise ValueError("Invalid native turn")
@@ -138,7 +141,7 @@ async def read_turn_status(gs: TurnContext, *, world_observer: Callable[[list[Wo
             'fact(function() local pr=UI.IsProcessingMessages(); if type(pr)~="boolean" then return nil end; return not pr end).."|"..'
             'fact(UI.HasSentTurnComplete).."|"..fact(UI.CanEndTurn).."|"..'
             'fact(function() return Players[Game.GetLocalPlayer()]:CanUnreadyTurn() end).."|"..mode)'))
-        ui_world, ui_turn = _observe_world(lines, status, world_observer)
+        ui_world, ui_turn = _observe_world(lines, status, world_observer, row_observer)
         if len(rows := tagged_parts(lines, "TURN_UI_READY|")) != 1 or len(rows[0]) != 7: raise ValueError("Malformed native UI turn state")
         _, turn, ready, sent, can_end, can_unready, mode = rows[0]
         if int(turn) != status.observed_turn or ui_turn != status.observed_turn or ui_world != core_world:
@@ -231,6 +234,17 @@ class TurnProgress:
         self.world = self.submitted_at = self.submission_confirmed = self.last_observed_at = self.phase_changed_at = self.last_status = None
         self.pending = self._scope_invalid = False; self.read_failures = 0
 
+    def _observe_rows(self, rows: list[str]) -> None:
+        if not self.pending or self.world is None:
+            return
+        for row in rows:
+            fields = row.split("|")
+            if len(fields) == 5 and fields[0] in {"TURN_WORLD", "TURN_WORLD_SEEN"}:
+                _, civ, seed, player, turn = fields
+                if scope_conflicts(self.world, civ, seed, player, turn=turn, baseline=self.from_turn):
+                    self.invalidate_scope()
+                    return
+
     def _observe_worlds(self, worlds: list[WorldIdentity]) -> None:
         if any(world_conflict(self.world, w) for w in worlds): self.invalidate_scope()
 
@@ -267,7 +281,7 @@ class TurnProgress:
         self._observe_worlds([world]); return not self._scope_invalid
 
     async def get_status(self, gs: TurnContext) -> str:
-        status = await read_turn_status(gs, world_observer=self._observe_worlds); self.observe(status)
+        status = await read_turn_status(gs, row_observer=self._observe_rows); self.observe(status)
         interactions, active = [], {}
         for name, probe in (("diplomacy", lambda: _check_mid_turn_diplomacy(gs, "", self.from_turn)),
                             ("congress", lambda: _check_congress_phase(gs, pending=self.pending)),
@@ -375,13 +389,13 @@ class TurnProgress:
                     if timing.due("game_over", 10.0):
                         try:
                             st = await gs.conn.execute_read(LUA_TURN_WORLD + "\nlocal worldBefore = turnWorld()\nlocal function outcome()\n" + lq.build_gameover_check_gamecore() + "\nend\noutcome()\nprintTurnWorld(worldBefore)")
-                            if any(w != self.world for w in _world_evidence(st)): self.invalidate_scope()
+                            self._observe_rows(st)
                             if self._scope_invalid: return self._scope_error()
                             _world_observation(st)
                             if not any(l == "GAME_ACTIVE" or l.startswith("GAME_OVER|") for l in st): fail()
                             elif (gameover := lq.parse_gameover_response(st)) is not None: complete_submission(self.journal_id); self.reset(); return _game_over_result(gameover)
                         except (OSError, TimeoutError, LuaError, ValueError): fail()
-                    status = await read_turn_status(gs, world_observer=self._observe_worlds)
+                    status = await read_turn_status(gs, row_observer=self._observe_rows)
                     self.observe(status); turn_after, ready = status.observed_turn, status.ready
                     if status.errors or turn_after is None: fail()
                     if self._scope_invalid: return self._scope_error()
@@ -400,17 +414,25 @@ class TurnProgress:
                                                       kind="action", status="confirmed", data={"reopened": True, "from_turn": turn_before, "to_turn": turn_before, "submitted": True, "next_command": "unit list"})
                             except (OSError, TimeoutError, LuaError, ValueError): self.read_failures += 1
                         return self._outcome("Turn paused — local action required while native turn completion remains unconfirmed. " + self.describe(status) + "\nThe existing request is preserved and was not resent. Run turn status; use explicit recovery if completion cannot be confirmed.", status="pending")
-                    if not advance_ready and timing.due("congress", CONGRESS_PROBE_SECONDS):
+                    # Readiness can precede a queued interaction. A cached clear
+                    # probe from the previous turn cannot authorize completion.
+                    if advance_ready or timing.due("congress", CONGRESS_PROBE_SECONDS):
                         try:
                             if congress := await _check_congress_phase(gs, pending=True): return self._outcome(congress, status="pending", blocked_by="congress", next_command="congress show")
                         except ValueError: return self._outcome("End-turn result unknown: World Congress phase unavailable. Run congress show; the original request is preserved and was not resent.", status="unknown")
-                        except (OSError, TimeoutError, LuaError): fail()
+                        except (OSError, TimeoutError, LuaError):
+                            fail()
+                            if advance_ready:
+                                return self._outcome("World Congress status unavailable. Run congress show, then turn end to confirm.", status="unknown")
                     diplo_checked = False
-                    if not advance_ready and timing.due("diplomacy", DIPLOMACY_PROBE_SECONDS):
+                    if advance_ready or timing.due("diplomacy", DIPLOMACY_PROBE_SECONDS):
                         diplo_checked = True
                         try:
                             if msg := (await _check_mid_turn_diplomacy(gs, "", turn_before))[0]: return self._outcome(msg, status="pending", blocked_by="diplomacy", next_command="diplomacy pending")
-                        except (OSError, TimeoutError, LuaError, ValueError): fail()
+                        except (OSError, TimeoutError, LuaError, ValueError):
+                            fail()
+                            if advance_ready:
+                                return self._outcome("Diplomacy status unavailable. Run diplomacy pending, then turn end to confirm.", status="unknown")
                     if advance_ready or timing.due("information", INFORMATION_PROBE_SECONDS):
                         try:
                             popups = await visible_information_popups(gs.conn)

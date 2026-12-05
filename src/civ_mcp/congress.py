@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from civ_mcp.actions import _action_result
 from civ_mcp.connection import LuaError
-from civ_mcp.pending import latch_scope_invalidation, world_conflict, world_identity
+from civ_mcp.pending import latch_scope_invalidation, scope_conflicts, world_identity
 from civ_mcp.results import ResultText
 from civ_mcp.submission import complete_submission, enter_submission, observe_submission
 from civ_mcp.lua._helpers import native_integer
@@ -30,6 +30,18 @@ class CongressRequest:
     invalidated: bool = False
     world_invalidated: bool = False
     journal_id: int | None = None
+
+    def observe_scope(self, row: str) -> None:
+        # A malformed neighbour must not hide evidence of a world change.
+        # Hotseat can change player and civilization while keeping seed and turn.
+        fields = row.split("|")
+        if len(fields) != 6:
+            return
+        _, player, civ, seed, turn, _ = fields
+        expected = (self.world[1], int(self.world[2]), int(self.world[0]))
+        conflicts = scope_conflicts(expected, civ, seed, player, turn=turn, baseline=self.turn)
+        self.invalidated |= bool(conflicts)
+        self.world_invalidated |= bool(conflicts & {"seed", "turn"})
 
 
 class CongressProgress:
@@ -77,15 +89,9 @@ class CongressProgress:
             rows = await conn.execute_write(build_congress_receipt(q.kind, q.token))
             scopes = [row for row in rows if row.startswith('WC_SCOPE|')]
             for row in scopes:
-                try:
-                    observed_world, observed_turn, _ = self.scope([row])
-                except ValueError:
-                    continue
-                if world_conflict(q.world, observed_world) or observed_turn < q.turn:
-                    q.invalidated = True
-                    if observed_world[2] != q.world[2] or observed_turn < q.turn:
-                        q.world_invalidated = True
-                    return self.unknown()
+                q.observe_scope(row)
+            if q.invalidated:
+                return self.unknown()
             _, now, current_stage = self.scope(scopes)
             receipts = [row.split('|') for row in rows if row.startswith('WC_RECEIPT|')]
             if len(receipts) != 1 or len(receipts[0]) != 6 or receipts[0][1] != q.token:

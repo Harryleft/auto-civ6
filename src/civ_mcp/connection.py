@@ -42,8 +42,14 @@ class GameConnection:
                 if (prev := self.lua_states.get(index)) is not None and prev != name:
                     raise ConnectionError(f"conflicting Lua context names for index {index}: {prev!r}, {name!r}")
                 self.lua_states[index] = name
-                if name == "GameCore_Tuner" and self.gamecore_index is None: self.gamecore_index = index
-                if name == "InGame" and self.ingame_index is None: self.ingame_index = index
+                if name == "GameCore_Tuner":
+                    if self.gamecore_index not in (None, index):
+                        raise ConnectionError("ambiguous GameCore_Tuner context")
+                    self.gamecore_index = index
+                if name == "InGame":
+                    if self.ingame_index not in (None, index):
+                        raise ConnectionError("ambiguous InGame context")
+                    self.ingame_index = index
             log.info("Connected: %s, GameCore=%s, InGame=%s", app_identity, self.gamecore_index, self.ingame_index)
         except (OSError, asyncio.IncompleteReadError) as exc:
             await self.disconnect()
@@ -56,6 +62,10 @@ class GameConnection:
                 "needs its new tuner connection. At the main menu no game is loaded: use game menu "
                 "and save menu-load with a confirmed checkpoint instead of retrying gameplay reads."
             ) from exc
+
+        except asyncio.CancelledError:
+            await self.disconnect()
+            raise
 
     async def disconnect(self) -> None:
         writer = self._writer

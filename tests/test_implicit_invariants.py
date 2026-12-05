@@ -6,6 +6,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+import pytest
 from civ_api import CongressProgress, CongressRequest
 from civ_api import DebugSession
 from civ_api import Evidence
@@ -44,7 +45,7 @@ def test_i1_external_turn_advance_retains_journal_row_and_pending_status(tmp_pat
     world = ("CIVILIZATION_SUMERIA", 719665280, 0)
     statuses = [_ready_turn_status(world, 5), _ready_turn_status(world, 6), _ready_turn_status(world, 6)]
 
-    async def fake_read(_gs, world_observer=None):
+    async def fake_read(_gs, world_observer=None, row_observer=None):
         return statuses.pop(0) if statuses else _ready_turn_status(world, 6)
 
     game.check_game_over = AsyncMock(return_value=None)
@@ -54,6 +55,7 @@ def test_i1_external_turn_advance_retains_journal_row_and_pending_status(tmp_pat
 
     monkeypatch.setattr(et_mod, "read_turn_status", fake_read)
     monkeypatch.setattr(et_mod, "_check_blockers", AsyncMock(return_value=None))
+    monkeypatch.setattr(et_mod, "_check_congress_phase", AsyncMock(return_value=None))
     monkeypatch.setattr(et_mod, "visible_information_popups", AsyncMock(return_value=["EraCompletePopup"]))
     monkeypatch.setattr(et_mod, "_check_mid_turn_diplomacy", AsyncMock(return_value=(None, False)))
 
@@ -75,7 +77,14 @@ def test_i1_external_turn_advance_retains_journal_row_and_pending_status(tmp_pat
         journal.close()
 
 
-def test_i2_congress_seed_change_in_confirm_blocks_later_hotseat_handoff():
+@pytest.mark.parametrize("rows", [
+    ["WC_SCOPE|1|CIVILIZATION_SWEDEN|999999|30|STAGE1"],
+    ["WC_SCOPE|0|CIVILIZATION_SUMERIA|719665280|29|?"],
+    ["WC_SCOPE|?|CIVILIZATION_SUMERIA|999999|30|STAGE1"],
+    ["WC_SCOPE|1|CIVILIZATION_SWEDEN|719665280|30|STAGE1",
+     "WC_SCOPE|0|CIVILIZATION_SUMERIA|999999|30|STAGE1"],
+])
+def test_i2_congress_scope_conflict_blocks_later_hotseat_handoff(rows):
     cp = CongressProgress()
     cp.request = CongressRequest(
         kind="votes",
@@ -86,10 +95,7 @@ def test_i2_congress_seed_change_in_confirm_blocks_later_hotseat_handoff():
         stage="STAGE1",
         journal_id=7,
     )
-    # Observe a different seed during confirm()
-    foreign_conn = SimpleNamespace(
-        execute_write=AsyncMock(return_value=["WC_SCOPE|1|CIVILIZATION_SWEDEN|999999|30|STAGE1"])
-    )
+    foreign_conn = SimpleNamespace(execute_write=AsyncMock(return_value=rows))
     assert asyncio.run(cp.confirm(foreign_conn)).startswith("ERR:OUTCOME_UNKNOWN|")
     assert cp.request.world_invalidated is True
 

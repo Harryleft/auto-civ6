@@ -56,6 +56,22 @@ def test_domain_commands_reuse_real_pending_owner(tmp_path):
     assert state['tool_calls']==2  # blocked verification makes no game calls
 
 
+def test_verification_rechecks_durable_recovery_at_exit(tmp_path, monkeypatch):
+    from civ_api import DebugSession
+
+    original = DebugSession.runtime
+    async def runtime(session):
+        facts = await original(session)
+        if session.state["tool_calls"] >= 2:
+            facts["crash_recovery"] = {"status": "unavailable", "next_command": "pending"}
+        return facts
+
+    monkeypatch.setattr(DebugSession, "runtime", runtime)
+    _, state, _, engine, _ = run_fake(tmp_path, "verify state\nquit --abandon\n", scenario="ready")
+    assert engine["submissions"] == 0
+    assert state["verification"]["errors"][0]["code"] == "VERIFY_PENDING"
+
+
 @pytest.mark.parametrize('scenario,expected', [('ready','PASS'), ('changed-turn','BLOCKED'), ('read-error','FAIL')])
 def test_automatic_verification_does_not_accept_changed_or_unreadable_world(tmp_path, scenario, expected):
     _, state, events, engine, evidence = run_fake(tmp_path, 'verify state\nquit\n', scenario=scenario)

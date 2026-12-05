@@ -12,7 +12,7 @@
 | `tools [NAME]` | 列工具名，或读取一个工具的真实输入 schema。 |
 | `pending` | 读取本进程的未决状态、本地 `transport_unknown` 与崩溃恢复记录。 |
 | `pending --probe JOURNAL_ID` | 对指定旧购买、移动、战斗或推进执行原生只读核对。只有原请求的证据完整时才生成确认回执。 |
-| `pending --ack RECEIPT_ID` | 把指定的已确定回执保存到本会话的证据目录，再确认收到。 |
+| `pending --ack RECEIPT_ID` | 核对回执编号、原请求顺序和已绑定的丢失写请求，保存证据后签收。回执损坏或不匹配时保留原记录。 |
 | `timing export` | 将先前命令的计时汇总写入本次证据目录。 |
 | `state overview`、`state units`、`state cities`、`state turn`、`state snapshot` | 概览、单位、城市、回合与结构化快照。 |
 | `verify state` | 在当前会话执行自动实机只读验收。 |
@@ -24,7 +24,9 @@
 
 变更命名命令还支持 `--execute`，与 `--dry-run` 互斥。例如，模型已根据当前事实决定移动后，可以输入 `unit move 42 22 9 --execute`：同一条命令先输出静态预演，通过后调用一次目标工具，省去两次 CLI 往返。该选项明确授权这一个动作；不选择策略、不串联其他动作、不重试。预演仍仅检查 schema 与静态参数，实际调用照常受离线、传输未知、身份、Runtime 未决请求及原生规则限制。预演事件不是完成事件，须读取随后 `tool_result`、`tool_outcome_unknown` 或 `command_blocked`；未知结果按原请求确认流程处理。
 
-`debug --compact` 只删除与单个文本内容完全相同的 `structuredContent.result`，保留其他结构化事实和错误；原始回包照常保存。前台 `scripts/civ6_cli_relay.py serve --compact` 可透传该选项；relay 只输送模型给出的单条命令并留存收据，不运行策略或后台观测。
+`debug --compact` 只删除与单个文本内容完全相同的 `structuredContent.result`，保留其他结构化事实和错误；原始回包照常保存。前台 `scripts/civ6_cli_relay.py serve --compact` 可透传该选项。转接器将请求 UUID 统一为小写带连字符的形式。同一请求号、调用者和命令重取原回执。转接器等到 CLI 结束整条命令才返回，签收失败也记在这条命令下。
+
+长选项须完整拼写。放弃本轮只通过 `game restart-run BASELINE --execute` 提交。诊断入口 `call --dry-run restart_run` 可校验参数。`call ack_runtime_result` 与 `pending --ack` 共用留证和签收检查。
 
 `pending` 调用 `get_runtime_status`，返回服务 UUID、PID、连接标记和各领域的未决事实。`pending_requests` 列出原请求的状态、已知提交事实和下一条命令。最近一份已完成的动作回执在 `last_action_confirmation`，可用 `request_id` 与原未决请求核对。状态查询本身只读。若 CLI 已找到先前丢失的确切终态，`pending` 还会保存证据并签收该回执。`connected=false` 不表示世界不存在，`has_pending=false` 只描述当前服务。
 

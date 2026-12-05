@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 
-from civ_mcp.lua._helpers import native_game_identity, native_integer
+from civ_mcp.lua._helpers import native_civilization, native_game_identity, native_integer
 
 WorldIdentity = tuple[str, int, int]
 
@@ -10,6 +10,29 @@ WorldIdentity = tuple[str, int, int]
 def world_identity(civilization: str, seed: str, player: str) -> WorldIdentity:
     _, seed_number = native_game_identity(civilization, seed)
     return civilization, seed_number, native_integer(player, minimum=0, maximum=63)
+
+
+def scope_conflicts(expected: WorldIdentity, civ: str, seed: str, player: str, *,
+                    turn: str | None = None, baseline: int | None = None) -> set[str]:
+    """Latch each known contradiction independently. Missing facts never prove a match."""
+    conflicts = set()
+    for field, value, parse, original in (
+        ("civilization", civ, native_civilization, native_civilization(expected[0])),
+        ("seed", seed, native_integer, expected[1]),
+        ("player", player, lambda v: native_integer(v, minimum=0, maximum=63), expected[2]),
+    ):
+        try:
+            if parse(value) != original:
+                conflicts.add(field)
+        except ValueError:
+            continue
+    if turn is not None and baseline is not None:
+        try:
+            if native_integer(turn, minimum=0) < baseline:
+                conflicts.add("turn")
+        except ValueError:
+            pass
+    return conflicts
 
 
 def world_conflict(expected: tuple | None, observed: tuple | None) -> bool:

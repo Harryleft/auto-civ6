@@ -27,8 +27,10 @@ def test_execute_drains_preview_and_final_result_before_next_command(terminal):
         {"event": "command", "input": command},
         {"event": "dry_run", "would_send": False},
         {"event": terminal, "request": 3},
+        {"event": "command_finished", "input": command},
         {"event": "command", "input": "pending"},
         {"event": "pending", "runtime": {"has_pending": True}},
+        {"event": "command_finished", "input": "pending"},
     ])
     first = relay.receive_command(lambda: next(stream), command)
     assert [event["event"] for event in first] == ["command", "dry_run", terminal]
@@ -44,10 +46,19 @@ def test_execute_drains_preview_and_final_result_before_next_command(terminal):
     ("turn end '--execute", "command_blocked"),
     ("turn end --execute --help", "help"),
     ("timing export", "timing_exported"),
+    ("pending --ack 1", "runtime_result_acknowledged"),
 ])
 def test_nonexecution_and_invalid_commands_keep_their_completion(command, terminal):
-    stream = iter([{"event": "command", "input": command}, {"event": terminal}])
+    stream = iter([{"event": "command", "input": command}, {"event": terminal},
+                   {"event": "command_finished", "input": command}])
     assert relay.receive_command(lambda: next(stream), command)[-1] == {"event": terminal}
+
+
+def test_ack_failure_belongs_to_the_command_that_produced_the_receipt():
+    stream = iter([{"event": "command", "input": "unit list"}, {"event": "tool_result"},
+                   {"event": "command_blocked", "code": "RUNTIME_ACK_FAILED"},
+                   {"event": "command_finished", "input": "unit list"}])
+    assert relay.receive_command(lambda: next(stream), "unit list")[-1]["code"] == "RUNTIME_ACK_FAILED"
 
 
 @pytest.mark.parametrize("value", [
@@ -152,6 +163,8 @@ def test_real_offline_relay_preserves_unicode_identity_and_authentication(tmp_pa
         identity = 'ad1f6590-2ec4-4352-9939-41cf48af5517'
         original = send('pending', identity)
         assert send('pending', identity) == original
+        assert send('pending', identity.replace("-", "").upper()) == original
+        assert send('turn end', identity.upper())["state"] == "not_submitted"
         assert len(list((proof / 'requests').glob('*.json'))) == 1
         blocked = send('turn end --execute')
         assert [event['event'] for event in blocked['events']] == [

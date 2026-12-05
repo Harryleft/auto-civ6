@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import shlex
 import socket
 import subprocess
 import sys
@@ -20,11 +19,6 @@ import time
 import uuid
 
 from civ_mcp.devtools.turn_timing import TurnTiming
-from civ_mcp.devtools.commands import GROUPS, HelpRequested, parse_command
-from civ_mcp.devtools.evidence import CommandError
-
-DONE = {"tool_result", "tool_outcome_unknown", "command_blocked", "dry_run",
-        "help", "tools", "tool_schema", "pending", "verification", "timing_exported", "session_closing"}
 
 
 def write(path, value):
@@ -89,23 +83,15 @@ def receive_command(event, command):
     if first.get("event") != "command" or first.get("input") != command:
         raise RuntimeError("CLI command stream mismatch; retain original context")
     events = [first]
-    completion = DONE if command.strip() != "verify state" else {
-        "verification", "command_blocked", "session_closing"}
-    # Use the CLI grammar: a save name or quoted query containing --execute
-    # is not execution intent. Parsing here never submits or confirms a tool.
-    try:
-        words = shlex.split(command)
-        if words and words[0] in GROUPS and parse_command(command).execute:
-            completion = DONE - {"dry_run"}
-    except (ValueError, CommandError, HelpRequested):
-        pass  # Drain the CLI's authoritative error/help response as usual.
     while True:
         value = event()
+        if value.get("event") == "command_finished":
+            if value.get("input") != command or len(events) == 1:
+                raise RuntimeError("CLI command stream mismatch; retain original context")
+            return events
         events.append(value)
         if value.get("event") == "command":
             raise RuntimeError("CLI command stream mismatch; retain original context")
-        if value.get("event") in completion:
-            return events
 
 
 def serve(args):
@@ -137,7 +123,7 @@ def serve(args):
         # redirected stdin too, overriding an inherited Windows cp936 setting.
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=errors, text=True, encoding="utf-8", bufsize=1,
-                                   env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+                                   env=dict(os.environ, PYTHONIOENCODING="utf-8", CIV6_RELAY_FRAMING="1"))
         with (args.evidence / "stdout.jsonl").open("a", encoding="utf-8") as transcript:
             def event():
                 line = process.stdout.readline()
@@ -167,8 +153,10 @@ def serve(args):
                         supplied = request.pop("token", "")
                         if token is not None and (not isinstance(supplied, str) or not secrets.compare_digest(supplied, token)):
                             raise ValueError("Relay authentication failed; no command submitted")
-                        request_id = request["request_id"]
-                        uuid.UUID(request_id)
+                        if not isinstance(request["request_id"], str):
+                            raise ValueError("A UUID request ID is required")
+                        request_id = str(uuid.UUID(request["request_id"]))
+                        request["request_id"] = request_id
                         line = request["command"]
                         if not isinstance(line, str) or not line.strip() or "\n" in line or "\r" in line:
                             raise ValueError("Exactly one nonempty CLI command is required")

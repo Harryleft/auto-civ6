@@ -4,11 +4,27 @@ from contextlib import closing
 from pathlib import Path
 
 from civ_mcp.file_lock import acquire
+from civ_mcp._runtime_helpers import is_int
 from civ_mcp.submission import current_journal_id
 
 
 def runtime_directory() -> Path:
     return Path.home() / ".civ6-mcp" / "runtime"
+
+
+def valid_delivery(receipt: object) -> bool:
+    if not isinstance(receipt, dict) or not is_int(receipt.get("journal_id"), 1, 2**63 - 1):
+        return False
+    rows = receipt.get("requests")
+    if not isinstance(rows, list) or not rows or not isinstance(receipt.get("result"), str):
+        return False
+    # deliver() orders active originals by id and uses the last id as the receipt.
+    previous = 0
+    for row in rows:
+        if not isinstance(row, dict) or not is_int(row.get("journal_id"), previous + 1):
+            return False
+        previous = row["journal_id"]
+    return previous == receipt["journal_id"] and isinstance(receipt.get("tool"), str)
 
 
 class RuntimeJournal:
@@ -98,8 +114,13 @@ class RuntimeJournal:
 
     @staticmethod
     def _read_delivery(db) -> dict | None:
-        row = db.execute("SELECT receipt FROM delivery ORDER BY id").fetchone()
-        return json.loads(row[0]) if row is not None else None
+        row = db.execute("SELECT id, receipt FROM delivery ORDER BY id").fetchone()
+        if row is None:
+            return None
+        receipt = json.loads(row[1])
+        if not valid_delivery(receipt) or receipt["journal_id"] != row[0]:
+            raise ValueError("Invalid Runtime delivery or inconsistent receipt ID")
+        return receipt
 
     @staticmethod
     def _read(db) -> list[dict]:
@@ -245,6 +266,9 @@ class RuntimeJournal:
 
     def acknowledge(self, receipt_id: int) -> bool:
         with self._db:
+            receipt = self.delivery()
+            if not is_int(receipt_id, 1) or receipt is None or receipt["journal_id"] != receipt_id:
+                return False
             removed = self._db.execute("DELETE FROM delivery WHERE id = ?", (receipt_id,))
             if removed.rowcount != 1:
                 return False

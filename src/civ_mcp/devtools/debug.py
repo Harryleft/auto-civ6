@@ -13,6 +13,7 @@ from civ_mcp.devtools.evidence import CommandError, Evidence, now
 from civ_mcp.devtools.knowledge import check_interpreter
 from civ_mcp.operations import OFFLINE_TOOLS, OPERATIONS, operation, validate_arguments
 from civ_mcp.results import command_disposition, explicit_outcome, result_error as tool_error
+from civ_mcp.runtime_journal import valid_delivery
 
 STATES = {"overview": "get_game_overview", "units": "get_units", "cities": "get_cities", "turn": "get_turn_status", "snapshot": "get_game_snapshot", "decision": "get_decision_context"}
 _PENDING_OWNERS = {"action", "turn", "diplomacy", "congress", "save", "replacement", "popup"}
@@ -106,9 +107,8 @@ def _owns_client_request(row: dict, token: str) -> bool:
 
 def _matches_write_delivery(receipt, unknown: dict, session_id: str) -> bool:
     token = unknown.get("client_request_id")
-    if not is_hex32(token) or not isinstance(receipt, dict) or not is_int(receipt.get("journal_id"), 1) or not isinstance(receipt.get("requests"), list): return False
+    if not is_hex32(token) or not valid_delivery(receipt): return False
     rows = receipt["requests"]
-    if not all(isinstance(r, dict) and is_int(r.get("journal_id")) for r in rows) or not any(r["journal_id"] == receipt["journal_id"] for r in rows): return False
     originals = [r for r in rows if _owns_client_request(r, token)]
     if len(originals) != 1 or originals[0].get("session_id") != session_id: return False
     orig = originals[0]
@@ -118,8 +118,16 @@ def _matches_write_delivery(receipt, unknown: dict, session_id: str) -> bool:
     if receipt.get("tool") == orig.get("tool") and receipt["journal_id"] == orig["journal_id"]:
         if outcome["kind"] != "action": return False
         if token != orig.get("client_request_id"): return outcome["code"] is None and _matches_action_confirmation(outcome, action_id)
-        if outcome["status"] == "not_submitted": return outcome["data"].get("submitted", False) is False
-        if receipt["tool"] == "restart_run" and (receipt.get("retirement_reason") != "abandoned_run" or outcome["data"].get("run_restarted") is not True): return False
+        if outcome["status"] == "not_submitted":
+            return (outcome["data"].get("submitted", False) is False
+                    and receipt.get("retirement_reason") is None and not receipt.get("checkpoint_recovery"))
+        if receipt["tool"] in {"restart_run", "restart_and_load"}:
+            checkpoint = receipt["tool"] == "restart_and_load"
+            reason = "verified_checkpoint" if checkpoint else "abandoned_run"
+            flag = "checkpoint_verified" if checkpoint else "run_restarted"
+            if (receipt.get("retirement_reason") != reason or receipt.get("checkpoint_recovery") is not checkpoint
+                    or outcome["data"].get(flag) is not True):
+                return False
         if action_id and "request_id" in outcome["data"] and outcome["data"]["request_id"] != action_id: return False
         return outcome["status"] == "confirmed" and outcome["code"] is None
     conf = explicit_outcome({"structuredContent": {"outcome": outcome["data"].get("action_confirmation")}})
@@ -211,21 +219,30 @@ class DebugSession:
         try: result = await self.client.call_tool("ack_runtime_result", {"receipt_id": receipt_id})
         except Exception as exc: raise CommandError("RUNTIME_ACK_FAILED", "The Runtime delivery acknowledgement was interrupted", hint=hint) from exc
         outcome = explicit_outcome(result.model_dump(mode="json"))
-        if result.isError or not outcome or outcome["data"].get("acknowledged") != receipt_id:
+        if (result.isError or not outcome or outcome["kind"] != "query" or outcome["status"] != "observed"
+                or outcome["code"] is not None or not is_int(outcome["data"].get("acknowledged"), 1)
+                or outcome["data"]["acknowledged"] != receipt_id):
             raise CommandError("RUNTIME_ACK_FAILED", "Runtime did not acknowledge the exact stored result", hint=hint)
 
     async def recover_write_delivery(self, runtime: dict) -> dict | None:
         if runtime.get("supports_client_request_id") is not True or "crash_recovery" not in runtime: return None
         recovery, proof = runtime["crash_recovery"], self.saved_write_delivery
-        if recovery is not None:
-            receipt, original = recovery.get("receipt"), self.transport_unknown
-            abandonment = original.get("abandonment") if original else None
-            if abandonment and isinstance(receipt, dict) and receipt.get("retirement_reason") == "abandoned_run": original = abandonment
-            if recovery["status"] != "settled" or not _matches_write_delivery(receipt, original, runtime["session_id"]): return None
-            proof = {"lost_write": self.transport_unknown, "runtime_receipt": receipt}
+        if recovery and recovery["status"] == "settled":
+            receipt = recovery.get("receipt")
+            abandonment = self.transport_unknown.get("abandonment")
+            original = abandonment or self.transport_unknown
+            if not _matches_write_delivery(receipt, original, runtime["session_id"]): return None
+            proof = {"lost_write": dict(self.transport_unknown), "runtime_receipt": receipt}
+            if abandonment and receipt["outcome"]["status"] == "not_submitted":
+                proof["restart_refused"] = True
             if self._record_receipt("transport-recovered", proof) is not None: raise CommandError("EVIDENCE_UNAVAILABLE", "Could not save the original write result. Run pending.")
             self.saved_write_delivery = proof; await self.acknowledge_runtime_result(receipt["journal_id"])
-        elif proof is None: return None
+        elif proof is None or (recovery and recovery["status"] != "pending"): return None
+        if proof.get("restart_refused"):
+            self.transport_unknown.pop("abandonment", None)
+            self.saved_write_delivery = None
+            return proof
+        if recovery and recovery["status"] == "pending": return None
         self._clear_transport_unknown(); return proof
 
     def _validate_call(self, tool: str, arguments: dict, help_command: str) -> None:
@@ -258,6 +275,8 @@ class DebugSession:
             self.event("dry_run", tool=tool, arguments=arguments, schema_valid=True, static_arguments_valid=True, potentially_mutating=not bool(readonly), would_send=False,
                        local_policy_allows_execution=not (self.offline and tool not in OFFLINE_TOOLS) and not bool(transport_blocked and not readonly), scope="schema_only", pending_checked=False,
                        hint="Preview checks input schema and static argument combinations only. Query current state before using IDs/coordinates; Runtime still enforces pending and game rules."); return
+        if tool == "ack_runtime_result":
+            return await self._cmd_pending(["pending", "--ack", str(arguments["receipt_id"])])
         if self.offline and tool not in OFFLINE_TOOLS: raise CommandError("OFFLINE_ONLY", f"{tool} is unavailable in --offline sessions")
         if transport_blocked and not readonly: raise CommandError("TRANSPORT_UNRESOLVED", "An RPC outcome/identity is unknown; only read-only inspection is allowed", hint="Inspect current state with reads; if the original outcome cannot be confirmed, close this session explicitly with quit --abandon (records the lost context) or keep it for evidence. Never start a second controller for the same game.")
         runtime = await self.runtime()
@@ -289,10 +308,12 @@ class DebugSession:
                            result=displayed, disposition=disposition, hint=disposition["hint"], **({"evidence_error": evidence_error} if evidence_error is not None else {}))
         receipt_id = (result.structuredContent or {}).get("runtime_receipt")
         if abandonment and self.transport_unknown:
-            if outcome and outcome["status"] == "not_submitted" and outcome["data"].get("submitted") is False: self.transport_unknown.pop("abandonment", None)
-            elif outcome and outcome["data"].get("run_restarted") is True and evidence_error is None and "event_log_error" not in event: await self.recover_write_delivery(await self.runtime())
+            if receipt_id is None and outcome and outcome["status"] == "not_submitted" and outcome["data"].get("submitted") is False:
+                self.transport_unknown.pop("abandonment", None)
+            elif is_int(receipt_id, 1) and evidence_error is None and "event_log_error" not in event:
+                await self.recover_write_delivery(await self.runtime())
             return result
-        if is_int(receipt_id) and evidence_error is None and "event_log_error" not in event and not (self.transport_unknown or {}).get("client_request_id"):
+        if is_int(receipt_id, 1) and evidence_error is None and "event_log_error" not in event and not self._has_bound_transport():
             await self.acknowledge_runtime_result(receipt_id)
         return result
 
@@ -342,10 +363,17 @@ class DebugSession:
             receipt_id, runtime = int(parts[2]), await self.runtime()
             recovery = runtime.get("crash_recovery") or {}
             receipt = recovery.get("receipt") if recovery.get("status") == "settled" else None
-            if not isinstance(receipt, dict) or receipt.get("journal_id") != receipt_id: raise CommandError("RUNTIME_ACK_FAILED", "No exact settled result for this ID. Run pending.")
-            if self._record_receipt(f"runtime-recovered-{receipt_id}", receipt) is not None: raise CommandError("EVIDENCE_UNAVAILABLE", "Could not save the recovered Runtime result. Run pending.")
-            recovered = await self.recover_write_delivery(runtime) if self._has_bound_transport() else None
-            if recovered is None: await self.acknowledge_runtime_result(receipt_id)
+            if not valid_delivery(receipt) or receipt["journal_id"] != receipt_id:
+                raise CommandError("RUNTIME_ACK_FAILED", "No exact settled result for this ID. Run pending.")
+            if self._has_bound_transport():
+                recovered = await self.recover_write_delivery(runtime)
+                if recovered is None:
+                    raise CommandError("RUNTIME_ACK_FAILED", "Receipt does not prove the outstanding write. Run pending.")
+            else:
+                recovered = None
+                if self._record_receipt(f"runtime-recovered-{receipt_id}", receipt) is not None:
+                    raise CommandError("EVIDENCE_UNAVAILABLE", "Could not save the recovered Runtime result. Run pending.")
+                await self.acknowledge_runtime_result(receipt_id)
             self.event("runtime_result_acknowledged", journal_id=receipt_id, recovered_confirmation=recovered); return
         if len(parts) != 1: raise CommandError("INVALID_DEBUG_COMMAND", "Use help for foreground session commands")
         runtime = await self.runtime(); reqs = runtime.get("pending_requests", [])
@@ -366,8 +394,9 @@ class DebugSession:
                 if (evidence_error := self._record_receipt("transport-recovered", recovered)) is None:
                     self._clear_transport_unknown()
                     if (rec := runtime.get("crash_recovery")) and rec["status"] == "settled":
-                        stored = rec["receipt"]
-                        if _matches_action_confirmation((stored["outcome"] or {}).get("data", {}).get("action_confirmation"), action_id):
+                        stored = rec.get("receipt")
+                        outcome = explicit_outcome({"structuredContent": stored}) if valid_delivery(stored) else None
+                        if outcome and outcome["kind"] == "query" and _matches_action_confirmation(outcome["data"].get("action_confirmation"), action_id):
                             await self.acknowledge_runtime_result(stored["journal_id"]); runtime, cmd = await self.runtime(), None
                 else: recovered = None
             elif same_pending: cmd = "city list" if unknown["tool"] == "get_cities" else "unit list"
@@ -412,6 +441,8 @@ class DebugSession:
             tail = line.strip()[len(head):].strip()
             if dry_run := (tail.split(maxsplit=1)[0] == "--dry-run"): tail = tail[len("--dry-run"):].strip()
             if not (call_parts := tail.split(maxsplit=1)): raise CommandError("INVALID_DEBUG_COMMAND", "Missing TOOL after call --dry-run")
+            if call_parts[0] == "restart_run" and not dry_run:
+                raise CommandError("INVALID_DEBUG_COMMAND", "Use game restart-run BASELINE --execute to abandon a run.")
             await self.call(call_parts[0], strict_json(call_parts[1]) if len(call_parts) == 2 else {}, dry_run=dry_run)
         elif head == "quit":
             opts = line.strip().split()[1:]
@@ -443,7 +474,11 @@ async def serve(evidence: Evidence, state: dict, *, offline: bool, timeout: floa
                         if not (line := await next_line(source, closed, interrupted)):
                             if await debug.close_request(False, eof=not source.isatty()): break
                             continue
-                        if await debug.execute_command(line): break
+                        closing = await debug.execute_command(line)
+                        # A tool result may still be followed by an ACK error.
+                        if os.environ.get("CIV6_RELAY_FRAMING") == "1":
+                            emit({"event": "command_finished", "input": line.rstrip("\r\n")})
+                        if closing: break
     finally:
         state.update(mcp_session_closed=opened, context_lost=state.get("unresolved_on_exit", True))
         if debug is not None:

@@ -17,6 +17,31 @@ from civ_api import begin_preparation, enter_submission
 from test_server import app_of, make_ctx
 
 
+@pytest.mark.parametrize("damaged", ["null", "{}", '{"journal_id":true}', '{"journal_id":2}'])
+def test_damaged_delivery_blocks_dispatch_and_ack(tmp_path, damaged):
+    journal = RuntimeJournal(tmp_path)
+    ctx = make_ctx(journal=journal)
+    app_of(ctx).game = GameState(GameConnection())
+    try:
+        journal.claim()
+        number = journal.record("session", "unit_action", {})
+        journal.submitting(number)
+        journal.deliver("unit_action", "done", {number})
+        with journal._db:
+            journal._db.execute("UPDATE delivery SET receipt=?", (damaged,))
+        send = AsyncMock(return_value="applied")
+        result = asyncio.run(server._logged(ctx, "set_research", {}, send))
+        send.assert_not_awaited()
+        assert result.outcome["status"] == "not_submitted"
+        status = json.loads(asyncio.run(server.get_runtime_status(ctx)))
+        assert status["crash_recovery"]["status"] == "unavailable"
+        ack = asyncio.run(server.ack_runtime_result(ctx, number))
+        assert ack.outcome["status"] == "not_submitted"
+        assert journal._db.execute("SELECT receipt FROM delivery").fetchone() == (damaged,)
+    finally:
+        journal.close()
+
+
 @pytest.mark.parametrize("failure", ["zero", "sent", "lua-reply", "read-only-preflight", "external"])
 def test_error_retains_only_possible_submission(tmp_path, failure):
     journal = RuntimeJournal(tmp_path)

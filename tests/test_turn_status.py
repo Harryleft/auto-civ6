@@ -111,6 +111,30 @@ def test_native_queued_move_preflight_returns_specific_decision_with_zero_reques
     assert native.lua.eval('queued_targets[2228231]')==2
 
 
+@pytest.mark.parametrize("evidence", [
+    "TURN_WORLD_SEEN|CIVILIZATION_SUMERIA|1|0|49",
+    "TURN_WORLD_SEEN|CIVILIZATION_SUMERIA|2|?|50",
+    "TURN_WORLD|CIVILIZATION_SUMERIA|1|0|49",
+])
+def test_turn_status_latches_regression_or_partial_conflict(evidence):
+    conn = GameStateConn()
+    state = GameState(conn)
+    conn.send_error = ConnectionError("lost reply")
+    asyncio.run(state.end_turn())
+    original = conn.execute_read
+
+    async def read(code):
+        rows = await original(code)
+        return [*rows, evidence] if "TURN_STATE|" in code else rows
+
+    conn.execute_read = read
+    asyncio.run(state.get_turn_status())
+    conn.execute_read = original
+    assert state._turn_progress._scope_invalid
+    assert asyncio.run(state.end_turn()).outcome["code"] == "OUTCOME_UNKNOWN"
+    assert state.turn_pending and len(conn.requests) == 1
+
+
 @pytest.mark.parametrize("observation", ["core", "ui"])
 @pytest.mark.parametrize("operation", ["end_turn", "get_turn_status"])
 @pytest.mark.parametrize("interruption", ["budget", "client_cancel"])

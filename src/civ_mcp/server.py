@@ -135,6 +135,11 @@ def _finish_request(app, tool: str, result: str, tracker: SubmissionTracker, bef
         if current in owners:
             if tracker.state == "not_entered": tracker.enter()
             journal.unknown(current)
+        elif (tracker.state == "not_entered" and client_id is not None
+              and completed & tracker.continued and outcome.get("status") == "confirmed"):
+            # One receipt binds both the original submission and this confirmation.
+            # deliver() removes the unsent row atomically after copying its client ID.
+            completed.add(current)
         elif (tracker.state == "not_entered" and (tracker.continued or (owners and client_id is None))
               or (client_id is None and tool in {"restart_and_load", "restart_run"} and tracker.state == "not_entered"
                   and data.get("submitted") is False and any(row["journal_id"] != current for row in journal.requests()))):
@@ -268,7 +273,7 @@ async def ack_runtime_result(ctx: Context, receipt_id: Annotated[int, Field(stri
             try:
                 app.game.conn.controller_epoch = app.journal.claim()
                 if app.journal.acknowledge(receipt_id): return query_result({"status": "observed", "acknowledged": receipt_id})
-            except (OSError, sqlite3.Error) as exc: return _journal_error(f"Could not acknowledge the Runtime result: {exc}", submitted=False)
+            except (OSError, sqlite3.Error, ValueError) as exc: return _journal_error(f"Could not acknowledge the Runtime result: {exc}", submitted=False)
         return _journal_error("No settled Runtime result matches this receipt.", submitted=False)
 
 

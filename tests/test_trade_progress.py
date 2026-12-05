@@ -295,13 +295,15 @@ def test_observation_ignores_unowned_statement_and_read_failure_is_unknown(quick
     asyncio.run(scenario())
 
 
-def test_inspect_refusal_is_evaluation_and_can_be_explicitly_declined(quick_trade):
+@pytest.mark.parametrize("accept_hidden", [True, False])
+def test_inspect_refusal_is_evaluation_and_can_be_explicitly_declined(quick_trade, accept_hidden):
     class RefusedConn(TradeConn):
         def response_event(self, action):
             source=super().response_event(action)
             if action==9:
                 source=source.replace('StatementSubType="AI_ACCEPT_DEAL"','StatementSubType="AI_REFUSE_DEAL"').replace('DealAction=1,','DealAction=2,')
-                source='Controls.AcceptDeal.IsHidden=function() return true end;' + source
+                if accept_hidden:
+                    source='Controls.AcceptDeal.IsHidden=function() return true end;' + source
             return source
     conn=RefusedConn(); state=GameState(conn)
     result=asyncio.run(state.propose_trade(1,[{"type":"GOLD","amount":20}],[]))

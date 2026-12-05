@@ -104,3 +104,25 @@ def test_unrelated_or_inconclusive_receipt_cannot_release_or_ack_a_write(tmp_pat
     assert RuntimeJournal(tmp_path / "runtime-journal").delivery() is not None
     assert any(e.get("code") == "TRANSPORT_UNRESOLVED" for e in events)
     assert not any(e["event"] == "tool_started" and e["arguments"].get("action") == "skip" for e in events)
+
+
+@pytest.mark.parametrize("fault", ["foreign-token", "boolean-id", "duplicate-id", "wrong-head"])
+@pytest.mark.parametrize("command", ["pending --ack 1", 'call ack_runtime_result {"receipt_id":1}'])
+def test_manual_ack_cannot_bypass_lost_write_binding(tmp_path, fault, command):
+    def corrupt(runtime, receipt):
+        row, = receipt["requests"]
+        if fault == "foreign-token":
+            row["client_request_id"] = "0" * 32
+        elif fault == "boolean-id":
+            receipt["journal_id"] = True
+        elif fault == "duplicate-id":
+            receipt["requests"].append(dict(row, client_request_id="0" * 32))
+        else:
+            receipt["requests"].append(dict(row, journal_id=2, client_request_id="0" * 32))
+
+    _, _, events, engine, _ = run_fake(
+        tmp_path, f"unit attack 2 12 20\nunit list\n{command}\nquit --abandon\n",
+        scenario="attack-receipt", drop_reply="unit_action", corrupt_delivery=corrupt)
+    assert engine["attack_writes"] == 1
+    assert RuntimeJournal(tmp_path / "runtime-journal").delivery() is not None
+    assert any(event.get("code") == "RUNTIME_ACK_FAILED" for event in events)

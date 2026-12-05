@@ -15,16 +15,19 @@ import time
 import uuid
 
 from mcp.server.fastmcp import Context
+from mcp.types import CallToolResult
 from civ_mcp import server
 from civ_mcp.file_lock import acquire
-from civ_mcp.results import JournaledText
+from civ_mcp.operations import operation
+from civ_mcp.results import JournaledText, explicit_outcome
 from civ_mcp.end_turn import _check_blockers
 from civ_mcp.submission import begin_preparation, complete_submission, enter_submission, observe_submission
 
 EXCLUDED = {"run_lua", "end_turn", "save_game", "list_saves", "load_save",
             "load_game_save", "reload_game_save", "kill_game", "launch_game",
-            "load_save_from_menu", "restart_and_load", "restart_run"}
+            "load_save_from_menu", "restart_and_load", "restart_run", "return_to_main_menu"}
 ALLOWED = {tool.name for tool in server.mcp._tool_manager.list_tools() if tool.name not in EXCLUDED}
+GROUP_TOOLS = ALLOWED - {"ack_runtime_result", "probe_runtime_action", "begin_hotseat_turn", "end_hotseat_turn", "hotseat_actions"}
 original_logged = server._logged
 seat = 0
 run = Path()
@@ -153,7 +156,7 @@ def write_pending(record: dict) -> None:
 def pending_domains(game) -> list[str]:
     """Consume public owner facts; the broker does not retire domain requests."""
     domains = ["action"] if game.pending_action_summary is not None else []
-    for name in ("save", "replacement", "turn", "diplomacy", "congress"):
+    for name in ("save", "replacement", "turn", "diplomacy", "congress", "popup"):
         if getattr(game, name + "_pending", False) is True:
             domains.append(name)
     return domains
@@ -204,7 +207,8 @@ async def guarded_logged(ctx: Context, tool_name, params, fn, **dispatch_options
     app = ctx.request_context.lifespan_context
     if tool_name == "unit_action" and params.get("action", "").lower() in {"teleport", "automate"}:
         return "REFUSED|The long test keeps unit decisions with the model; no teleport/automation"
-    read_only = tool_name.startswith(("get_", "search_"))
+    capability = operation(tool_name)
+    read_only = capability.readonly
     async with serial:
         with (run / "evidence" / "control.lock").open("a+b") as lock:
             deadline = time.monotonic() + 15
@@ -237,7 +241,7 @@ async def guarded_logged(ctx: Context, tool_name, params, fn, **dispatch_options
                     if outcome["terminal"]:
                         record["result"] = "GAME_OVER|No new action submitted|" + terminal_receipt(outcome)
                         return record["result"]
-                if tool_name not in {"search_knowledge", "get_knowledge"}:
+                if capability.game_io:
                     f = await phase(app.game.conn)
                     record["before"] = f
                     if not observing_handoff and int(f[2]) != seat:
@@ -386,14 +390,15 @@ async def hotseat_actions(actions_json: str, ctx: Context) -> str:
 
     Format: [{"tool":"unit_action","arguments":{...}}, ...], at most 20.
     Each call uses its normal seat/lifecycle guards and returns its own receipt.
-    Stops at an error or unknown outcome. No begin/end, loads, Lua, or recursion.
+    Stops at an error, unknown outcome or durable receipt requiring CLI delivery.
+    No begin/end, loads, Lua, acknowledgement, or recursion.
     Only group actions whose IDs/coordinates and prerequisites are already known;
     inspect results before planning dependent actions.
     """
     commands = json.loads(actions_json)
     if not isinstance(commands, list) or not 1 <= len(commands) <= 20:
         return "REFUSED|Expected 1..20 explicit tool calls"
-    if any(not isinstance(c, dict) or c.get("tool") not in ALLOWED
+    if any(not isinstance(c, dict) or not isinstance(c.get("tool"), str) or c["tool"] not in GROUP_TOOLS
            or not isinstance(c.get("arguments", {}), dict) for c in commands):
         return "REFUSED|Batch contains an unavailable tool or invalid arguments"
     results = []
@@ -404,7 +409,20 @@ async def hotseat_actions(actions_json: str, ctx: Context) -> str:
         except Exception as exc:
             results.append({"tool": name, "error": str(exc)})
             break
-        results.append({"tool": name, "result": result})
+        if isinstance(result, CallToolResult):
+            payload = result.model_dump(mode="json")
+            results.append({"tool": name, "result": payload})
+            receipt = (result.structuredContent or {}).get("runtime_receipt")
+            if receipt is not None:
+                # Only the CLI can save evidence and acknowledge this child.
+                response = JournaledText(json.dumps(results, ensure_ascii=False))
+                response.runtime_receipt = receipt
+                return response
+            outcome = explicit_outcome(payload)
+            if result.isError or not outcome or outcome["status"] not in {"ready", "observed", "confirmed"}:
+                break
+        else:
+            results.append({"tool": name, "result": result})
         if any(tag in str(result) for tag in ("ERR:", "WAIT|", "BLOCKED|", "REFUSED|", "Error:", "FAILED|", "INVALID|")):
             break
     return json.dumps(results, ensure_ascii=False)

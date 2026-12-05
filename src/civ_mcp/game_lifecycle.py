@@ -41,7 +41,11 @@ class NativeTransition:
 
 
 def _state_index(conn: GameConnection, *names: str) -> int | None:
-    return next((idx for t in names for idx, n in conn.lua_states.items() if n == t), None)
+    for name in names:
+        matches = [idx for idx, found in conn.lua_states.items() if found == name]
+        if matches:
+            return matches[0] if len(matches) == 1 else None
+    return None
 
 
 def _lua_escape(value: str) -> str:
@@ -164,10 +168,9 @@ class PopupAttempt:
                 if self.context == "InGame":
                     lines = await conn.execute_write(source)
                 else:
-                    indexes = [i for i, n in conn.lua_states.items() if n == self.context]
-                    if len(indexes) != 1:
+                    if (index := _state_index(conn, self.context)) is None:
                         return None
-                    lines = await conn.execute_in_state(indexes[0], source)
+                    lines = await conn.execute_in_state(index, source)
         except (OSError, TimeoutError, LuaError):
             return None
         rows = [line.split("|") for line in lines if line.startswith("POPUP_RECEIPT|")]
@@ -282,11 +285,11 @@ async def dismiss_popup_result(
                 if any(name not in conn.lua_states.values() for name in visible):
                     await conn.rediscover_states(timeout=5.0)
                 for name in visible:
-                    if not (indexes := [idx for idx, found in conn.lua_states.items() if found == name]):
-                        unknown = f"Popup still visible: {name}; native state unavailable; outcome unknown."; break
+                    if (index := _state_index(conn, name)) is None:
+                        unknown = f"Popup still visible: {name}; native state unavailable or ambiguous; outcome unknown."; break
                     for _ in range(20):
                         continue_submission(attempt.journal_id)
-                        lines = await conn.execute_in_state(indexes[0], _native_popup_close(name, attempt.arm(name)), timeout=3.0)
+                        lines = await conn.execute_in_state(index, _native_popup_close(name, attempt.arm(name)), timeout=3.0)
                         if f"POPUP_CLOSED|{name}" in lines:
                             dismissed.append(name); break
                         if f"POPUP_HIDDEN|{name}" in lines:

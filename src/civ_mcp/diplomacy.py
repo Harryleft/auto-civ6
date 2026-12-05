@@ -30,12 +30,22 @@ async def _deal(conn, source: str) -> list[str]: return await _named(conn, _DEAL
 def _is_rejected(action: str, subtype: str) -> bool: return action in ("REJECTED", "EQUALIZE_FAILED") or subtype == "AI_REFUSE_DEAL"
 def _is_not_ready(rows: list[str], prefix: str) -> bool: return len(rows) == 1 and (rows[0].startswith(prefix) or rows[0] == "TRADE_DEAL|NOT_READY")
 
+def _trade_response(rows: list[str]):
+    headers, signatures = tagged_parts(rows, "TRADE_RESPONSE|"), tagged_values(rows, "TRADE_COUNTER|")
+    if len(headers) != 1 or len(signatures) != 1 or len(headers[0]) != 5:
+        return None
+    _, status, action, subtype, sequence = headers[0]
+    if status != "KNOWN" or not sequence.isdecimal() or not subtype or subtype in {"nil", "UNKNOWN"}:
+        return None
+    if action not in {"ACCEPTED", "PROPOSED", "ADJUSTED", "REJECTED", "EQUALIZE_FAILED"}:
+        return None
+    return action, subtype, signatures[0]
+
 def _parse_trade_eval(rows: list[str], *, preview: bool):
-    headers, signatures = tagged_parts(rows, "TRADE_RESPONSE|KNOWN|"), tagged_values(rows, "TRADE_COUNTER|")
-    if len(headers) != 1 or len(signatures) != 1: return None
-    action, subtype = headers[0][2], headers[0][3]
+    if (response := _trade_response(rows)) is None: return None
+    action, subtype, signature = response
     parsed = lq.parse_test_trade_response(rows); parsed.rejected = _is_rejected(action, subtype)
-    return action, subtype, signatures[0], parsed, narrate_test_trade(parsed, include_guidance=False, preview=preview)
+    return action, subtype, signature, parsed, narrate_test_trade(parsed, include_guidance=False, preview=preview)
 
 @dataclass
 class IncomingAttempt:
@@ -328,7 +338,10 @@ class DiplomacyProgress:
                             if ",WarType=" in attempt.counter and await war_popup(confirm=True) != ["TRADE_WAR_POPUP|ENTERED"]:
                                 return self.trade_summary()
                         if (evaled := _parse_trade_eval(await _act(gs.conn, native.build_trade_response(self.nonce, attempt.token)), preview=attempt.preview)) is None: await asyncio.sleep(TRADE_POLL_SECONDS); continue
-                        action, subtype, attempt.counter, _, report = evaled
+                        action, subtype, signature, _, report = evaled
+                        if attempt.phase == "ACCEPT_WAIT" and signature != attempt.counter:
+                            return self.trade_summary()
+                        attempt.counter = signature
                         if attempt.preview: attempt.result, attempt.phase = report, "PREVIEW_EXIT_READY"
                         elif attempt.phase == "ACCEPT_WAIT":
                             if subtype not in ("AI_ACCEPT_DEAL", "HUMAN_ACCEPT_DEAL") or action != "ACCEPTED": return self.trade_summary()
@@ -415,7 +428,11 @@ class DiplomacyProgress:
         if self.scope_invalid or attempt.target != target: return self.trade_summary()
         if attempt.phase != "COUNTER": return await self.resume_trade(gs) if attempt.phase == "ACCEPT_NOT_SUBMITTED" else self.trade_summary()
         rows = await _act(gs.conn, native.build_trade_response(self.nonce, attempt.token))
-        if tagged_values(rows, "TRADE_COUNTER|") != [attempt.counter]: return _trade_response_refusal("TRADE_QUOTE_CHANGED", "The current counteroffer changed or could not be verified.")
+        response = _trade_response(rows)
+        if response is None or response[2] != attempt.counter:
+            return _trade_response_refusal("TRADE_QUOTE_CHANGED", "The current counteroffer changed or could not be verified.")
+        if accept and _is_rejected(response[0], response[1]):
+            return _trade_response_refusal("NOT_SUBMITTED", "The current evaluation was rejected. Decline it to exit.")
         if (accept or expected_fingerprint is not None) and expected_fingerprint != self.counter_fingerprint(attempt):
             return _trade_response_refusal("TRADE_QUOTE_CHANGED" if expected_fingerprint else "TRADE_FINGERPRINT_REQUIRED",
                                            "The reviewed counteroffer has changed." if expected_fingerprint else "Acceptance requires a reviewed counteroffer fingerprint.")

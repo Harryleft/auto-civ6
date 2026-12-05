@@ -8,7 +8,7 @@ import pytest
 from mcp.types import CallToolResult, TextContent
 
 from civ_api import checkpoints, game_launcher, server
-from civ_api import parse_command
+from civ_api import CommandError, parse_command
 from civ_api import DebugSession
 from civ_api import Evidence
 from civ_api import RuntimeJournal
@@ -16,6 +16,11 @@ from test_server import TestSaveTools as SaveTools, app_of, isolated_server
 
 
 BASELINE = "benchmark_turn_1"
+
+
+def test_abbreviated_execute_cannot_abandon_a_run():
+    with pytest.raises(CommandError):
+        parse_command(f"game restart-run {BASELINE} --exe")
 
 
 @pytest.fixture
@@ -112,6 +117,14 @@ def test_restart_run_requires_explicit_intent_and_retains_every_abandoned_reques
         assert checkpoints.current_run() == marker and len(app.journal.requests()) == 1
         assert (await server.restart_run(ctx, BASELINE, False)).outcome["status"] == "not_submitted"
         assert app.journal.delivery() is None
+
+        with pytest.raises(CommandError):
+            await cli.command('call restart_run {"baseline":"benchmark_turn_1","abandon_current_run":true}')
+        await cli.command("game restart-run MySave --execute")
+        assert not calls and app.journal.delivery() is None
+        assert cli.transport_unknown["client_request_id"] == token
+        assert "abandonment" not in cli.transport_unknown
+        assert [row["journal_id"] for row in app.journal.requests()] == [request]
 
         await cli.command("game restart-run " + BASELINE + " --execute")
         assert calls == ["stop", "start"] and len(app.game.conn.load_calls) == 1

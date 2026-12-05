@@ -33,6 +33,14 @@ def request_tokens(monkeypatch):
 
 
 class TestStateDiscovery:
+    @pytest.mark.parametrize("name", ["GameCore_Tuner", "InGame"])
+    def test_ambiguous_game_context_never_selects_first_index(self, monkeypatch, name):
+        async def go():
+            states = ("0", "GameCore_Tuner", "1", "InGame", "2", name)
+            with pytest.raises(ConnectionError, match="ambiguous"):
+                await make_connection(monkeypatch, states=states)
+
+        run(go())
 
     def test_resyncs_past_an_entry_that_is_not_an_index(self, monkeypatch):
         """A malformed entry must not shift every following index by one."""
@@ -48,6 +56,20 @@ class TestStateDiscovery:
 
 
 class TestConnectionLifecycle:
+    def test_cancelled_handshake_clears_half_connected_socket(self, monkeypatch):
+        async def go():
+            conn = GameConnection()
+            writer = FakeWriter()
+            async def connect(*args):
+                return make_reader(), writer
+            async def cancelled(*args):
+                raise asyncio.CancelledError
+            monkeypatch.setattr(tuner_client, "connect", connect)
+            monkeypatch.setattr(tuner_client, "handshake", cancelled)
+            with pytest.raises(asyncio.CancelledError):
+                await conn.connect()
+            assert writer.closed and not conn.is_connected and writer.messages() == []
+        run(go())
 
     def test_ensure_game_states_raises_when_sitting_at_the_main_menu(self, monkeypatch):
         """Connected but with no game loaded — reconnecting cannot invent the states."""

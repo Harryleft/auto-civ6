@@ -273,6 +273,23 @@ def test_game_over_returns_without_sending_request(clock):
     assert not gs.conn.requests
 
 
+@pytest.mark.parametrize("probe, rows", [
+    ("congress_phase", ["WC_PHASE|true|STAGE1|51|NONE"]),
+    ("congress_phase", []),
+    ("diplomacy_probe", ["DIPLOMACY_QUEUED"]),
+    ("diplomacy_probe", []),
+])
+def test_ready_turn_requires_fresh_interaction_evidence(clock, probe, rows):
+    gs = FakeGameState()
+    clear = getattr(gs.conn, probe)
+    setattr(gs.conn, probe, lambda conn: rows if conn.turn > 50 else clear)
+    play(gs)
+    assert gs.turn_pending and not gs.diff_baselines
+    setattr(gs.conn, probe, clear)
+    assert "Turn 50 -> 51" in play(gs)
+    assert not gs.turn_pending and len(gs.conn.requests) == 1
+
+
 def test_advanced_ready_turn_popup_probe_timeout_does_not_fall_through_to_confirmation(clock):
     gs = FakeGameState()
     original = gs.conn.execute_write

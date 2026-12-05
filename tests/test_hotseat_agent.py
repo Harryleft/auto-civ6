@@ -194,6 +194,16 @@ def test_read_only_queries_do_not_clear_an_uncertain_action(agent):
     assert json.loads(agent.pending_path().read_text()) == prior
 
 
+def test_popup_owner_survives_intermediate_hotseat_result(agent):
+    ctx = context(Connection())
+    async def waiting():
+        ctx.request_context.lifespan_context.game.popup_pending = True
+        return "Waiting for native confirmation"
+
+    asyncio.run(agent.guarded_logged(ctx, "dismiss_popup", {}, waiting))
+    assert json.loads(agent.pending_path().read_text())["domains"] == ["popup"]
+
+
 def test_native_choice_blocks_end_without_submitting(agent, monkeypatch):
     async def blocked(_game, _turn):
         return "Choose research before ending"
@@ -218,12 +228,34 @@ def test_action_group_stops_after_unknown_receipt(agent, monkeypatch):
     assert calls == [("unit_action", commands[0]["arguments"])]
 
 
-def test_action_group_rejects_unsafe_tool_before_any_action(agent, monkeypatch):
+@pytest.mark.parametrize("tool", ["run_lua", "ack_runtime_result", "probe_runtime_action", "return_to_main_menu"])
+def test_action_group_rejects_unsafe_tool_before_any_action(agent, monkeypatch, tool):
     async def forbidden(*args, **kwargs):
         pytest.fail("invalid group invoked a tool")
     monkeypatch.setattr(agent.server.mcp._tool_manager, "call_tool", forbidden)
-    commands = [{"tool": "get_units"}, {"tool": "run_lua", "arguments": {"code": "cheat()"}}]
+    commands = [{"tool": "get_units"}, {"tool": tool, "arguments": {}}]
     assert asyncio.run(agent.hotseat_actions(json.dumps(commands), context(Connection()))).startswith("REFUSED|")
+
+
+@pytest.mark.parametrize("receipt", [None, 17])
+def test_group_stops_on_structured_unknown_or_undelivered_child(agent, monkeypatch, receipt):
+    from mcp.types import CallToolResult
+
+    calls = []
+    async def call(name, arguments, context):
+        calls.append(name)
+        data = {"outcome": {"version": 1, "kind": "action", "status": "confirmed" if receipt else "unknown",
+                            "data": {}, "code": None}}
+        if receipt:
+            data["runtime_receipt"] = receipt
+        return CallToolResult(content=[], structuredContent=data)
+
+    monkeypatch.setattr(agent.server.mcp._tool_manager, "call_tool", call)
+    commands = [{"tool": "unit_action"}, {"tool": "set_research"}]
+    result = asyncio.run(agent.hotseat_actions(json.dumps(commands), context(Connection())))
+    assert calls == ["unit_action"]
+    assert getattr(result, "runtime_receipt", None) == receipt
+    assert json.loads(result)[0]["result"]["structuredContent"]["outcome"]["kind"] == "action"
 
 
 def test_confirmed_begin_survives_bundled_read_failure(agent, monkeypatch):
